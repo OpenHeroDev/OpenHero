@@ -1654,6 +1654,16 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_bar_is_in_the_launcher_too() {
+        let (mut app, pad) = pad_app();
+        tap(&mut app, pad, GamepadButton::Select);
+        let mut texts = app.world_mut().query::<&Text>();
+        let words: Vec<&str> = texts.iter(app.world()).map(|t| t.0.as_str()).collect();
+        assert!(words.contains(&"Tabs"), "{words:?}");
+        assert!(!words.contains(&"Close"), "B does nothing here: {words:?}");
+    }
+
+    #[test]
     fn a_launcher_in_the_background_ignores_the_gamepad() {
         let (mut app, pad) = pad_app();
         let mut windows = app.world_mut().query::<&mut Window>();

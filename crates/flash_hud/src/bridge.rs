@@ -12,10 +12,12 @@ use crate::Value;
 use crate::custom_menu::{CustomMenuEvent, MAX_CUSTOM_MENU_EVENTS};
 use crate::ext;
 use crate::game::{self, GameData};
-use crate::options::{
-    OpenHeroOptions, find_user_profile_path, option_description_data, serialize_profile_xml,
-    user_profiles_dir,
-};
+use crate::options::{OpenHeroOptions, option_description_data, serialize_profile_xml};
+use crate::presets::{self, InUse, Preset, Presets, Step, answer};
+use crate::style_presets::{SHARED, StyleLayout, Target};
+
+/// The question for the character's name.
+const CHARACTER: &str = "getsPlayerName";
 
 /// Maximum number of queued host commands retained on [`Bridge`].
 pub(crate) const MAX_BRIDGE_COMMANDS: usize = 4096;
@@ -28,7 +30,7 @@ pub(crate) struct Bridge {
     pub(crate) in_conversation: bool,
     /// Pending GUI profile options edited via SWTOR's Interface Editor:
     /// `(bucket, option) -> serialized value`.
-    pub(crate) profile_edits: std::collections::BTreeMap<(String, String), String>,
+    pub(crate) profile_edits: presets::Options,
     /// GUI option changes queued by `_root.setGUIOption` to echo back via
     /// `GUIProfileManager.handleGUIOptionChange` (SWTOR's `setGUIOption` relies
     /// on the C++ host echoing every change back into Flash).
@@ -36,10 +38,29 @@ pub(crate) struct Bridge {
     /// `GUIOptions` key/value pairs queued by `cmdSetOptionValue` (such as
     /// `GUI_MiniMapZoom`) to echo back via `onChangedGUIOptions`.
     pub(crate) pending_hud_options: Vec<Value>,
-    /// Profile name saved via `_root.saveGUIProfile` to notify Flash.
-    pub(crate) pending_profile_saved: Option<String>,
-    /// Profile name requested by `_root.loadGUIProfile(name)` to replay.
-    pub(crate) pending_profile_load: Option<String>,
+    /// The interface presets, and the one in use.
+    pub(crate) presets: Presets,
+    pub(crate) preset: InUse,
+    /// The combat style whose preset the interface shows.
+    pub(crate) style: StyleLayout,
+    /// Whose preset is in use: [`SHARED`], or the style's own by its name.
+    pub(crate) slot: String,
+    /// The shared preset and the options of the interface, while the player
+    /// edits the style's own default preset in its place.
+    shared_before: Option<(InUse, presets::Options)>,
+    /// The style's own preset was deleted while it was in use.
+    own_is_gone: bool,
+    /// What the movie has done with them since [`Bridge::preset_step`] looked.
+    preset_was_saved: bool,
+    preset_wanted: Option<String>,
+    pub(crate) presets_changed: bool,
+    /// The host closes the Interface Editor, as with Escape. Otherwise it was
+    /// closed by its X.
+    pub(crate) host_closes_editor: bool,
+    closed_by_x: bool,
+    /// The parts of the HUD that were switched off when the host closed the
+    /// editor.
+    off_before: Vec<String>,
     /// Active UI localization language set via `fscommand("setLanguage", ...)`.
     pub(crate) language: String,
     /// Active HUD viewport dimensions for `getsScreenWidth` / `getsScreenHeight`.
@@ -146,15 +167,28 @@ pub const FORWARDED: &[&str] = &[
 impl Bridge {
     pub(crate) fn new(game: Arc<GameData>) -> Self {
         Self {
+            presets: Presets::of(&game),
+            preset: InUse {
+                name: presets::DEFAULT.to_string(),
+                options: presets::Options::new(),
+            },
+            style: StyleLayout::default(),
+            slot: SHARED.to_string(),
+            shared_before: None,
+            own_is_gone: false,
+            preset_was_saved: false,
+            preset_wanted: None,
+            presets_changed: false,
+            host_closes_editor: false,
+            closed_by_x: false,
+            off_before: Vec::new(),
             game,
             options: OpenHeroOptions::default(),
             colours_value: None,
             in_conversation: false,
-            profile_edits: std::collections::BTreeMap::new(),
+            profile_edits: presets::Options::new(),
             pending_gui_options: Vec::new(),
             pending_hud_options: Vec::new(),
-            pending_profile_saved: None,
-            pending_profile_load: None,
             language: "en-us".to_string(),
             viewport_width: 1920.0,
             viewport_height: 1080.0,
@@ -335,6 +369,9 @@ impl Bridge {
             self.pending_hud_options.push(Value::String(id.clone()));
             self.pending_hud_options.push(val.clone());
         }
+        if name == "cmdEditWindowClosed" {
+            self.closed_by_x = !std::mem::take(&mut self.host_closes_editor);
+        }
         if ext::should_forward_command(name) || crate::front_end::forwarded(name) {
             self.push_command(name, args);
         }
@@ -396,7 +433,9 @@ impl Bridge {
                 Value::Bool(self.game.toggle_companion_quickbar(set_opt))
             }
             "getsInConversation" => Value::Bool(self.in_conversation),
-            "getsOptionDescriptionData" => option_description_data(&self.game, &self.options),
+            "getsOptionDescriptionData" => {
+                option_description_data(self.presets.choices(&self.preset.name), &self.options)
+            }
             "cmdGuiNumberOfComponentsToLoad" => {
                 self.to_load = arg_u32(0);
                 Value::Undefined
@@ -542,122 +581,72 @@ impl Bridge {
             "openhero_enumerateProfiles" => {
                 // GUIProfileManager.getProfileList expects:
                 // [num_builtin, display0, file0, ..., num_player, pdisplay0, pfile0, ...]
-                let builtin = self.game.default_profiles();
-                let mut player: Vec<String> = Vec::new();
-                let mut add_dir = |dir: std::path::PathBuf| {
-                    if let Ok(entries) = std::fs::read_dir(dir) {
-                        for e in entries.flatten() {
-                            let p = e.path();
-                            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))
-                                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
-                                && !builtin.iter().any(|(_, f)| f.eq_ignore_ascii_case(stem))
-                                && !player.iter().any(|n| n.eq_ignore_ascii_case(stem))
-                            {
-                                player.push(stem.to_string());
-                            }
-                        }
-                    }
-                };
-                add_dir(user_profiles_dir());
-                if let Some(root) = self.game.install_root()
-                    && let Some(settings) = game::find_swtor_settings_dir(&root)
-                {
-                    add_dir(settings.join("GUIProfiles"));
-                }
-                player.sort_by_key(|s| s.to_ascii_lowercase());
+                let shipped = self.presets.shipped();
+                let players = self.presets.players();
                 let mut out: Vec<Value> =
-                    Vec::with_capacity(2 + builtin.len() * 2 + player.len() * 2);
-                out.push(Value::Number(builtin.len() as f64));
-                for (display, file) in builtin {
-                    out.push(Value::String(display));
-                    out.push(Value::String(file));
+                    Vec::with_capacity(4 + shipped.len() * 2 + players.len() * 2);
+                // The style's own default preset is offered only in that style.
+                let default = self.style.has_default().then(|| &self.style.default_name);
+                let count = shipped.len() + usize::from(default.is_some());
+                out.push(Value::Number(count as f64));
+                for (display, file) in shipped {
+                    out.push(Value::String(display.clone()));
+                    out.push(Value::String(file.clone()));
                 }
-                out.push(Value::Number(player.len() as f64));
-                for stem in player {
-                    out.push(Value::String(stem.clone()));
-                    out.push(Value::String(stem));
+                if let Some(name) = default {
+                    out.push(Value::String(name.clone()));
+                    out.push(Value::String(name.clone()));
+                }
+                out.push(Value::Number(players.len() as f64));
+                for name in players {
+                    out.push(Value::String(name.clone()));
+                    out.push(Value::String(name));
                 }
                 Value::List(out)
             }
             "openhero_profileExist" => {
-                let exists = match args.first() {
-                    Some(Value::String(name)) => {
-                        self.game.default_profiles().iter().any(|(d, f)| {
-                            f.eq_ignore_ascii_case(name) || d.eq_ignore_ascii_case(name)
-                        }) || find_user_profile_path(&self.game, name).is_some()
-                    }
-                    _ => false,
+                let Some(Value::String(name)) = args.first() else {
+                    return Value::Number(answer::CALL_ERROR);
                 };
-                Value::Bool(exists)
+                if self.is_style_default(name) {
+                    return Value::Number(answer::SHIPPED);
+                }
+                Value::Number(match self.presets.find(name) {
+                    Some(Preset::Shipped(_)) => answer::SHIPPED,
+                    Some(_) => answer::PLAYERS,
+                    None => answer::NOT_FOUND,
+                })
             }
             "openhero_setGUIOption" => {
-                if let (Some(Value::String(bucket)), Some(Value::String(opt)), Some(val)) =
+                let (Some(Value::String(bucket)), Some(Value::String(opt)), Some(val)) =
                     (args.first(), args.get(1), args.get(2))
-                {
-                    let s = match val {
-                        Value::Bool(b) => {
-                            if *b {
-                                "true".into()
-                            } else {
-                                "false".into()
-                            }
-                        }
-                        Value::Number(n) => format!("{n}"),
-                        Value::String(t) => t.clone(),
-                        _ => String::new(),
-                    };
-                    self.profile_edits.insert((bucket.clone(), opt.clone()), s);
-                    self.pending_gui_options
-                        .push((bucket.clone(), opt.clone(), val.clone()));
-                }
-                Value::Number(0.0)
-            }
-            "openhero_saveGUIProfile" => {
-                let Some(Value::String(name)) = args.first() else {
-                    return Value::Number(3.0);
+                else {
+                    return Value::Number(answer::CALL_ERROR);
                 };
-                let dir = user_profiles_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let xml =
-                    serialize_profile_xml(&self.profile_edits, self.game.latest_profile_version());
-                match std::fs::write(dir.join(format!("{name}.xml")), xml) {
-                    Ok(()) => {
-                        self.pending_profile_saved = Some(name.clone());
-                        Value::Number(0.0) // GUI_PROFILE_OK
-                    }
-                    Err(_) => Value::Number(3.0), // GUI_PROFILE_FILE_ERROR
-                }
-            }
-            "openhero_loadGUIProfile" => {
-                let Some(Value::String(name)) = args.first() else {
-                    return Value::Number(3.0);
+                let s = match val {
+                    Value::Bool(b) => b.to_string(),
+                    // One that is no number would stay in the preset for good.
+                    Value::Number(n) if n.is_finite() => format!("{n}"),
+                    Value::String(t) => t.clone(),
+                    _ => return Value::Number(answer::CALL_ERROR),
                 };
-                let exists = self
-                    .game
-                    .default_profiles()
-                    .iter()
-                    .any(|(d, f)| f.eq_ignore_ascii_case(name) || d.eq_ignore_ascii_case(name))
-                    || self.game.profile_raw(name).is_some()
-                    || find_user_profile_path(&self.game, name).is_some();
-                if !exists {
-                    return Value::Number(3.0);
-                }
-                self.pending_profile_load = Some(name.clone());
-                Value::Number(0.0)
+                self.profile_edits.insert((bucket.clone(), opt.clone()), s);
+                self.pending_gui_options
+                    .push((bucket.clone(), opt.clone(), val.clone()));
+                Value::Number(answer::OK)
             }
-            "openhero_deleteGUIProfile" => {
-                let Some(Value::String(name)) = args.first() else {
-                    return Value::Number(3.0);
-                };
-                let path = user_profiles_dir().join(format!("{name}.xml"));
-                if !path.exists() {
-                    return Value::Number(3.0);
-                }
-                match std::fs::remove_file(path) {
-                    Ok(()) => Value::Number(0.0),
-                    Err(_) => Value::Number(3.0),
-                }
-            }
+            "openhero_saveGUIProfile" => match args.first() {
+                Some(Value::String(name)) => Value::Number(self.save_preset(name)),
+                _ => Value::Number(answer::CALL_ERROR),
+            },
+            "openhero_loadGUIProfile" => match args.first() {
+                Some(Value::String(name)) => Value::Number(self.want_preset(name)),
+                _ => Value::Number(answer::CALL_ERROR),
+            },
+            "openhero_deleteGUIProfile" => match args.first() {
+                Some(Value::String(name)) => Value::Number(self.delete_preset(name)),
+                _ => Value::Number(answer::CALL_ERROR),
+            },
             "openhero_decodeHyperlink" => match args.first() {
                 Some(Value::String(encoded)) => Value::String(decode_hyperlink_payload(encoded)),
                 _ => Value::String(String::new()),
@@ -672,6 +661,239 @@ impl Bridge {
             },
             _ => ext::dispatch_query(&self.game, name, args).unwrap_or(Value::Undefined),
         }
+    }
+
+    /// Saves the interface as it is now under this name, which is the preset in
+    /// use from then on. Returns what the movie is told.
+    fn save_preset(&mut self, name: &str) -> f64 {
+        let name = presets::tidy(name);
+        if self.is_style_default(&name) {
+            return answer::FILE_ERROR;
+        }
+        let xml = serialize_profile_xml(&self.profile_edits, self.game.latest_profile_version());
+        if let Err(error) = self.presets.save(&name, &xml) {
+            eprintln!("SWTOR HUD interface preset: {name} was not saved: {error}");
+            return answer::FILE_ERROR;
+        }
+        eprintln!("SWTOR HUD interface preset: {name} saved");
+        self.use_preset(&name);
+        self.preset_was_saved = true;
+        answer::OK
+    }
+
+    /// Deletes one of the player's presets. Returns what the movie is told.
+    fn delete_preset(&mut self, name: &str) -> f64 {
+        // The movie then says that it cannot be changed.
+        if self.is_style_default(name) {
+            return answer::FILE_ERROR;
+        }
+        let in_use = self.slot != SHARED && self.is_in_use(name);
+        let answer = self.presets.delete(name);
+        self.own_is_gone |= in_use && answer == answer::OK;
+        self.presets_changed = true;
+        answer
+    }
+
+    /// Whether this is the name of the default preset that the combat style
+    /// has of its own.
+    pub(crate) fn is_style_default(&self, name: &str) -> bool {
+        self.style.has_default()
+            && presets::tidy(name).eq_ignore_ascii_case(&self.style.default_name)
+    }
+
+    fn is_in_use(&self, name: &str) -> bool {
+        self.shared_before.is_none()
+            && self.presets.find(name) == self.presets.find(&self.preset.name)
+    }
+
+    /// The movie wants this preset. It gets it once its script has ended
+    /// ([`Self::preset_step`]). Returns what the movie is told now.
+    fn want_preset(&mut self, name: &str) -> f64 {
+        let name = presets::tidy(name);
+        let answer = match self.presets.find(&name) {
+            _ if self.is_style_default(&name) => answer::SHIPPED,
+            Some(Preset::Shipped(_)) => answer::SHIPPED,
+            Some(Preset::Own(file) | Preset::Client(file)) => {
+                let has_options = |xml: String| !game::parse_profile(&xml).is_empty();
+                if std::fs::read_to_string(file).is_ok_and(has_options) {
+                    answer::PLAYERS
+                } else {
+                    answer::FILE_ERROR
+                }
+            }
+            None if self.game.profile_raw(&name).is_some() => answer::SHIPPED,
+            None => answer::FILE_ERROR,
+        };
+        if answer < answer::FILE_ERROR {
+            self.preset_wanted = Some(name);
+        }
+        answer
+    }
+
+    /// The player chose this preset, and it holds the options there are now. It
+    /// is written down for the combat style or as the shared one.
+    pub(crate) fn use_preset(&mut self, name: &str) {
+        let slot = self.presets.choose_by_hand(&self.style, name);
+        self.show_preset(Target {
+            slot,
+            name: name.to_string(),
+        });
+    }
+
+    /// This preset is in use from now on, and holds the options there are now.
+    pub(crate) fn show_preset(&mut self, target: Target) {
+        self.preset = InUse {
+            name: target.name,
+            options: self.profile_edits.clone(),
+        };
+        self.slot = target.slot;
+        self.shared_before = None;
+        self.presets_changed = true;
+    }
+
+    /// Whether the interface is the combat style's own default preset, because
+    /// the player chose no other one for the style.
+    pub(crate) fn shows_style_default(&self) -> bool {
+        self.slot == SHARED && self.style.has_default()
+    }
+
+    /// The Interface Editor opens on the style's own default preset. That one
+    /// is laid over the shared preset, and what the player changes now must
+    /// not get into the shared one. So the two become one preset for as long as
+    /// the editor is open. Returns its name.
+    pub(crate) fn edit_style_default(&mut self) -> Option<String> {
+        if !self.shows_style_default() || self.shared_before.is_some() {
+            return None;
+        }
+        self.shared_before = Some((self.preset.clone(), self.profile_edits.clone()));
+        for option in &self.style.layout {
+            self.profile_edits.insert(
+                (option.bucket.clone(), option.option.clone()),
+                presets::text_of(&option.value),
+            );
+        }
+        let name = self.style.default_name.clone();
+        self.preset = InUse {
+            name: name.clone(),
+            options: self.profile_edits.clone(),
+        };
+        Some(name)
+    }
+
+    /// The editor is closed, and nothing was saved from the style's default
+    /// preset. The shared preset is in use again as it was. Returns its name.
+    pub(crate) fn end_style_default(&mut self) -> Option<String> {
+        let (preset, options) = self.shared_before.take()?;
+        self.preset = preset;
+        self.profile_edits = options;
+        Some(self.preset.name.clone())
+    }
+
+    /// Whether the movie did something with the presets that
+    /// [`Self::preset_step`] has not looked at.
+    pub(crate) fn step_is_due(&self) -> bool {
+        self.preset_was_saved
+            || self.preset_wanted.is_some()
+            || self.closed_by_x
+            || self.own_is_gone
+    }
+
+    /// What the movie has done with the presets since the last look.
+    pub(crate) fn preset_step(&mut self) -> Option<Step> {
+        let saved = std::mem::take(&mut self.preset_was_saved);
+        let wanted = self.preset_wanted.take();
+        // The X gives up what was not saved. The movie loads the preset that it
+        // has noted for that, which was not always the one in use.
+        if std::mem::take(&mut self.closed_by_x)
+            && (wanted.is_some() || self.profile_edits != self.preset.options)
+        {
+            return Some(Step::Back);
+        }
+        // The movie asks for SWTOR's default preset after a deletion.
+        if std::mem::take(&mut self.own_is_gone) {
+            return Some(Step::OwnIsGone);
+        }
+        match wanted {
+            Some(name) if self.is_style_default(&name) => Some(if self.shared_before.is_some() {
+                Step::Back
+            } else {
+                Step::StyleDefault
+            }),
+            Some(name) if self.is_in_use(&name) => Some(Step::Back),
+            Some(name) => Some(Step::Load(name)),
+            None => saved.then_some(Step::Saved),
+        }
+    }
+
+    /// The movie asked for a preset while it was told of one. Such a request
+    /// would never end.
+    pub(crate) fn forget_wanted_preset(&mut self) {
+        self.preset_wanted = None;
+    }
+
+    pub(crate) fn was_closed_by_x(&self) -> bool {
+        self.closed_by_x
+    }
+
+    pub(crate) fn is_off(&self, part: &str) -> bool {
+        let key = (part.to_string(), "enabled".to_string());
+        self.profile_edits.get(&key).is_some_and(|v| v == "false")
+    }
+
+    /// Notes which parts of the HUD are switched off, before the host closes
+    /// the editor.
+    pub(crate) fn note_switches(&mut self) {
+        self.off_before = self
+            .profile_edits
+            .iter()
+            .filter(|((_, option), value)| option == "enabled" && *value == "false")
+            .map(|((part, _), _)| part.clone())
+            .collect();
+    }
+
+    /// The movie can switch a part on by itself while it closes the editor. The
+    /// player did not ask for that, so it is not kept. Returns those parts.
+    pub(crate) fn give_back_switches(&mut self) -> Vec<String> {
+        let mut changed = std::mem::take(&mut self.off_before);
+        changed.retain(|part| !self.is_off(part));
+        for part in &changed {
+            self.profile_edits
+                .insert((part.clone(), "enabled".to_string()), "false".to_string());
+            self.pending_gui_options
+                .retain(|(p, option, _)| p != part || option != "enabled");
+        }
+        changed
+    }
+
+    /// The editor was closed with Escape or Start, which keeps what was
+    /// changed. One of SWTOR's presets cannot be changed, so the player gets a
+    /// new one, as in SWTOR.
+    pub(crate) fn keep_preset_changes(&mut self) {
+        if self.profile_edits == self.preset.options {
+            return;
+        }
+        let name = match self.presets.find(&self.preset.name) {
+            Some(Preset::Own(_) | Preset::Client(_)) if self.shared_before.is_none() => {
+                self.preset.name.clone()
+            }
+            _ => {
+                let character = crate::front_end::lookup_answer_map(&self.answers, CHARACTER, &[])
+                    .or_else(|| crate::front_end::host_answer(CHARACTER, &[]));
+                self.presets.free_name(match &character {
+                    Some(Value::String(name)) => Some(name),
+                    _ => None,
+                })
+            }
+        };
+        self.save_preset(&name);
+    }
+
+    /// An option that the host has set. It is no change that the editor could
+    /// give up.
+    pub(crate) fn set_by_host(&mut self, bucket: &str, option: &str, value: String) {
+        let key = (bucket.to_string(), option.to_string());
+        self.preset.options.insert(key.clone(), value.clone());
+        self.profile_edits.insert(key, value);
     }
 
     pub(crate) fn all_loaded(&self) -> bool {
@@ -838,5 +1060,363 @@ mod tests {
         assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(true));
         game.set_vendor_open(false);
         assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(false));
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    /// A bridge whose presets are in an empty folder of their own.
+    fn bridge(name: &str) -> (Bridge, std::path::PathBuf) {
+        let folder = std::env::temp_dir().join(format!("openhero_preset_calls_{name}"));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("Assets")).expect("a folder for the test");
+        let install = tor_vfs::Install::open(&folder).expect("empty test install");
+        let mut bridge = Bridge::new(GameData::new(install));
+        bridge.presets = Presets::in_folder(&folder);
+        bridge.set_answer(CHARACTER, Value::String("Satele".into()));
+        (bridge, folder)
+    }
+
+    fn text(s: &str) -> Value {
+        Value::String(s.into())
+    }
+
+    /// What `_root.<function>(name)` returns to the movie.
+    fn call(bridge: &mut Bridge, function: &str, name: &str) -> f64 {
+        match bridge.answer(&format!("openhero_{function}"), &[text(name)]) {
+            Value::Number(n) => n,
+            other => panic!("{function} answers a number and not {other:?}"),
+        }
+    }
+
+    fn change(bridge: &mut Bridge, x: f64) {
+        let args = [text("QuickBar1"), text("anchorXOffset"), Value::Number(x)];
+        assert_eq!(
+            bridge.answer("openhero_setGUIOption", &args),
+            Value::Number(0.0)
+        );
+    }
+
+    fn x_of(options: &presets::Options) -> Option<&str> {
+        let key = ("QuickBar1".to_string(), "anchorXOffset".to_string());
+        options.get(&key).map(String::as_str)
+    }
+
+    /// The movie's `saveProfile`: it refuses one of SWTOR's (1), asks before it
+    /// saves over one of the player's (2), and saves any other.
+    #[test]
+    fn the_editor_can_save_over_the_players_own_preset() {
+        let (mut bridge, _) = bridge("over");
+        assert_eq!(call(&mut bridge, "profileExist", "Mine"), 6.0);
+        change(&mut bridge, 10.0);
+        assert_eq!(call(&mut bridge, "saveGUIProfile", "Mine"), 0.0);
+        assert_eq!(call(&mut bridge, "profileExist", "Mine"), 2.0);
+        assert_eq!(call(&mut bridge, "profileExist", "default"), 1.0);
+        assert_eq!(call(&mut bridge, "saveGUIProfile", "Default"), 3.0);
+        assert_eq!(bridge.preset.name, "Mine");
+
+        change(&mut bridge, 25.0);
+        assert_eq!(call(&mut bridge, "saveGUIProfile", "Mine"), 0.0);
+        let Some(Preset::Own(file)) = bridge.presets.find("Mine") else {
+            panic!("it is the player's own");
+        };
+        let saved = game::parse_profile(&std::fs::read_to_string(file).unwrap());
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].value, game::OptionValue::Number(25.0));
+        assert_eq!(bridge.presets.to_start_with(), "Mine");
+
+        for (function, answer) in [
+            ("profileExist", 4.0),
+            ("saveGUIProfile", 4.0),
+            ("loadGUIProfile", 4.0),
+            ("deleteGUIProfile", 4.0),
+        ] {
+            let got = bridge.answer(&format!("openhero_{function}"), &[Value::Undefined]);
+            assert_eq!(got, Value::Number(answer), "{function}");
+        }
+    }
+
+    #[test]
+    fn the_answers_to_loading_and_deleting_are_swtors_numbers() {
+        let (mut bridge, folder) = bridge("numbers");
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "retro"), 1.0);
+        assert_eq!(bridge.preset_step(), Some(Step::Load("retro".into())));
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "nobody"), 3.0);
+        assert_eq!(bridge.preset_step(), None);
+
+        change(&mut bridge, 1.0);
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        assert_eq!(bridge.preset_step(), Some(Step::Saved));
+        bridge.use_preset("retro");
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Mine"), 2.0);
+        assert_eq!(bridge.preset_step(), Some(Step::Load("Mine".into())));
+        std::fs::write(folder.join("own").join("Broken.xml"), "no preset").unwrap();
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Broken"), 3.0);
+        assert_eq!(bridge.preset_step(), None);
+
+        assert_eq!(call(&mut bridge, "deleteGUIProfile", "Mine"), 0.0);
+        assert_eq!(call(&mut bridge, "deleteGUIProfile", "Mine"), 6.0);
+        assert_eq!(call(&mut bridge, "deleteGUIProfile", "default"), 3.0);
+    }
+
+    /// With its X, the editor loads the preset that the movie has noted as the
+    /// current one, which can be an older one.
+    #[test]
+    fn the_x_goes_back_to_what_was_saved_or_loaded_last() {
+        let (mut bridge, _) = bridge("x");
+        change(&mut bridge, 1.0);
+        call(&mut bridge, "saveGUIProfile", "Old");
+        change(&mut bridge, 10.0);
+        call(&mut bridge, "saveGUIProfile", "New");
+        bridge.preset_step();
+        let close = |bridge: &mut Bridge| {
+            bridge.answer("cmdEditWindowClosed", &[]);
+            bridge.preset_step()
+        };
+        // The movie asks for the older one.
+        call(&mut bridge, "loadGUIProfile", "Old");
+        assert_eq!(close(&mut bridge), Some(Step::Back));
+        assert_eq!(bridge.preset.name, "New");
+        assert_eq!(x_of(&bridge.preset.options), Some("10"));
+        // It puts the options back itself.
+        change(&mut bridge, 0.0);
+        assert_eq!(close(&mut bridge), Some(Step::Back));
+        assert_eq!(x_of(&bridge.preset.options), Some("10"));
+        // Nothing to give up, and the X does nothing.
+        change(&mut bridge, 10.0);
+        assert_eq!(close(&mut bridge), None);
+        // Asking for the one in use gives up the changes too.
+        change(&mut bridge, 7.0);
+        call(&mut bridge, "loadGUIProfile", "new");
+        assert_eq!(bridge.preset_step(), Some(Step::Back));
+    }
+
+    #[test]
+    fn escape_and_start_keep_what_was_changed() {
+        let (mut bridge, _) = bridge("escape");
+        bridge.use_preset(presets::DEFAULT);
+        let close = |bridge: &mut Bridge| {
+            bridge.host_closes_editor = true;
+            bridge.answer("cmdEditWindowClosed", &[]);
+            bridge.keep_preset_changes();
+            bridge.preset_step()
+        };
+        assert_eq!(close(&mut bridge), None, "nothing was changed");
+        assert!(bridge.presets.players().is_empty());
+        // SWTOR's own preset stays as it is, and the player gets one.
+        change(&mut bridge, 10.0);
+        assert_eq!(close(&mut bridge), Some(Step::Saved));
+        assert_eq!(bridge.preset.name, "Satele 1");
+        assert_eq!(bridge.presets.to_start_with(), "Satele 1");
+        // From then on that one is saved.
+        change(&mut bridge, 20.0);
+        assert_eq!(close(&mut bridge), Some(Step::Saved));
+        assert_eq!(bridge.presets.players(), ["Satele 1"]);
+        assert_eq!(x_of(&bridge.preset.options), Some("20"));
+        // The X is no longer taken for the host's.
+        change(&mut bridge, 30.0);
+        bridge.answer("cmdEditWindowClosed", &[]);
+        assert_eq!(bridge.preset_step(), Some(Step::Back));
+    }
+
+    /// The overlay map came back each time the editor closed.
+    #[test]
+    fn a_part_that_the_movie_switches_on_while_it_closes_the_editor_stays_off() {
+        let (mut bridge, _) = bridge("switches");
+        let switch = |bridge: &mut Bridge, part: &str, on: bool| {
+            let args = [text(part), text("enabled"), Value::Bool(on)];
+            assert_eq!(
+                bridge.answer("openhero_setGUIOption", &args),
+                Value::Number(0.0)
+            );
+        };
+        for part in ["HudWorldMap", "QuickBar3"] {
+            switch(&mut bridge, part, false);
+        }
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        bridge.preset_step();
+        // The player switches a quickbar on in the editor, and the movie the
+        // map while it closes.
+        switch(&mut bridge, "QuickBar3", true);
+        bridge.host_closes_editor = true;
+        bridge.note_switches();
+        switch(&mut bridge, "HudWorldMap", true);
+        bridge.answer("cmdEditWindowClosed", &[]);
+        assert!(!bridge.was_closed_by_x());
+        assert_eq!(bridge.give_back_switches(), ["HudWorldMap"]);
+        assert!(bridge.is_off("HudWorldMap"));
+        assert!(!bridge.is_off("QuickBar3"));
+        let waits = |part: &str| bridge.pending_gui_options.iter().any(|(p, ..)| p == part);
+        assert!(waits("QuickBar3") && !waits("HudWorldMap"));
+        bridge.keep_preset_changes();
+        assert!(
+            bridge
+                .preset
+                .options
+                .iter()
+                .any(|((part, _), v)| { part == "HudWorldMap" && v == "false" })
+        );
+    }
+
+    #[test]
+    fn the_hud_scale_is_saved_with_a_preset_and_is_nothing_to_give_up() {
+        let (mut bridge, _) = bridge("scale");
+        change(&mut bridge, 1.0);
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        bridge.preset_step();
+        bridge.set_by_host("Global", "GlobalScale", "1.2".into());
+        bridge.answer("cmdEditWindowClosed", &[]);
+        assert_eq!(bridge.preset_step(), None);
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        let Some(Preset::Own(file)) = bridge.presets.find("Mine") else {
+            panic!("it is the player's own");
+        };
+        let xml = std::fs::read_to_string(file).unwrap();
+        assert!(xml.contains(presets::HAS_SCALE));
+        assert!(
+            xml.contains("<GlobalScale Type=\"3\" Value=\"1.2\" />"),
+            "{xml}"
+        );
+    }
+
+    /// A style, with a default preset that moves the first quickbar or without.
+    fn style(key: &str, default: bool) -> StyleLayout {
+        let option = game::ProfileOption {
+            bucket: "QuickBar1".into(),
+            option: "anchorXOffset".into(),
+            value: game::OptionValue::Number(-50.0),
+        };
+        StyleLayout {
+            key: key.into(),
+            default_name: if default { "Tactical Default" } else { "" }.into(),
+            layout: if default { vec![option] } else { Vec::new() },
+        }
+    }
+
+    #[test]
+    fn edits_of_a_styles_default_preset_become_the_styles_own() {
+        let (mut bridge, _) = bridge("style_default");
+        change(&mut bridge, 10.0);
+        call(&mut bridge, "saveGUIProfile", "Shared");
+        bridge.preset_step();
+        change(&mut bridge, 11.0);
+        bridge.style = style("tactical", true);
+        assert!(bridge.shows_style_default());
+
+        // Opened and closed again: the shared preset is as it was, with what
+        // was changed in it and not saved.
+        assert_eq!(
+            bridge.edit_style_default().as_deref(),
+            Some("Tactical Default")
+        );
+        assert_eq!(bridge.edit_style_default(), None, "only once");
+        assert_eq!(x_of(&bridge.profile_edits), Some("-50"));
+        bridge.keep_preset_changes();
+        assert_eq!(bridge.end_style_default().as_deref(), Some("Shared"));
+        assert_eq!(x_of(&bridge.profile_edits), Some("11"));
+        assert_eq!(x_of(&bridge.preset.options), Some("10"));
+        assert_eq!(bridge.presets.players(), ["Shared"]);
+
+        // The player cannot save over it or delete it.
+        bridge.edit_style_default();
+        assert_eq!(call(&mut bridge, "profileExist", "Tactical Default"), 1.0);
+        assert_eq!(call(&mut bridge, "saveGUIProfile", "tactical default"), 3.0);
+        assert_eq!(
+            call(&mut bridge, "deleteGUIProfile", "Tactical Default"),
+            3.0
+        );
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Tactical Default"), 1.0);
+        assert_eq!(bridge.preset_step(), Some(Step::Back));
+
+        // What is changed gets a name, and only this style uses it.
+        change(&mut bridge, -70.0);
+        bridge.keep_preset_changes();
+        assert_eq!(bridge.preset_step(), Some(Step::Saved));
+        assert_eq!(bridge.end_style_default(), None);
+        assert_eq!(bridge.preset.name, "Satele 1");
+        assert_eq!(bridge.slot, "tactical");
+        assert!(!bridge.shows_style_default());
+        assert_eq!(bridge.presets.of_style("tactical").name, "Satele 1");
+        assert_eq!(bridge.presets.of_style("classic").name, "Shared");
+        let Some(Preset::Own(file)) = bridge.presets.find("Shared") else {
+            panic!("it is the player's own");
+        };
+        let saved = game::parse_profile(&std::fs::read_to_string(file).unwrap());
+        assert_eq!(saved[0].value, game::OptionValue::Number(10.0));
+
+        // The editor still offers the default one.
+        call(&mut bridge, "loadGUIProfile", "Tactical Default");
+        assert_eq!(bridge.preset_step(), Some(Step::StyleDefault));
+    }
+
+    #[test]
+    fn a_styles_default_preset_is_offered_only_in_that_style() {
+        let (mut bridge, _) = bridge("style_offer");
+        let offers = |bridge: &mut Bridge| {
+            let Value::List(list) = bridge.answer("openhero_enumerateProfiles", &[]) else {
+                panic!("a list");
+            };
+            let shipped = bridge.presets.shipped().len() as f64;
+            let named = list.contains(&text("Tactical Default"));
+            assert_eq!(
+                list[0],
+                Value::Number(shipped + if named { 1.0 } else { 0.0 })
+            );
+            named
+        };
+        bridge.style = style("tactical", true);
+        assert!(offers(&mut bridge));
+        bridge.style = style("classic", false);
+        assert!(!offers(&mut bridge));
+        assert_eq!(call(&mut bridge, "profileExist", "Tactical Default"), 6.0);
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Tactical Default"), 3.0);
+    }
+
+    #[test]
+    fn deleting_a_styles_own_preset_keeps_the_choice_and_shows_the_shared_one() {
+        let (mut bridge, _) = bridge("style_delete");
+        change(&mut bridge, 1.0);
+        call(&mut bridge, "saveGUIProfile", "Shared");
+        bridge.presets.styles.choose("action", Some("Shared"));
+        bridge.style = style("action", false);
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        bridge.preset_step();
+        assert_eq!(bridge.slot, "action");
+        call(&mut bridge, "deleteGUIProfile", "Mine");
+        // The movie then asks for SWTOR's.
+        call(&mut bridge, "loadGUIProfile", "default");
+        assert_eq!(bridge.preset_step(), Some(Step::OwnIsGone));
+        assert_eq!(bridge.preset_step(), None);
+        assert_eq!(bridge.presets.styles.preset("action"), Some("Mine"));
+        assert_eq!(bridge.presets.of_style("action").name, "Shared");
+    }
+
+    #[test]
+    fn a_number_that_is_none_does_not_get_into_a_preset() {
+        let (mut bridge, _) = bridge("numbers_only");
+        let args = [text("QuickBar1"), text("scale"), Value::Number(f64::NAN)];
+        assert_eq!(
+            bridge.answer("openhero_setGUIOption", &args),
+            Value::Number(4.0)
+        );
+        assert!(bridge.profile_edits.is_empty());
+        assert!(bridge.pending_gui_options.is_empty());
+    }
+
+    #[test]
+    fn a_preset_comes_back_as_it_was_saved() {
+        let options: presets::Options = [
+            ("QuickBar1", "enabled", "true"),
+            ("QuickBar1", "anchorXOffset", "-245.5"),
+            ("ChatPanel_1", "tabName", "Group & \"Ops\" <1>"),
+            ("Global", "LayoutEditorGridX", "16"),
+        ]
+        .into_iter()
+        .map(|(b, o, v)| ((b.to_string(), o.to_string()), v.to_string()))
+        .collect();
+        let read = game::parse_profile(&serialize_profile_xml(&options, 5));
+        assert_eq!(read, presets::typed(&options));
     }
 }

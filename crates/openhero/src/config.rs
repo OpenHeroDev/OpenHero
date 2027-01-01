@@ -201,6 +201,13 @@ pub(crate) fn save_hud_scale(scale: f32) {
     let _ = std::fs::write(path, format!("{val:.4}\n"));
 }
 
+/// Keeps the sizes that single windows have.
+pub(crate) fn save_window_sizes(g: &mut Game) {
+    if let Err(e) = g.menu.window_sizes.save() {
+        g.log.push(format!("window sizes not saved: {e}"));
+    }
+}
+
 pub(crate) fn gameplay_path() -> Option<std::path::PathBuf> {
     Some(input::settings_dir()?.join("gameplay.txt"))
 }
@@ -259,51 +266,16 @@ pub(crate) fn save_gameplay(g: &mut Game) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, g.menu.gameplay.to_text()) {
+    let mut shared = g.menu.gameplay;
+    // A character's difficulty is kept in their own file. Here it would become
+    // that of every character who has none yet. On character select it is still
+    // the one of whoever was played last.
+    if crate::story::current_toon().is_some() || crate::charselect::active() {
+        shared.set_rules(load_gameplay().rules());
+    }
+    if let Err(e) = std::fs::write(&path, shared.to_text()) {
         g.log
             .push(format!("play settings not saved: {}: {e}", path.display()));
-    }
-}
-
-pub(crate) fn require_class_trainer_in(dir: &std::path::Path) -> bool {
-    std::fs::read_to_string(dir.join("require_trainer.txt"))
-        .ok()
-        .is_some_and(|s| matches!(s.trim(), "1" | "true"))
-}
-
-pub(crate) fn set_require_class_trainer_in(dir: &std::path::Path, enabled: bool) {
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(
-        dir.join("require_trainer.txt"),
-        if enabled { "1\n" } else { "0\n" },
-    );
-}
-
-/// The saved Require Class Trainer choice, once it has been read or set.
-static REQUIRE_TRAINER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-
-/// Returns whether the opt-in Require Class Trainer option is enabled.
-/// Defaults to `false` (auto-grant abilities on level-up).
-pub(crate) fn require_class_trainer() -> bool {
-    if let Ok(v) = std::env::var("OPENHERO_REQUIRE_TRAINER") {
-        return v == "1" || v.eq_ignore_ascii_case("true");
-    }
-    // The interface asks every frame, so the file is read once.
-    let Ok(mut saved) = REQUIRE_TRAINER.lock() else {
-        return false;
-    };
-    *saved
-        .get_or_insert_with(|| input::settings_dir().is_some_and(|d| require_class_trainer_in(&d)))
-}
-
-/// Persists the opt-in Require Class Trainer option toggle.
-#[allow(dead_code)]
-pub(crate) fn set_require_class_trainer(enabled: bool) {
-    if let Ok(mut saved) = REQUIRE_TRAINER.lock() {
-        *saved = Some(enabled);
-    }
-    if let Some(dir) = input::settings_dir() {
-        set_require_class_trainer_in(&dir, enabled);
     }
 }
 
@@ -432,25 +404,3 @@ pub(crate) fn open_combat_log_if_enabled() -> Option<std::fs::File> {
 }
 
 pub(crate) use openhero_state::new_game;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn require_class_trainer_persists_across_reads() {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_trainer_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        assert!(!require_class_trainer_in(&dir));
-        set_require_class_trainer_in(&dir, true);
-        assert!(require_class_trainer_in(&dir));
-        set_require_class_trainer_in(&dir, false);
-        assert!(!require_class_trainer_in(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

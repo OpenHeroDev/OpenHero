@@ -1,8 +1,8 @@
 //! ESO-style Dual 5+1 Action Bars, Bar Swapping, and optional Umbrella Slots.
 //!
 //! Maps keys 1..5 plus Signature/Ultimate R onto a 6-slot Front Bar (`0..6`)
-//! and Back Bar (`6..12`), with a 250 ms Bar Swap cooldown and per-discipline
-//! starter templates.
+//! and Back Bar (`6..12`), with a 250 ms Bar Swap cooldown. The two bars are
+//! the first 12 places of the quickbar that the player sees.
 
 use crate::AbilityId;
 
@@ -116,6 +116,17 @@ impl Default for ActionBars {
 }
 
 impl ActionBars {
+    /// The two bars for a quickbar. The front bar has its places 1 to 6 and
+    /// the back bar its places 7 to 12, so a slot uses the ability that the
+    /// player sees in that place.
+    pub fn from_quickbar(quickbar: &[AbilityId]) -> Self {
+        let mut bars = Self::default();
+        for (slot, id) in bars.slots.iter_mut().zip(quickbar) {
+            *slot = BarSlot::Ability(*id);
+        }
+        bars
+    }
+
     /// Returns true if `BarSwap` can fire at `now_ms`.
     pub fn can_swap(&self, now_ms: u64) -> bool {
         match self.last_swap_ms {
@@ -125,19 +136,26 @@ impl ActionBars {
     }
 
     /// Attempts to swap between Front and Back bars. Returns `true` when the swap succeeds.
+    /// There is no swap to an empty bar, because no slot would do anything then.
     pub fn swap(&mut self, now_ms: u64) -> bool {
-        if !self.can_swap(now_ms) {
+        let other = self.active.flip();
+        let is_empty = self.slots_of(other).iter().all(|s| *s == BarSlot::Empty);
+        if is_empty || !self.can_swap(now_ms) {
             return false;
         }
-        self.active = self.active.flip();
+        self.active = other;
         self.last_swap_ms = Some(now_ms);
         true
     }
 
+    fn slots_of(&self, side: BarSide) -> &[BarSlot] {
+        let start = side.offset();
+        &self.slots[start..start + SLOTS_PER_BAR]
+    }
+
     /// Returns the 6 slots of the currently active bar.
     pub fn active_slots(&self) -> &[BarSlot] {
-        let start = self.active.offset();
-        &self.slots[start..start + SLOTS_PER_BAR]
+        self.slots_of(self.active)
     }
 
     /// Sets a slot on the active bar (`local_slot` in `0..6`).
@@ -206,59 +224,6 @@ pub fn resolve_umbrella(
     best.map(|m| m.id)
 }
 
-/// Builds a starter Dual 5+1 layout from a discipline's loaded abilities.
-///
-/// Front Bar (`0..6`): single-target burst, execute, mobility, and signature/burst.
-/// Back Bar (`6..12`): area damage, defensive cooldowns, interrupt, and utility.
-pub fn starter_template(discipline: &str, pool: &[AbilityMeta]) -> ActionBars {
-    let mut bars = ActionBars::default();
-    let _ = discipline;
-
-    let pick = |role: UmbrellaRole, used: &mut Vec<AbilityId>| -> BarSlot {
-        let found = pool
-            .iter()
-            .filter(|m| m.role == Some(role) && !used.contains(&m.id))
-            .max_by_key(|m| m.priority)
-            .map(|m| m.id);
-        match found {
-            Some(id) => {
-                used.push(id);
-                BarSlot::Ability(id)
-            }
-            None => BarSlot::Empty,
-        }
-    };
-
-    let mut used = Vec::new();
-    // Front Bar: 3 single-target / burst, 1 execute, 1 mobility, 1 signature burst.
-    bars.slots[0] = pick(UmbrellaRole::SingleTargetBurst, &mut used);
-    bars.slots[1] = pick(UmbrellaRole::SingleTargetBurst, &mut used);
-    bars.slots[2] = pick(UmbrellaRole::Execute, &mut used);
-    bars.slots[3] = pick(UmbrellaRole::Mobility, &mut used);
-    bars.slots[4] = pick(UmbrellaRole::SingleTargetBurst, &mut used);
-    bars.slots[5] = pick(UmbrellaRole::SingleTargetBurst, &mut used);
-
-    // Back Bar: 2 AoE, 2 Defensive, 1 Interrupt, 1 AoE/Defensive signature.
-    bars.slots[6] = pick(UmbrellaRole::AreaDamage, &mut used);
-    bars.slots[7] = pick(UmbrellaRole::AreaDamage, &mut used);
-    bars.slots[8] = pick(UmbrellaRole::Defensive, &mut used);
-    bars.slots[9] = pick(UmbrellaRole::Interrupt, &mut used);
-    bars.slots[10] = pick(UmbrellaRole::Defensive, &mut used);
-    bars.slots[11] = pick(UmbrellaRole::AreaDamage, &mut used);
-
-    // Fill any remaining empty Front/Back slots from unused pool abilities.
-    for slot in &mut bars.slots {
-        if *slot == BarSlot::Empty
-            && let Some(next) = pool.iter().find(|m| !used.contains(&m.id))
-        {
-            used.push(next.id);
-            *slot = BarSlot::Ability(next.id);
-        }
-    }
-
-    bars
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,7 +264,7 @@ mod tests {
 
     #[test]
     fn bar_swap_enforces_250ms_cooldown() {
-        let mut bars = ActionBars::default();
+        let mut bars = ActionBars::from_quickbar(&[AbilityId(1); TOTAL_BAR_SLOTS]);
         assert_eq!(bars.active, BarSide::Front);
         assert!(bars.swap(1_000));
         assert_eq!(bars.active, BarSide::Back);
@@ -344,33 +309,23 @@ mod tests {
     }
 
     #[test]
-    fn starter_template_populates_front_and_back_bars() {
-        let pool = [
-            AbilityMeta {
-                id: AbilityId(1),
-                role: Some(UmbrellaRole::SingleTargetBurst),
-                priority: 10,
-            },
-            AbilityMeta {
-                id: AbilityId(2),
-                role: Some(UmbrellaRole::Execute),
-                priority: 10,
-            },
-            AbilityMeta {
-                id: AbilityId(3),
-                role: Some(UmbrellaRole::AreaDamage),
-                priority: 10,
-            },
-            AbilityMeta {
-                id: AbilityId(4),
-                role: Some(UmbrellaRole::Defensive),
-                priority: 10,
-            },
-        ];
-        let bars = starter_template("vengeance", &pool);
-        assert_eq!(bars.slots[0], BarSlot::Ability(AbilityId(1)));
-        assert_eq!(bars.slots[2], BarSlot::Ability(AbilityId(2)));
-        assert_eq!(bars.slots[6], BarSlot::Ability(AbilityId(3)));
-        assert_eq!(bars.slots[8], BarSlot::Ability(AbilityId(4)));
+    fn the_two_bars_are_the_places_of_the_quickbar() {
+        let quickbar: Vec<_> = (1..=14).map(AbilityId).collect();
+        let mut bars = ActionBars::from_quickbar(&quickbar);
+        let ability = |n| BarSlot::Ability(AbilityId(n));
+        assert_eq!(bars.active_slots(), [1, 2, 3, 4, 5, 6].map(ability));
+        assert!(bars.swap(0));
+        assert_eq!(bars.active_slots(), [7, 8, 9, 10, 11, 12].map(ability));
+    }
+
+    #[test]
+    fn there_is_no_swap_to_an_empty_bar() {
+        let mut bars = ActionBars::from_quickbar(&[AbilityId(1); SLOTS_PER_BAR]);
+        assert!(!bars.swap(1_000));
+        assert_eq!(bars.active, BarSide::Front);
+        // One ability is enough, and the way back is always there.
+        let mut bars = ActionBars::from_quickbar(&[AbilityId(1); SLOTS_PER_BAR + 1]);
+        assert!(bars.swap(1_000) && bars.swap(2_000));
+        assert_eq!(bars.active, BarSide::Front);
     }
 }

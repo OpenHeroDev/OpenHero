@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 use input::Action;
 use play::camera::Mode;
-use viewer::options::{CombatStyle, KEYBOARD, PAD, bound};
+use viewer::options::{CombatStyle, KEYBOARD, PAD, bound_as};
 use viewer::{Game, InteractTarget, MainCamera, PLAYER};
 
 use crate::combat_input::{Pick, hovered};
@@ -87,14 +87,16 @@ fn shown_target(g: &Game) -> Option<&sim::Unit> {
 
 /// The first key or button of `action` on the device the player used last, or
 /// `None` when it has none.
-fn key_name(g: &Game, action: Action) -> Option<String> {
+pub(crate) fn key_name(g: &Game, action: Action) -> Option<String> {
+    #[cfg(feature = "flash_hud")]
+    use crate::menu_focus::symbols::source_name;
+    #[cfg(not(feature = "flash_hud"))]
+    use input::options::source_name;
     let pad = g.frame.last_device == input::Device::Gamepad;
-    let names = bound(
-        g.mapper.profiles.get(if pad { PAD } else { KEYBOARD })?,
-        action,
-    );
-    let name = names.split(',').next()?.trim().trim_start_matches("Key");
-    (!name.is_empty() && name != "-").then(|| name.to_string())
+    let profile = g.mapper.profiles.get(if pad { PAD } else { KEYBOARD })?;
+    let name = bound_as(profile, action, source_name).into_iter().next()?;
+    let name = name.trim_start_matches("Key");
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The crosshair's size. Each weapon has its own, aiming makes it up to 35%
@@ -1862,7 +1864,7 @@ fn update_key_marker(
             let spot = match target {
                 InteractTarget::Npc(i) => {
                     let npc = g.npcs.get(i)?;
-                    let post = viewer::to_bevy(npc.position);
+                    let post = viewer::to_bevy(npc.stands_at());
                     // An NPC who can fight has a unit of their own, and their
                     // nameplate hangs over that unit.
                     let fighter = g.world.units.iter().find(|u| {
@@ -2208,8 +2210,8 @@ fn update_compass(
     // once an NPC is near enough and in view.
     let posts = std::cell::OnceCell::new();
     for npc in g.npcs.iter().filter(|n| !n.phased_out) {
-        let dx = (npc.position[0] - me_pos[0]) as f32;
-        let dy = (npc.position[1] - me_pos[1]) as f32;
+        let dx = (npc.stands_at()[0] - me_pos[0]) as f32;
+        let dy = (npc.stands_at()[1] - me_pos[1]) as f32;
         let dist_m = (dx * dx + dy * dy).sqrt() / 100.0;
         if dist_m > 80.0 || dist_m < 0.5 {
             continue;

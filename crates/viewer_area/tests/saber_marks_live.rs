@@ -307,7 +307,7 @@ fn real_swings_smear_and_carried_blades_do_not() {
                 )))
                 .insert_resource(viewer::state::SharedInstall(install.clone()))
                 .init_resource::<Assets<Mesh>>()
-                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<Assets<viewer_fx::saber_smear::SmearMaterial>>()
                 .init_resource::<SaberSmears>()
                 .add_systems(Update, smear_blades);
             let mut anchor = WeaponFxAnchor::new(

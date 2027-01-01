@@ -1,5 +1,5 @@
-//! What using an object does when its record names a script (`plc.…`'s
-//! program, a `hyd.…` record): the script's "On Use" groups are tried in
+//! What using an object does when it has a script (a `hyd.…` record that its
+//! spawner or its own `plc.…` record names): the script's "On Use" groups are tried in
 //! order against the character's quest log, and the first whose conditions
 //! hold runs. Its conversation plays (the Jedi Temple's council door plays
 //! Master Orgus Din's council scene for a Knight reporting to the Council;
@@ -28,6 +28,18 @@ fn program_of(
     };
     let (name, fields) = source.fields_and_name_by_id(id).ok()?;
     Some(hydra::read(&name, &fields.fields))
+}
+
+/// The script of the object of `record` that stands at `at`, as the area read
+/// it. Its spawner can give it another one than its record names.
+fn placed_script(g: &Game, record: &str, at: [f32; 3]) -> Option<Script> {
+    let object = g
+        .interactables
+        .iter()
+        .find(|i| i.record == record && i.position == at)?;
+    g.object_scripts
+        .get(&object.id)
+        .map(|script| (**script).clone())
 }
 
 /// Filters `actions` into the slice to pass to `hydra_runner::enqueue`,
@@ -119,7 +131,10 @@ pub(crate) fn run_on_use(
     catalog: &PrototypeCatalog,
     self_pos: Option<[f32; 3]>,
 ) -> bool {
-    let Some(script) = program_of(catalog, install, record) else {
+    let Some(script) = self_pos
+        .and_then(|at| placed_script(g, record, at))
+        .or_else(|| program_of(catalog, install, record))
+    else {
         return false;
     };
     run_script_on_use(
@@ -418,6 +433,37 @@ mod tests {
         );
         let quest = swtor_world::talk::quest_of_variable(CHOICE);
         assert_eq!(game.world.quests.variable(quest, CHOICE), Some(1));
+    }
+
+    /// Two objects of one record, of which a spawner gave one a script.
+    #[test]
+    fn an_object_runs_the_script_of_its_own_place() {
+        let mut game = crate::new_game(false);
+        let object = |id, x| play::interact::Interactable {
+            id,
+            name: "console".into(),
+            record: "plc.test.console".into(),
+            kind: play::interact::InteractableKind::MissionObject,
+            position: [x, 0.0, 0.0],
+            bounds: None,
+            reach_m: 2.0,
+            channel_ms: 0,
+            destroys: false,
+            use_ability: None,
+            restricted: false,
+            closed: false,
+            phased_out: false,
+            collider_index: None,
+        };
+        game.interactables = vec![object(1, 0.0), object(2, 5.0)];
+        let script = Script {
+            name: "hyd.test.console".into(),
+            ..Default::default()
+        };
+        game.object_scripts.insert(2, std::sync::Arc::new(script));
+        let name = |x| placed_script(&game, "plc.test.console", [x, 0.0, 0.0]).map(|s| s.name);
+        assert_eq!(name(0.0), None);
+        assert_eq!(name(5.0).as_deref(), Some("hyd.test.console"));
     }
 
     #[test]

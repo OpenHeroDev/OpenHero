@@ -445,10 +445,27 @@ and tinted by each particle's `ParticleHueColors`; a package such as
 the NPC as caster and target both. The names carry neither "mission" nor
 "marker", and the client's own code names none of them.
 
-The viewer draws the finished picture (`quest_icon_story_complete.dds`,
-`quest_icon_complete.dds`), square on to the camera above the nameplate,
-while a held mission's "speak to" task names the NPC
-(`openhero::mission_markers`). The effect itself now plays too (its layers
+The game picks the effect from a table, `qstIconDetailsPrototype`, by two
+things. The same table names the map's icon.
+
+- The mission's kind comes from its category tags: story, repeatable,
+  exploration, PvP, onboarding or world arc, checked in that order, and
+  standard without one of them. A class mission is purple because of its story
+  tag.
+- The NPC's status comes from the conversation the NPC would open with. An NPC
+  who ends or continues a held mission shows its "complete" icon, which has a
+  green triangle. That one wins over an offer. An NPC who would give a mission
+  shows its "available" icon. When the player is one to three levels below the
+  mission's lowest level, the icon is grey and the map shows none. Further
+  below, there is no icon at all.
+
+An object, such as a mission board, shows only offers and grey icons.
+
+The viewer draws those effects' pictures, square on to the camera above the
+nameplate (`openhero::mission_markers`), and the map asks the same code for its
+icon. An NPC carries the "complete" picture while a held mission's "speak to"
+task names them, and the others by what their conversation offers
+(`openhero::map_givers`). The effect itself now plays too (its layers
 face the player's camera, keep emitting and take their hue), but the
 viewer's bloom calibration multiplies a `FULLBASE_MEDIUM` particle about
 four times (a 1.8 boost and a 2.25 gain), which turns its purple pale pink,
@@ -530,9 +547,17 @@ A layout profile chosen there is kept until the in-game HUD starts, because char
 
 SWTOR draws an interface unit at `min(width / 1920, height / 1080)` pixels, and never at more than 1. That is 0.667 on a 1280 by 800 screen. At the player's normal interface scale, the host raises windows that the player opens and closes to 0.8 where they fit. These are the panel windows, such as the mission log, and the windows that `LayoutManager` lists as movable.
 
-The host wraps `scaleWindow` of the edge, centre, and left or right window managers. After the movie's own function has run, the host gives the window a scale of its own with `setWindowScale`. That scale is `0.8 / shrink`, but no more than what keeps the window's measured size on the screen, and never less than 1. `window_raise` holds the rule. On a 1280 by 800 screen, the mission log (985 units high) reaches 0.8 and the quick travel window (1080 units high) reaches 0.74. A display scale above 1 counts as part of the shrink, because it already enlarges the text.
+The host wraps `scaleWindow` of the edge, centre, and left or right window managers. After the movie's own function has run, the host gives the window a scale of its own with `setWindowScale`. That scale is `0.8 / shrink`, but no more than what keeps the window's measured size on the screen. `window_raise` holds the rule. On a 1280 by 800 screen, the mission log (985 units high) reaches 0.8 and the quick travel window (1080 units high) reaches 0.74. A display scale above 1 counts as part of the shrink, because it already enlarges the text.
 
 The profile's `GlobalScale` stays as the player set it. Raising it to give 0.8 for the whole HUD would leave a 1280 by 800 screen 1600 units of width, and the default place of the target's cast bar would then reach into the minimap. The galaxy map, the macrobinoculars and SWTOR's own Preferences window work out their size from the screen, so they are left alone. The list of an open drop-down is drawn at the interface scale, so it is slightly smaller than the raised window it belongs to.
+
+## The size of a window
+
+The player can size all windows with Window Scale in Preferences, and single windows with the bar beside each window's close button (`size_bar.rs`). Those bars are hidden by default and appear only while Show Window Size Bars is enabled in Preferences. A window keeps any size it was given even after the bars are turned off again. A size is in percent of the size that SWTOR draws the window at on a screen of 1920 by 1080, where one interface unit takes one pixel. `window_sizes.txt` in the settings folder keeps the sizes of single windows, by OpenHero's id for its own windows and by SWTOR's name for the others, such as `LogWindow`. The Escape menu has no bar and always has the size of all windows.
+
+The windows that SWTOR draws get their size in the same wrapped `scaleWindow` (`window_sizes.rs` in Ruffle's core). The host does not know beforehand how many pixels a unit takes, because the clips around a window can scale it too. It measures the window on the screen after it has been laid out. If the size is not the wanted one, the host has the window laid out again with the measured value, three times at most. The log then says "wanted … pixels for a unit and has …".
+
+At each tick with an open window, `sized_windows` tells the host where the close buttons are, so that the bar follows a window that is dragged. It looks for `btnClose` in the window's frame and its content first, and then for a clip with "close" in its name. A window without a close button has no bar. The galaxy map, the macrobinoculars and SWTOR's own Preferences window have none either.
 
 ## Interface sounds
 

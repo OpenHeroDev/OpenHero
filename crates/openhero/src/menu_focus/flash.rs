@@ -13,9 +13,9 @@ use bevy::prelude::*;
 use flash_hud::{FlashPart, FlashParts, OpenKind, PartKind, PartRect, PartView, PartsTarget};
 
 use super::{
-    Axis, Closer, Dir, Layer, MenuAct, MenuFocus, MenuFocusSet, MenuList, MenuPointer, MenuPress,
-    MenuScroll, MenuTarget, MenuTargets, MenuWindows, Name, Neighbour, OpenWindow, Reported,
-    ScrollBy, TargetId, TargetKey, WindowId, WindowTraits, ids,
+    Axis, Closer, Dir, Label, Layer, MenuAct, MenuFocus, MenuFocusSet, MenuList, MenuPointer,
+    MenuPress, MenuScroll, MenuTarget, MenuTargets, MenuWindows, Name, Neighbour, OpenWindow,
+    Reported, ScrollBy, TargetId, TargetKey, WindowId, WindowTraits, ids,
 };
 use crate::flash::Overlay;
 use crate::flash::input::{
@@ -53,6 +53,12 @@ const FLAGGED: &[(&str, &str)] = &[
     (ids::LOOT, "LootWindow"),
     (ids::DEFEAT, "DeathWindow"),
 ];
+
+/// What the menu focus calls one of the movie's windows.
+pub(crate) fn movie_window_id(movie: &str) -> &str {
+    let flagged = FLAGGED.iter().find(|(_, name)| *name == movie);
+    flagged.map_or(movie, |(id, _)| *id)
+}
 
 /// The names of the buttons that close a window. B does the same, so the
 /// focus never goes to them.
@@ -98,7 +104,8 @@ const RULES: &[Rule] = &[
     // that wants a typed word starts on its field, which is above the buttons.
     rule("Dialog", "mc_button1", Does::First),
     rule("Dialog", "mc_inputTextbox", Does::First),
-    // An item of a body is taken with a right click.
+    // An item of a body is taken with a right click. A does that, and X takes
+    // everything ([`second_of`]).
     rule("LootWindow", "LootItem", Does::RightOnly("Take")),
     rule("LootWindow", "LootItem", Does::SkipEmpty),
     rule("LootWindow", "mc_takeAllButton", Does::Click("Take all")),
@@ -246,6 +253,12 @@ const CLOSE_AGAIN: f32 = 0.5;
 /// How often a list is turned for one row, and how long each turn may take.
 const SCROLL_TRIES: u8 = 8;
 const SCROLL_WAIT: f32 = 0.35;
+
+/// What X does in the whole window. The movie's own Take All button does the
+/// same.
+fn second_of(window: &WindowId) -> Option<Label> {
+    (*window == *ids::LOOT).then(|| "Take all".into())
+}
 
 /// The name a window has in the rules and in the movie.
 fn movie_name(parts: &FlashParts) -> &str {
@@ -831,6 +844,17 @@ fn report(
         if state.owner.as_ref() != window {
             (state.owner, state.focused_for) = (window.cloned(), 0.0);
         }
+        // X does not wait for the parts of the window.
+        if let Some(window) = window
+            && let Some(second) = second_of(window)
+            && targets.traits(window).is_none()
+        {
+            let traits = WindowTraits {
+                second: Some(second),
+                ..default()
+            };
+            targets.set_traits(window, traits);
+        }
         state.focused_for += seconds;
         window.and_then(|w| parts_for(w.as_str(), &open))
     };
@@ -931,6 +955,7 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
             own_stick: *owner == *ids::GALAXY_MAP || is_select,
             has_tabs,
             has_pages: turns_pages || !parts.lists.is_empty(),
+            second: second_of(owner),
         },
     );
     if state.drop_open {
@@ -1042,6 +1067,9 @@ fn act(
             }
             MenuAct::LeaveText => {
                 leave_field(o);
+            }
+            MenuAct::Second if *id == *ids::LOOT => {
+                o.loot_commands.push(("cmdLootTakeAll".to_string(), None));
             }
             MenuAct::Tab(by) if has_parts => {
                 let tabs = tabs(&parts);

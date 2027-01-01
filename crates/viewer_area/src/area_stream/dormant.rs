@@ -47,11 +47,14 @@ const PLAYER_EVENTS: [&str; 14] = [
     "on custom",
 ];
 
+/// The event of an encounter whose fight is broken off.
+const LEASHED: &str = "on encounter leashed";
+
 /// Why a group that does not start by itself stays in sight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kept {
     /// A script of the area brings it by an event of another kind, such as a
-    /// timer, or brings only one of its copies or one of its members.
+    /// timer, or brings only one of its several copies or one of its members.
     ByAnotherEvent,
     /// Its encounter is active, but the spawners of its members do not start.
     /// Such a group can belong to a phase and start with it, and OpenHero does
@@ -77,6 +80,8 @@ pub struct WaitingGroup {
     /// The spawner's record, or the encounter's.
     pub record: String,
     /// Whether a script of the area brings it after something the player does.
+    /// A script that asks for the nearest copy does not count, also when there
+    /// is only one. The group then stays in sight if a mission needs it.
     pub by_script: bool,
     /// Why it stays in sight. `None` when it is hidden from the start.
     pub kept: Option<Kept>,
@@ -113,6 +118,10 @@ struct Brought {
     /// own arrival. The targets of staged fights are kept up this way. These
     /// are not kept back.
     otherwise: HashSet<String>,
+    /// Brought by something the player does, but only the nearest copy. The
+    /// helpers Ironfist calls on the Esseles are brought this way, although
+    /// the area places them once ([`Brought::settle_nearest`]).
+    nearest: HashSet<String>,
 }
 
 /// The record a command brings in, if it does.
@@ -136,6 +145,7 @@ pub fn brought_by(script: &Script) -> HashSet<String> {
     let mut brought = Brought::default();
     brought.read(script);
     brought.by_player.extend(brought.otherwise);
+    brought.by_player.extend(brought.nearest);
     brought.by_player
 }
 
@@ -165,12 +175,28 @@ impl Brought {
                     .subject
                     .as_ref()
                     .is_some_and(|term| term.search_scope == Some(SearchScope::TagNearest));
-                let list = if by_player && !one_copy && !one_member {
-                    &mut self.by_player
-                } else {
+                // One that a script brings back after a broken off fight was
+                // there before it.
+                let list = if !by_player || one_member || (one_copy && name == LEASHED) {
                     &mut self.otherwise
+                } else if one_copy {
+                    &mut self.nearest
+                } else {
+                    &mut self.by_player
                 };
                 list.insert(record.to_ascii_lowercase());
+            }
+        }
+    }
+
+    /// Settles the records of which a script brings only the nearest copy. One
+    /// of several copies needs a rule of its own, so those are not kept back.
+    /// `placed_once` tells whether the area places a record, by its lower-case
+    /// name, a single time.
+    fn settle_nearest(&mut self, placed_once: impl Fn(&str) -> bool) {
+        for record in std::mem::take(&mut self.nearest) {
+            if !placed_once(&record) {
+                self.otherwise.insert(record);
             }
         }
     }
@@ -228,6 +254,27 @@ fn kept_by_name(record: &str, active: bool) -> Option<Option<Kept>> {
         return None;
     };
     Some(Some(kept))
+}
+
+/// The lower-case names of the creature records that the area places a single
+/// time. All members of one placed encounter together are one placing.
+fn placed_once(spawners: &[Spawner]) -> HashSet<String> {
+    let mut placings: HashMap<&str, HashSet<(Option<u64>, usize)>> = HashMap::new();
+    for (at, s) in spawners.iter().enumerate() {
+        if s.kind != SpawnerKind::Creature {
+            continue;
+        }
+        let placing = match s.encounter_instance {
+            Some(encounter) => (Some(encounter), 0),
+            None => (None, at),
+        };
+        placings.entry(&s.fqn).or_default().insert(placing);
+    }
+    placings
+        .into_iter()
+        .filter(|(_, placings)| placings.len() == 1)
+        .map(|(record, _)| record.to_ascii_lowercase())
+        .collect()
 }
 
 /// The scripts another script runs ("Execute Hydra Script").
@@ -350,6 +397,8 @@ pub fn waiting_groups(
         brought.read(&script);
         names.extend(called(&script));
     }
+    let once = placed_once(spawners);
+    brought.settle_nearest(|record| once.contains(record));
 
     let mut groups = Vec::with_capacity(waiting.len());
     // The groups that only their people decide about.
@@ -482,11 +531,53 @@ mod tests {
 
     #[test]
     fn the_nearest_of_several_copies_is_not_kept_back() {
-        let mut near = action("Set Active", "true", "spn.test.captive");
-        near.subject.as_mut().unwrap().search_scope = Some(SearchScope::TagNearest);
+        const WAVE: &str = "enc.test.boss_wave";
+        const BOSS: &str = "enc.test.boss";
+        let near = |record: &str| {
+            let mut near = action("Set Active", "true", record);
+            near.subject.as_mut().unwrap().search_scope = Some(SearchScope::TagNearest);
+            near
+        };
         let mut brought = Brought::default();
-        brought.read(&script("On Use", near));
+        brought.read(&script("On Use", near("spn.test.captive")));
+        brought.read(&script("On Custom:spawn_adds", near(WAVE)));
+        brought.read(&script("On Encounter Leashed", near(BOSS)));
+        brought.settle_nearest(|record| record != "spn.test.captive");
         assert!(!brought.waits("spn.test.captive"));
+        assert!(brought.otherwise.contains("spn.test.captive"));
+        // A group that is placed once has no other copies to look after, so
+        // the script does not keep it in sight.
+        assert!(!brought.otherwise.contains(WAVE));
+        assert!(!brought.waits(WAVE));
+        // The boss stood there before the fight was broken off.
+        assert!(brought.otherwise.contains(BOSS));
+    }
+
+    #[test]
+    fn a_group_with_three_members_is_placed_once() {
+        let spawner = |record: &str, encounter: Option<u64>| Spawner {
+            name: String::new(),
+            path: String::new(),
+            fqn: record.into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: encounter,
+            idle: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let once = placed_once(&[
+            spawner("enc.test.Wave", Some(1)),
+            spawner("enc.test.Wave", Some(1)),
+            spawner("enc.test.Wave", Some(1)),
+            spawner("enc.test.patrol", Some(2)),
+            spawner("enc.test.patrol", Some(3)),
+            spawner("spn.test.lone", None),
+            spawner("spn.test.captive", None),
+            spawner("spn.test.captive", None),
+        ]);
+        let names = ["enc.test.wave", "spn.test.lone"].map(String::from);
+        assert_eq!(once, HashSet::from(names));
     }
 
     /// OpenHero cannot bring one member of a group, so the whole group stays.

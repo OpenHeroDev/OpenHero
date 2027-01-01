@@ -9,7 +9,7 @@ mod text_format;
 pub use dimensions::Position;
 pub use layout::context::LayoutContext;
 pub use layout::{
-    Layout, LayoutBox, LayoutContent, LayoutLine, LayoutMetrics, LayoutParams,
+    Layout, LayoutBox, LayoutContent, LayoutLine, LayoutMetrics, LayoutParams, TextPicture,
     lower_from_text_spans,
 };
 pub use line_wrapping::wrap_line;

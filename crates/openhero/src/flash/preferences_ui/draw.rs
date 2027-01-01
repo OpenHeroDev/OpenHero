@@ -9,7 +9,8 @@
 use bevy::prelude::*;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
-use input::options::ActionRule;
+use input::options::{ActionRule, CombatStyle};
+use input::{PadButton, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -23,9 +24,10 @@ use super::model::{
 use super::{
     BoolId, DropdownId, PREFERENCES_ID, PrefAction, PreferencesState, PrefsContentScroll,
     PrefsRoot, PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, default_question,
-    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
-    sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
+    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, has_tactical_default,
+    page_target, sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
+use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
 
 const FOOTER: &str = "footer";
@@ -664,6 +666,20 @@ pub(super) fn off_balance_works(gp: &input::options::Gameplay) -> bool {
     gp.action_light_heavy && (gp.action_block || gp.action_bash)
 }
 
+/// Whether a bash can be made. The attack button bashes only out of a block, and
+/// a key of its own always does.
+pub(super) fn bash_works(snap: &PreferencesSnapshot) -> bool {
+    let key = |p: &input::Profile| p.has_action(input::Action::Bash);
+    snap.gameplay.action_block || key(&snap.kb_profile) || key(&snap.pad_profile)
+}
+
+/// Whether quickbars 1 and 2 can show in the tactical style. The ability wheel
+/// hides them on each device that has a key for it.
+pub(super) fn tactical_bars_work(snap: &PreferencesSnapshot) -> bool {
+    let key = |p: &input::Profile| p.has_action(input::Action::AbilityWheel);
+    !(snap.gameplay.ability_wheel && key(&snap.kb_profile) && key(&snap.pad_profile))
+}
+
 /// What an extra combat rule of the action style does, for its checkbox. The
 /// numbers are the simulation's (`sim::action`).
 pub(super) fn rule_text(rule: ActionRule) -> &'static str {
@@ -1135,6 +1151,15 @@ fn build_graphics_page(
                 DropdownId::Colorblind,
                 true,
             );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Combat FX Quality",
+                DropdownId::FxQuality,
+                true,
+            );
+            draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
         });
         checkbox_grid(
             card,
@@ -1277,18 +1302,6 @@ fn build_graphics_page(
             ],
         );
     });
-    section_card(parent, ctx, "IMAGE SHARPNESS", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[
-                ("Conversation Sharpen", BoolId::CnvSharpen, true),
-                ("Character 2x Upscale", BoolId::CharUpscale2x, true),
-            ],
-        );
-    });
-
     section_card(
         parent,
         ctx,
@@ -1348,7 +1361,28 @@ fn build_controls_page(
 }
 
 fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
-    section_card(parent, ctx, "HUD & FLYTEXT", |card| {
+    section_card(parent, ctx, "CONVERSATION REPLIES", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Highlight Reply Text",
+                    BoolId::ReplyHighlight,
+                    true,
+                    "The words of the selected reply turn gold. The lit piece of the reply wheel always shows which reply is selected, with and without this option.",
+                ),
+                (
+                    "Light and Dark Side Signs",
+                    BoolId::ReplySigns,
+                    true,
+                    "A reply that gives light or dark side points has the sign of that side in front of it. The middle of the reply wheel shows the sign of the selected reply.",
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "HUD & FLOATING COMBAT TEXT", |card| {
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,
@@ -1360,21 +1394,75 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             );
             draw_slider(r, ctx, snap, "Global HUD Scale", SliderId::HudScale, true);
         });
+        note(
+            card,
+            ctx,
+            "The HUD layout profile applies to every combat style that has no profile of its own. You choose the profile of a single combat style on the Interface page of the Addons tab.",
+        );
         checkbox_grid(
             card,
             ctx,
             snap,
             &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
         );
-    });
-    section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
                 r,
                 ctx,
                 snap,
-                "Subtitle Backing Opacity",
-                SliderId::SubtitleBackground,
+                "Floating Combat Text Scale",
+                SliderId::FlytextScale,
+                snap.gameplay.flytext,
+            );
+        });
+    });
+    section_card(parent, ctx, "WINDOW SIZE", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Own Size for Windows",
+                BoolId::OwnMenuScale,
+                true,
+                "The mission log, the inventory, the character sheet and the other windows get a scale apart from the HUD's. Without this option they follow the HUD scale.",
+            )],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Window Scale",
+                SliderId::MenuScale,
+                snap.gameplay.menu_scale != 0,
+            );
+        });
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Show Window Size Bars",
+                BoolId::WindowSizeBars,
+                true,
+                "Adds a small size bar beside the close button of each window except the Options menu so you can drag to resize that window alone. Windows keep their saved sizes even when you turn the bars off. No window grows past the edge of the screen.",
+            )],
+        );
+        let own = match ctx.state.own_sizes {
+            _ if snap.one_window_size => return,
+            0 => return,
+            1 => "One window has a size of its own from that bar. It keeps it when the scale above changes.".to_string(),
+            n => format!("{n} windows have a size of their own from that bar. They keep it when the scale above changes."),
+        };
+        note(card, ctx, &own);
+        action_grid(card, ctx, 2, |r| {
+            spawn_btn(
+                r,
+                ctx,
+                "Give All Windows the Same Size",
+                ButtonKind::Secondary,
+                PrefAction::OneWindowSize,
                 true,
             );
         });
@@ -1387,12 +1475,6 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             control_row(card, ctx, |r| {
                 draw_dimmed_stub(r, ctx, "Show Cooldown Text", "Not Implemented");
                 draw_dimmed_stub(r, ctx, "Enable Movable Secondary Window", "Not Implemented");
-                draw_dimmed_stub(
-                    r,
-                    ctx,
-                    "Show Alignment Gain in Conversation",
-                    "Not Implemented",
-                );
             });
         },
     );
@@ -1417,6 +1499,7 @@ fn build_nameplates_page(
                 ),
                 ("Show Enemy NPCs", BoolId::NameplateShowEnemyNpcs, true),
                 ("Show Companion", BoolId::NameplateShowCompanion, true),
+                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
                 (
                     "Scale With Distance",
                     BoolId::NameplateScaleWithDistance,
@@ -1426,15 +1509,31 @@ fn build_nameplates_page(
         );
     });
     section_card(parent, ctx, "HEALTH BARS", |card| {
-        checkbox_grid(
+        let full = !snap.gameplay.nameplate_health_only_damaged;
+        described_checkboxes(
             card,
             ctx,
             snap,
-            &[(
-                "Show Health Bar Only When Damaged",
-                BoolId::NameplateHealthOnlyDamaged,
-                true,
-            )],
+            &[
+                (
+                    "Show Health Bar Only When Damaged",
+                    BoolId::NameplateHealthOnlyDamaged,
+                    true,
+                    "A nameplate has a health bar only while the character is missing health. An enemy that is your target or your focus target always has one.",
+                ),
+                (
+                    "Friendly Health Bars",
+                    BoolId::NameplateFriendlyHealthBar,
+                    full,
+                    "You, your companion and friendly characters keep their health bars at full health. This needs Show Health Bar Only When Damaged to be off.",
+                ),
+                (
+                    "Enemy Health Bars",
+                    BoolId::NameplateEnemyHealthBar,
+                    full,
+                    "Enemies keep their health bars at full health. This needs Show Health Bar Only When Damaged to be off.",
+                ),
+            ],
         );
     });
 }
@@ -1464,13 +1563,13 @@ fn build_feature_page(
         FeatureCategory::VisualEffects => build_visual_effects_page(parent, ctx, snap),
         FeatureCategory::Interface => build_interface_page(parent, ctx, snap),
         FeatureCategory::Gamepad => build_gamepad_page(parent, ctx, snap),
-        FeatureCategory::GamepadMenus => build_gamepad_menus_page(parent, ctx, snap),
         // The content pane draws the menu bar's own page.
         FeatureCategory::Menubar => {}
     }
 }
 
 fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    let played = !ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     section_card(parent, ctx, "COMBAT STYLE", |card| {
         note(
             card,
@@ -1489,42 +1588,48 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             &[
                 ("Auto-Face Target", BoolId::AutoFaceTarget, true),
                 ("Random Flurry Order", BoolId::RandomFlurry, true),
-                ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );
+    });
+    section_card(parent, ctx, "ABILITIES", |card| {
         described_checkboxes(
             card,
             ctx,
             snap,
-            &[
-                (
-                    "Blaster Hit Jolts",
-                    BoolId::BoltJolts,
-                    true,
-                    "A blaster bolt that hits a character jolts the part of the body it strikes. This changes only how the hit looks.",
-                ),
-                (
-                    "Rounded Blaster Bolts",
-                    BoolId::RoundBolts,
-                    true,
-                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
-                ),
-            ],
+            &[(
+                "Learn Abilities by Level",
+                BoolId::AbilitiesByLevel,
+                played,
+                "A character has the abilities of their level and gets the others by levelling up, as in SWTOR. Without this option a character has every ability of their class from the start. Every character keeps their own choice, which you also make in the character creator.",
+            )],
         );
     });
-    section_card(parent, ctx, "DAMAGE", |card| {
+    section_card(parent, ctx, "DIFFICULTY", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Difficulty", DropdownId::Difficulty, played);
+        });
+        let whose = if played {
+            "This is the difficulty of the character you are playing. Every character has their own."
+        } else {
+            "Every character has their own difficulty. You choose it in the character creator, and you change it here while you play the character."
+        };
         note(
             card,
             ctx,
-            "These sliders change how much damage attacks deal, from 50% to 500% of the normal amount. Your damage does not include your companion's. Enemy damage includes attacks on your companion.",
+            &format!(
+                "{whose} It sets the sliders below, and you can still move each one. They change how much damage attacks deal, from {}% to {}% of the normal amount. The less you and your companion deal, the longer enemies last. Damage from enemies includes attacks on your companion.",
+                input::options::DAMAGE_SHARE_MIN,
+                input::options::DAMAGE_SHARE_MAX,
+            ),
         );
         control_row(card, ctx, |r| {
             for (label, id) in [
                 ("Your Weapon Damage", SliderId::WeaponDamage),
                 ("Your Force and Tech Damage", SliderId::PowerDamage),
+                ("Your Companion's Damage", SliderId::CompanionDamage),
                 ("Damage From Enemies", SliderId::EnemyDamage),
             ] {
-                draw_slider(r, ctx, snap, label, id, true);
+                draw_slider(r, ctx, snap, label, id, played);
             }
         });
     });
@@ -1568,7 +1673,7 @@ fn build_tactical_page(
         note(
             card,
             ctx,
-            "These settings apply while Combat Style is set to Tactical.",
+            "These settings apply while Combat Style is set to Tactical. Swap Lower Corners puts the ability cards at the lower left. In the tactical style's default HUD layouts it also puts your character's frame at the lower right. Show Quickbars 1 & 2 works only with those default layouts, because every other layout decides for itself which quickbars it shows. It is dimmed while the Ability Wheel is on, because the wheel hides those quickbars.",
         );
         checkbox_grid(
             card,
@@ -1576,7 +1681,11 @@ fn build_tactical_page(
             snap,
             &[
                 ("Autoattack", BoolId::TacticalAutoAttack, true),
-                ("Show Quickbars 1 & 2", BoolId::TacticalQuickbars, true),
+                (
+                    "Show Quickbars 1 & 2",
+                    BoolId::TacticalQuickbars,
+                    has_tactical_default(snap) && tactical_bars_work(snap),
+                ),
                 ("Swap Lower Corners", BoolId::TacticalSwapCorners, true),
             ],
         );
@@ -1653,7 +1762,12 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             draw_dropdown(r, ctx, snap, "Preset", DropdownId::ActionPreset, true);
         });
         let rows = ActionRule::ALL.map(|rule| {
-            let enabled = rule != ActionRule::OffBalance || off_balance_works(gp);
+            let enabled = match rule {
+                ActionRule::Bash => bash_works(snap),
+                // Blocking counts as a way to bash, so this also covers it.
+                ActionRule::OffBalance => off_balance_works(gp) && bash_works(snap),
+                _ => true,
+            };
             (
                 rule.name(),
                 BoolId::ActionRule(rule),
@@ -1663,7 +1777,34 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
         });
         described_checkboxes(card, ctx, snap, &rows);
     });
-    section_card(parent, ctx, "CONTROLS", |card| {
+    section_card(parent, ctx, "ATTACKING", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "One Melee Swing per Click",
+                    BoolId::ActionOneSwingPerPress,
+                    true,
+                    "Each click makes one swing of a melee character's basic attack. Hold the button to make all of them.",
+                ),
+                (
+                    "Directional Melee Swings",
+                    BoolId::ActionDirectionalSwings,
+                    true,
+                    "The movement keys choose which way a lightsaber swings in the basic attack. Only the look of the swing changes.",
+                ),
+                (
+                    "Swings Hit Every Enemy",
+                    BoolId::ActionBladeSweep,
+                    true,
+                    "A melee swing deals its damage to every enemy that the weapon touches, and not only to the target. Stuns and other effects of an attack still reach only the target.",
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "MOVEMENT & GROUND ABILITIES", |card| {
         described_checkboxes(
             card,
             ctx,
@@ -1707,16 +1848,6 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 true,
             );
         });
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[(
-                "Hold Attack Repeats Light",
-                BoolId::ActionHoldRepeatLight,
-                gp.action_light_heavy,
-            )],
-        );
     });
     section_card(parent, ctx, "DISPLAY", |card| {
         control_row(card, ctx, |r| {
@@ -1767,7 +1898,7 @@ fn build_lightsaber_page(
 ) {
     let dismember_on = snap.gameplay.graphics.dismemberment;
 
-    section_card(parent, ctx, "LIGHTSABERS AND BLASTERS", |card| {
+    section_card(parent, ctx, "LIGHTSABERS & BLASTERS", |card| {
         checkbox_grid(
             card,
             ctx,
@@ -1777,6 +1908,25 @@ fn build_lightsaber_page(
                 ("Blaster Marks", BoolId::BlasterMarks, true),
                 ("Lightsaber Smear", BoolId::SaberSmear, true),
                 ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
+            ],
+        );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Blaster Hit Jolts",
+                    BoolId::BoltJolts,
+                    true,
+                    "A blaster bolt that hits a character jolts the part of the body it strikes. This changes only how the hit looks.",
+                ),
+                (
+                    "Rounded Blaster Bolts",
+                    BoolId::RoundBolts,
+                    true,
+                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
+                ),
             ],
         );
     });
@@ -1845,7 +1995,10 @@ fn build_visual_effects_page(
             card,
             ctx,
             snap,
-            &[("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true)],
+            &[
+                ("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true),
+                ("Show Loot Beams", BoolId::LootBeams, true),
+            ],
         );
     });
     section_card(parent, ctx, "EFFECT LIGHTS", |card| {
@@ -1906,16 +2059,20 @@ fn build_interface_page(
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
 ) {
-    section_card(parent, ctx, "FLYTEXT", |card| {
+    section_card(parent, ctx, "HUD LAYOUT BY COMBAT STYLE", |card| {
+        note(
+            card,
+            ctx,
+            "Each combat style can have a HUD layout profile of its own. OpenHero changes to it when you change the combat style. You make your own profiles in the Interface Editor. A profile that you save or load there also becomes the profile of the combat style you are playing, if that style has its own profile or is Tactical. A style whose profile is missing uses its default until the profile is back.",
+        );
         control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Flytext Scale",
-                SliderId::FlytextScale,
-                snap.flytext_enabled,
-            );
+            for (label, style) in [
+                ("Classic HUD Layout", CombatStyle::Classic),
+                ("Action HUD Layout", CombatStyle::Action),
+                ("Tactical HUD Layout", CombatStyle::Tactical),
+            ] {
+                draw_dropdown(r, ctx, snap, label, DropdownId::StyleProfile(style), true);
+            }
         });
     });
     section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
@@ -1942,31 +2099,15 @@ fn build_interface_page(
                 DropdownId::SpeakerColour,
                 true,
             );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Subtitle Backing Opacity",
+                SliderId::SubtitleBackground,
+                true,
+            );
         });
-    });
-    section_card(parent, ctx, "NAMEPLATES", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[
-                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
-                (
-                    "Friendly Health Bars",
-                    BoolId::NameplateFriendlyHealthBar,
-                    true,
-                ),
-                ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
-            ],
-        );
-    });
-    section_card(parent, ctx, "LOOT", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[("Show Loot Beams", BoolId::LootBeams, true)],
-        );
     });
 }
 
@@ -1975,7 +2116,7 @@ fn build_gamepad_page(
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
 ) {
-    section_card(parent, ctx, "GAMEPAD", |card| {
+    section_card(parent, ctx, "STICKS", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
                 r,
@@ -1988,6 +2129,7 @@ fn build_gamepad_page(
             draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
         });
     });
+    build_gamepad_menus(parent, ctx, snap);
 }
 
 /// A control in a column of its own, with its description under it.
@@ -2012,7 +2154,7 @@ fn described(
 }
 
 /// How menus and windows work with a gamepad.
-fn build_gamepad_menus_page(
+fn build_gamepad_menus(
     parent: &mut ChildSpawnerCommands,
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
@@ -2027,7 +2169,7 @@ fn build_gamepad_menus_page(
                     "Use Windows With the Gamepad",
                     BoolId::MenuFocus,
                     true,
-                    "The gamepad moves a marker from button to button in the open window. While this is off, the gamepad keeps controlling your character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window, character select and the character creator always work with a gamepad, so you can turn this on again.",
+                    "The gamepad moves a marker from button to button in the open window. While this is off, the gamepad keeps controlling your character when a window opens, and the ring of windows does not open. The Escape menu, Preferences, the defeat window, character select and the character creator always work with a gamepad, so you can turn this on again.",
                 ),
                 (
                     "Swap A and B",
@@ -2036,6 +2178,26 @@ fn build_gamepad_menus_page(
                     "In menus, the B button selects and the A button goes back. On a PlayStation gamepad, the Circle button selects and the Cross button goes back. The buttons keep their use in combat.",
                 ),
             ],
+        );
+    });
+    section_card(parent, ctx, "RING OF WINDOWS", |card| {
+        let [start, accept] = [Role::Start, Role::Accept].map(symbols::role_name);
+        described(
+            card,
+            ctx,
+            &format!(
+                "Hold the {start} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
+            ),
+            |cell| {
+                draw_dropdown(
+                    cell,
+                    ctx,
+                    snap,
+                    "Window Ring",
+                    DropdownId::MenuWindowRing,
+                    true,
+                );
+            },
         );
     });
     section_card(parent, ctx, "D-PAD AND POINTER", |card| {
@@ -2158,15 +2320,6 @@ fn build_testing_page(
                 DropdownId::SimPop,
                 true,
             );
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Combat FX Quality",
-                DropdownId::FxQuality,
-                true,
-            );
-            draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
         });
         checkbox_grid(
             card,
@@ -2255,6 +2408,13 @@ fn build_testing_page(
             spawn_action_btn(
                 r,
                 ctx,
+                "Start Fallen Empire (Level 60)",
+                ButtonKind::Secondary,
+                TestingAction::StartFallenEmpire,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
                 "Wipe Flashpoint Progress",
                 ButtonKind::Danger,
                 TestingAction::WipeFlashpoints,
@@ -2293,6 +2453,24 @@ fn spawn_action_btn(
 ) {
     let at_select = ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     let enabled = !(at_select && action.needs_character());
+    spawn_btn(
+        parent,
+        ctx,
+        label,
+        kind,
+        PrefAction::Testing(action),
+        enabled,
+    );
+}
+
+fn spawn_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    kind: ButtonKind,
+    action: PrefAction,
+    enabled: bool,
+) {
     let (bg, border, text) = ui_theme::button_colors(kind, enabled);
     let mut btn = parent.spawn((
         Node {
@@ -2312,8 +2490,8 @@ fn spawn_action_btn(
     if enabled {
         btn.insert((
             Button,
-            page_target(TargetId::of("tool", format!("{action:?}"))),
-            PrefAction::Testing(action),
+            page_target(TargetId::of("tool", label)),
+            action,
             ui_theme::button_gradient(kind),
         ));
     }
@@ -2372,10 +2550,11 @@ fn build_keybinds_page(
                 }
             });
 
+            let start = symbols::source_name(&Source::Pad(PadButton::Start));
             bar.spawn((
-                Text::new(
-                    "Click Key 1 or Key 2 to bind. Press Escape, or Start on a gamepad, to cancel.",
-                ),
+                Text::new(format!(
+                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel.",
+                )),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
             ));
@@ -2655,7 +2834,6 @@ mod tests {
             draft: Some(PreferencesDraft::capture(
                 &crate::config::new_game(false),
                 &Default::default(),
-                &Default::default(),
                 None,
             )),
             ..default()
@@ -2752,8 +2930,10 @@ mod tests {
         for (profile, action, cancels) in [
             (Gamepad, input::Action::Jump, true),
             (Gamepad, input::Action::Menu, false),
+            (Gamepad, input::Action::WindowRing, false),
             (KeyboardMouse, input::Action::Jump, true),
             (KeyboardMouse, input::Action::Menu, true),
+            (KeyboardMouse, input::Action::WindowRing, true),
         ] {
             let capture = KeyBindCapture {
                 profile,

@@ -40,9 +40,10 @@ fn a_raised_window_never_leaves_the_screen() {
             for units in [(1387.0, 985.0), (1580.0, 1045.0), (743.0, 1198.0)] {
                 let (_, (w, h)) = shrunk(stage, (units.0 * player, units.1 * player));
                 let raise = window_raise(stage, 1.0, (w, h));
-                assert!(raise >= 1.0);
                 let fits = w * raise <= stage.0 + 1e-6 && h * raise <= stage.1 + 1e-6;
-                assert!(fits || raise == 1.0, "{units:?} on {stage:?} at {player}");
+                assert!(fits, "{units:?} on {stage:?} at {player}");
+                // Only one that is larger than the screen gets smaller.
+                assert!(raise >= 1.0 || w > stage.0 || h > stage.1);
             }
         }
     }

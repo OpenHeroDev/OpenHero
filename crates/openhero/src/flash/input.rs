@@ -16,19 +16,11 @@ fn scripted(key: KeyCode) -> bool {
 }
 
 /// The windows a bound key or button asked for since the last frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct WindowPresses {
     map: bool,
     inventory: bool,
-    character_sheet: bool,
-    abilities: bool,
-    mission_log: bool,
-    companions: bool,
-    mail: bool,
-    codex: bool,
-    collections: bool,
-    crew_skills: bool,
-    preferences: bool,
+    others: Vec<input::Window>,
 }
 
 /// Takes the presses that open windows out of the game's own input. The mapper
@@ -42,37 +34,70 @@ fn take_window_presses(frame: &mut input::Frame) -> WindowPresses {
         frame.pressed.retain(|a| *a != action);
         frame.pressed.len() != before
     };
+    let (map, inventory) = (take(input::Action::Map), take(input::Action::Inventory));
+    let mut others = Vec::new();
+    frame.pressed.retain(|a| match a {
+        input::Action::Window(window) => {
+            others.push(*window);
+            false
+        }
+        _ => true,
+    });
     WindowPresses {
-        map: take(input::Action::Map),
-        inventory: take(input::Action::Inventory),
-        character_sheet: take(input::Action::CharacterSheet),
-        abilities: take(input::Action::Abilities),
-        mission_log: take(input::Action::MissionLog),
-        companions: take(input::Action::Companions),
-        mail: take(input::Action::Mail),
-        codex: take(input::Action::Codex),
-        collections: take(input::Action::Collections),
-        crew_skills: take(input::Action::CrewSkills),
-        preferences: take(input::Action::Preferences),
+        map,
+        inventory,
+        others,
     }
 }
 
-/// Whether no binding uses `key`, alone or with Ctrl, Alt or Shift.
-fn key_is_free(profile: &input::Profile, key: &str) -> bool {
-    !profile.binds.keys().any(
-        |b| matches!(&b.source, input::Source::Key(name) if name.rsplit('+').next() == Some(key)),
-    )
+/// Whether a key that `action` is bound to went down now. The mapper does not
+/// hear the keys on character select and while Preferences is open, and the key
+/// of Preferences works there too.
+fn key_went_down(
+    keys: &ButtonInput<KeyCode>,
+    profile: &input::Profile,
+    action: input::Action,
+) -> bool {
+    let held = |name: &str| match name {
+        "Ctrl" => keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+        "Alt" => keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
+        "Shift" => keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+        // `input::ALSO` is none that is held.
+        _ => true,
+    };
+    profile
+        .binds
+        .iter()
+        .filter(|(_, a)| **a == action)
+        .filter_map(|(b, _)| match &b.source {
+            input::Source::Key(name) => Some(name.split('+').collect::<Vec<_>>()),
+            _ => None,
+        })
+        .any(|parts| {
+            let Some((key, with)) = parts.split_last() else {
+                return false;
+            };
+            keys.get_just_pressed().any(|k| format!("{k:?}") == *key)
+                && with.iter().all(|name| held(name))
+        })
 }
 
-/// Whether `key` still opens a window by itself. It does not once the player
-/// has bound it to that same window. The binding's press comes a frame later
-/// than the key's own, so counting both would open the window and close it
-/// again.
-fn opens_by_itself(profile: &input::Profile, key: &str, action: input::Action) -> bool {
-    !profile.binds.iter().any(|(b, a)| {
-        *a == action
-            && matches!(&b.source, input::Source::Key(name) if name.rsplit('+').next() == Some(key))
-    })
+/// Opens or closes a window as its entry in the menu bar does.
+fn ask_for_window(o: &mut Overlay, window: input::Window) {
+    if toggle_in_movie(o, window) {
+        return;
+    }
+    let (command, says) = match window {
+        input::Window::SaveGame | input::Window::LoadGame if o.windows.is_open(window.id()) => {
+            super::custom_menus::toggle_builtin_menu(o, window.id());
+            return;
+        }
+        input::Window::SaveGame => ("cmdOpenHeroSaveMenu", "save"),
+        input::Window::LoadGame => ("cmdOpenHeroSaveMenu", "load"),
+        _ => ("cmdOpenHeroMenubarSelect", window.id()),
+    };
+    o.local_commands
+        .push((command.to_string(), vec![Value::String(says.to_string())]));
 }
 
 /// Whether the gamepad's focus is on a part of the movie, such as a button of
@@ -467,42 +492,39 @@ pub(crate) fn follow_companions(o: &mut Overlay, shown: &mut bool) {
     }
 }
 
-/// Opens or closes the windows of the movie that have a binding and no fixed
-/// key.
-fn toggle_bound_windows(o: &mut Overlay, asked: WindowPresses) {
-    if asked.companions {
-        o.alliance_open = !movie_shows(o, "AllianceWindow");
-        let open = o.alliance_open;
-        o.open_panel("onChangedAllianceWindowEnabled", vec![Value::Bool(open)]);
-        if open {
-            o.schedule_panel_sync();
+/// Opens or closes a window of SWTOR's movie that the menu bar does not open.
+/// False when `window` is another one.
+fn toggle_in_movie(o: &mut Overlay, window: input::Window) -> bool {
+    match window {
+        input::Window::Companions => {
+            o.alliance_open = !movie_shows(o, "AllianceWindow");
+            let open = o.alliance_open;
+            o.open_panel("onChangedAllianceWindowEnabled", vec![Value::Bool(open)]);
+            if open {
+                o.schedule_panel_sync();
+            }
         }
+        input::Window::Mail => {
+            let open = !movie_shows(o, "Mail");
+            o.thread
+                .invoke("setShowMailWindow", vec![Value::Bool(open)]);
+        }
+        input::Window::Collections => {
+            let open = !movie_shows(o, "CollectionsWindow");
+            o.thread.invoke(
+                "onChangedGuiCollectionsWindowEnabled",
+                vec![Value::Bool(open)],
+            );
+        }
+        input::Window::Codex => toggle_log(o, LogPage::Codex),
+        _ => return false,
     }
-    if asked.mail {
-        let open = !movie_shows(o, "Mail");
-        o.thread
-            .invoke("setShowMailWindow", vec![Value::Bool(open)]);
-    }
-    if asked.collections {
-        let open = !movie_shows(o, "CollectionsWindow");
-        o.thread.invoke(
-            "onChangedGuiCollectionsWindowEnabled",
-            vec![Value::Bool(open)],
-        );
-    }
-    if asked.crew_skills {
-        o.crew_skills_open = !o.crew_skills_open;
-        let open = Value::Bool(o.crew_skills_open);
-        o.thread.invoke("onChangedGuiCrewSkillsEnabled", vec![open]);
-    }
-    if asked.codex {
-        toggle_log(o, LogPage::Codex);
-    }
+    true
 }
 
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
-use super::{Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui};
+use super::{Overlay, commands as hud_commands, flytext_ui, inventory_ui};
 use crate::menu_focus::{Edge, MenuPointer};
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -516,8 +538,8 @@ pub(super) fn pointer(
     images: Res<Assets<Image>>,
     keys: Res<ButtonInput<KeyCode>>,
     hand: Hand,
+    mut prefs_key: Local<Option<std::time::Instant>>,
     windows: Query<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>,
-    profiles: Option<Res<SavedProfiles>>,
     picker: Option<Res<viewer::chooser::Picker>>,
     // The enemy spawner's list while it is open (`EnemyList`, every enemy
     // record, is there from an area's load on and took the keys for good).
@@ -526,7 +548,10 @@ pub(super) fn pointer(
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
-    rust_frames: Option<Res<super::window_frame::RustWindowFrames>>,
+    (rust_frames, size_bars): (
+        Option<Res<super::window_frame::RustWindowFrames>>,
+        Option<Res<super::size_bar::SizeBars>>,
+    ),
 ) {
     let asked = take_window_presses(&mut game.frame);
     let (mouse, wheel) = (hand.buttons(), hand.scroll());
@@ -646,41 +671,27 @@ pub(super) fn pointer(
     {
         k.clear();
     }
-    let kb_profile = &game.mapper.profiles[input::options::KEYBOARD];
     if free_keys {
         let schedule_sync = |overlay: &mut Overlay| {
             overlay.schedule_panel_sync();
         };
-        // A window that is bound to its own fixed key as well comes only
-        // from the binding, so that one press never opens and closes it.
-        let fixed = |key: KeyCode, name: &str, action: input::Action| {
-            keys.just_pressed(key) && opens_by_itself(kb_profile, name, action)
-        };
-        if asked.character_sheet
-            || fixed(KeyCode::KeyC, "KeyC", input::Action::CharacterSheet)
-            || scripted(KeyCode::KeyC)
-        {
-            super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Character);
+        let mut windows = asked.others.clone();
+        windows.retain(|w| *w != input::Window::Preferences);
+        for (key, window) in [
+            (KeyCode::KeyC, input::Window::CharacterSheet),
+            (KeyCode::KeyL, input::Window::MissionLog),
+        ] {
+            if scripted(key) {
+                windows.push(window);
+            }
         }
-        // B also opens the inventory and M the map, unless the key scheme
-        // uses the key (the action scheme frees the cursor with B). A bound
-        // key is in `asked`, and counting it here too would toggle twice.
-        if asked.inventory
-            || (keys.just_pressed(KeyCode::KeyB) && key_is_free(kb_profile, "KeyB"))
-            || scripted(KeyCode::KeyB)
-        {
+        for window in windows {
+            ask_for_window(&mut overlay, window);
+        }
+        if asked.inventory || scripted(KeyCode::KeyB) {
             super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Inventory);
         }
-        if asked.mission_log
-            || fixed(KeyCode::KeyL, "KeyL", input::Action::MissionLog)
-            || scripted(KeyCode::KeyL)
-        {
-            toggle_mission_log(&mut overlay);
-        }
-        if asked.map
-            || (keys.just_pressed(KeyCode::KeyM) && key_is_free(kb_profile, "KeyM"))
-            || scripted(KeyCode::KeyM)
-        {
+        if asked.map || scripted(KeyCode::KeyM) {
             overlay.map_open = !overlay.map_open;
             let open = overlay.map_open;
             overlay.open_panel("showWorldMap", vec![Value::Bool(open)]);
@@ -688,22 +699,20 @@ pub(super) fn pointer(
                 schedule_sync(&mut overlay);
             }
         }
-        if asked.abilities || fixed(KeyCode::KeyP, "KeyP", input::Action::Abilities) {
-            super::game_windows::toggle(&mut overlay, super::game_windows::Win::Abilities);
-        }
-        toggle_bound_windows(&mut overlay, asked);
-        if keys.just_pressed(KeyCode::F9) {
-            overlay.layout_editor_open = !overlay.layout_editor_open;
-            super::tactical_layout::sync(&mut overlay);
-            overlay.thread.invoke(
-                "asInvokeOnToggleEditMode",
-                vec![Value::Bool(overlay.layout_editor_open)],
-            );
-        }
     }
-    let prefs_key = keys.just_pressed(KeyCode::F10)
-        && opens_by_itself(kb_profile, "F10", input::Action::Preferences);
-    if !overlay.typing() && (asked.preferences || prefs_key) {
+    let preferences = input::Action::Window(input::Window::Preferences);
+    let by_key = key_went_down(
+        &keys,
+        &game.mapper.profiles[input::options::KEYBOARD],
+        preferences,
+    );
+    // The mapper tells of the same key a frame later.
+    let told = prefs_key.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
+    let by_button = asked.others.contains(&input::Window::Preferences) && !told;
+    if by_key {
+        *prefs_key = Some(std::time::Instant::now());
+    }
+    if !overlay.typing() && (by_key || by_button) {
         super::preferences_ui::toggle(&mut overlay, &mut game);
     }
     let o = &mut *overlay;
@@ -711,7 +720,6 @@ pub(super) fn pointer(
         &mut commands,
         o,
         &mut game,
-        profiles.as_deref(),
         &mut flytext,
         &mut inventory,
         &mut cmd_ctx,
@@ -790,8 +798,13 @@ pub(super) fn pointer(
     let nx = (x / f64::from(o.size.0.max(1))) as f32;
     let ny = (y / f64::from(o.size.1.max(1))) as f32;
     let in_tactical = !modal_open && !world_drag_active && super::tactical_ui::covers(o, nx, ny);
+    let on_size_bar = !world_drag_active
+        && size_bars
+            .as_deref()
+            .is_some_and(|bars| bars.has_mouse(cursor_logical));
     let in_overlay = !world_drag_active && hand.on_overlay(window);
-    let in_dock = in_char_select_play_dock || in_rust_frame || in_tactical || in_overlay;
+    let in_dock =
+        in_char_select_play_dock || in_rust_frame || on_size_bar || in_tactical || in_overlay;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -983,6 +996,62 @@ fn interface_needs_mouse(
     windows.needs_mouse() || others.contains(&true) || (was && waiting)
 }
 
+/// Whether this is the name of a window that the player opens and closes. The
+/// parts of the HUD are none, even if one of them has a button to close it.
+fn is_own_window(name: &str) -> bool {
+    name.ends_with("Window")
+        || flash_hud::is_clicked_window(name)
+        || OWN_WINDOWS.iter().any(|(_, names)| names.contains(&name))
+}
+
+/// SWTOR's own windows that the client opens and closes, by the names that the
+/// movie has for them.
+const OWN_WINDOWS: [(&str, &[&str]); 3] = [
+    ("mission_log", &["LogWindow", "MissionLogWindow"]),
+    ("ship", &["ShipSheet", "ShipWindow"]),
+    ("crew_skills", &["CrewWindow"]),
+];
+
+/// The windows of SWTOR's that are open on the screen, those that the movie
+/// opened by itself too.
+fn own_windows(thread: &flash_hud::HudThread) -> Vec<flash_hud::SizedWindow> {
+    let mut open = thread.sized_windows().to_vec();
+    open.retain(|w| is_own_window(&w.name));
+    open
+}
+
+/// The mission log opens on a click in the tracker, and no message says so. Once
+/// it has been on the screen for a moment, longer than it takes to close, its
+/// key and Escape close it like one that they opened.
+fn follow_own_windows(o: &mut Overlay, since: &mut Option<std::time::Instant>) {
+    let open = own_windows(&o.thread);
+    let shows = |window: &str| {
+        OWN_WINDOWS
+            .iter()
+            .filter(|(id, _)| *id == window)
+            .any(|(_, names)| open.iter().any(|w| names.contains(&w.name.as_str())))
+    };
+    let mission_log = !o.mission_log_open && shows("mission_log");
+    let ship = !o.ship_open && shows("ship");
+    let crew_skills = !o.crew_skills_open && shows("crew_skills");
+    if !(mission_log || ship || crew_skills) {
+        *since = None;
+        return;
+    }
+    let seen = *since.get_or_insert_with(std::time::Instant::now);
+    if seen.elapsed() < std::time::Duration::from_millis(600) {
+        return;
+    }
+    *since = None;
+    info!(
+        "SWTOR opened a window by itself: {:?}",
+        open.iter().map(|w| &w.name).collect::<Vec<_>>()
+    );
+    o.mission_log_open |= mission_log;
+    o.ship_open |= ship;
+    o.crew_skills_open |= crew_skills;
+}
+
 /// Notes whether any window, dialog, menu or list of the interface is open or
 /// a text field has the keys, so it frees the mouse in the action camera. The
 /// preferences window has its own flag.
@@ -995,6 +1064,7 @@ pub(super) fn window_open(
     picker: Option<Res<viewer::chooser::Picker>>,
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
     shuttles: Option<Res<viewer_area::area_exits::ShuttlePicker>>,
+    mut missed: Local<Option<std::time::Instant>>,
 ) {
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
@@ -1002,6 +1072,7 @@ pub(super) fn window_open(
     {
         let o = &mut *overlay;
         let g = &*game;
+        follow_own_windows(o, &mut missed);
         reconcile_shipped_windows(o, g, taxi_open, elevator_open, rewards_open);
         let movie = o.thread.movie_windows();
         o.windows.follow_movie(movie, std::time::Instant::now());
@@ -1020,6 +1091,7 @@ pub(super) fn window_open(
             picker.is_some(),
             enemy_list.is_some(),
             shuttles.is_some(),
+            !own_windows(&o.thread).is_empty(),
         ],
     );
     if game.flash_window_open != open {
@@ -1193,6 +1265,13 @@ pub(super) fn escape(
     if o.loot_open {
         o.loot_commands
             .push(("cmdCloseLootWindow".to_string(), None));
+        return;
+    }
+    // SWTOR's movie opens some windows by itself, such as the mission log on a
+    // click in the tracker. Their own X closes those.
+    if let Some(close) = own_windows(&o.thread).last().map(|w| w.close) {
+        let [left, top, right, bottom] = close;
+        click_at(o, ((left + right) / 2.0, (top + bottom) / 2.0));
         return;
     }
     // Start on a gamepad always opens the menu when no window is open.
@@ -1546,11 +1625,11 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::super::WindowRegistry;
+    use super::is_own_window;
     use super::{
         CANCEL_QUEST, CONFIRM_QUEST, Edge, LogPage, PAD_PRESS_LASTS, QuestAsk, Settled,
-        WindowPresses, clear_target, click_steps, interface_needs_mouse, key_is_free, log_page_of,
-        log_page_option, movie_hears, opens_by_itself, pad_buttons, take_window_presses,
-        ups_outside,
+        WindowPresses, clear_target, click_steps, interface_needs_mouse, key_went_down,
+        log_page_of, log_page_option, movie_hears, pad_buttons, take_window_presses, ups_outside,
     };
     use bevy::prelude::{ButtonInput, KeyCode, MouseButton};
     use flash_hud::MovieWindows;
@@ -1592,50 +1671,6 @@ mod tests {
         assert!(plain.inventory && !plain.map);
         let chord = pad_press(action, &[PadButton::LeftBumper, PadButton::Select]);
         assert!(chord.map && !chord.inventory);
-    }
-
-    #[test]
-    fn every_window_with_a_binding_opens_once_for_a_press() {
-        use input::Action;
-        let read: [(Action, fn(&WindowPresses) -> bool); 9] = [
-            (Action::CharacterSheet, |p| p.character_sheet),
-            (Action::Abilities, |p| p.abilities),
-            (Action::MissionLog, |p| p.mission_log),
-            (Action::Companions, |p| p.companions),
-            (Action::Mail, |p| p.mail),
-            (Action::Codex, |p| p.codex),
-            (Action::Collections, |p| p.collections),
-            (Action::CrewSkills, |p| p.crew_skills),
-            (Action::Preferences, |p| p.preferences),
-        ];
-        for (action, asked) in read {
-            let mut frame = input::Frame {
-                pressed: vec![Action::WindowRing, action],
-                ..Default::default()
-            };
-            assert!(asked(&take_window_presses(&mut frame)), "{action:?}");
-            assert_eq!(take_window_presses(&mut frame), WindowPresses::default());
-            // The ring of windows is not opened here.
-            assert_eq!(frame.pressed, [Action::WindowRing]);
-        }
-    }
-
-    #[test]
-    fn a_key_bound_to_its_own_window_does_not_open_it_twice() {
-        use input::{Action, Modifiers, Source};
-        let mut keys = input::Profile::keyboard_mouse();
-        keys.binds.clear();
-        assert!(opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
-        // Another use of the key leaves the window on it, as before.
-        keys.bind(Source::Key("KeyC".into()), Modifiers::NONE, Action::Map);
-        assert!(opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
-        keys.bind(
-            Source::Key("Shift+KeyC".into()),
-            Modifiers::NONE,
-            Action::CharacterSheet,
-        );
-        assert!(!opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
-        assert!(opens_by_itself(&keys, "KeyL", Action::MissionLog));
     }
 
     #[test]
@@ -1772,17 +1807,44 @@ mod tests {
     }
 
     #[test]
-    fn a_window_key_in_use_is_not_free() {
-        let mut keys = input::Profile::keyboard_mouse();
-        assert!(!key_is_free(&keys, "KeyM"));
-        assert!(key_is_free(&keys, "KeyB"));
-        keys.bind(
-            input::Source::Key("Alt+KeyB".into()),
-            input::Modifiers::NONE,
-            input::Action::Inventory,
+    fn a_bound_key_or_button_opens_any_window() {
+        use input::{Action, Modifiers, PadButton, Profile, Source, Window};
+        let mut mapper = input::Mapper::new(vec![Profile::keyboard_mouse()]);
+        mapper.press(Source::Key("KeyL".into()));
+        let mut frame = mapper.finish(0.016);
+        frame.pressed.push(Action::WindowRing);
+        let asked = take_window_presses(&mut frame);
+        assert_eq!(asked.others, [Window::MissionLog]);
+        assert_eq!(take_window_presses(&mut frame), WindowPresses::default());
+        // The ring of windows is not opened here.
+        assert_eq!(frame.pressed, [Action::WindowRing]);
+        let mut pad = Profile::gamepad_action();
+        pad.bind(
+            Source::Pad(PadButton::Select),
+            Modifiers::RB,
+            Action::Window(Window::CharacterSheet),
         );
-        assert!(!key_is_free(&keys, "KeyB"));
-        assert!(!key_is_free(&input::Profile::keyboard_action(), "KeyB"));
+        let asked = pad_press(pad, &[PadButton::RightBumper, PadButton::Select]);
+        assert_eq!(asked.others, [Window::CharacterSheet]);
+        assert!(!asked.map && !asked.inventory);
+    }
+
+    #[test]
+    fn the_key_of_the_preferences_closes_them_too() {
+        use input::{Action, Modifiers, Profile, Source, Window};
+        let preferences = Action::Window(Window::Preferences);
+        let mut profile = Profile::keyboard_mouse();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::F10);
+        assert!(key_went_down(&keys, &profile, preferences));
+        profile.rebind(preferences, Source::Key("Alt+KeyO".into()), Modifiers::NONE);
+        assert!(!key_went_down(&keys, &profile, preferences));
+        keys.press(KeyCode::KeyO);
+        assert!(!key_went_down(&keys, &profile, preferences));
+        keys.press(KeyCode::AltLeft);
+        assert!(key_went_down(&keys, &profile, preferences));
+        keys.clear();
+        assert!(!key_went_down(&keys, &profile, preferences), "still held");
     }
 
     #[test]
@@ -1817,6 +1879,22 @@ mod tests {
 
     fn needs(windows: &WindowRegistry) -> bool {
         interface_needs_mouse(false, false, windows, &[false; 7])
+    }
+
+    #[test]
+    fn the_windows_of_the_movie_count_and_the_parts_of_the_hud_do_not() {
+        for name in [
+            "LogWindow",
+            "ShipSheet",
+            "Mail",
+            "WorldMap",
+            "MissionRewardWindow",
+        ] {
+            assert!(is_own_window(name), "{name}");
+        }
+        for name in ["QuickBar1", "HudWorldMap", "MissionTracker", "ChatPanel1"] {
+            assert!(!is_own_window(name), "{name}");
+        }
     }
 
     #[test]

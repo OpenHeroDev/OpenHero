@@ -282,6 +282,7 @@ pub fn scaleform_config(root: &str) -> ruffle_core::ScaleformConfig {
         additive_groups: select || create,
         multiply_to_host: create,
         add_keeps_alpha: select || create,
+        ..Default::default()
     }
 }
 

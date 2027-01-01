@@ -57,6 +57,10 @@ pub struct Triggers {
     npc_members: HashSet<(String, usize)>,
     /// Cooldown deadlines (elapsed area seconds) keyed by `(volume_idx, event_name, scope_key)`.
     cooldowns: HashMap<(usize, String, String), f32>,
+    /// The groups of actions the volumes have run for the player, each by its
+    /// volume, its event and [`VolumeOutcome::group`]. None of them runs again
+    /// until [`forget_stay`] takes it out.
+    ran: HashSet<(usize, &'static str, usize)>,
     /// Elapsed seconds in the current area for trigger cooldowns and heartbeats.
     area_clock: f32,
     /// Accumulated seconds toward the next 1.0 s heartbeat tick (cadence explicitly inferred per HYDRA-PARITY-SPEC §8).
@@ -161,7 +165,10 @@ impl Triggers {
             return;
         };
         match &opener {
-            Opener::Volume(volume) => self.cooldowns.retain(|(of, ..), _| of != volume),
+            Opener::Volume(volume) => {
+                self.cooldowns.retain(|(of, ..), _| of != volume);
+                self.ran.retain(|(of, ..)| of != volume);
+            }
             Opener::Place(key, _) => {
                 self.fired.insert(key.clone());
             }
@@ -252,18 +259,58 @@ fn trigger_ready_and_arm(
     true
 }
 
-/// Whether an action plays a conversation: one in person, an ambush or a holo
-/// transmission.
-pub fn is_conversation_action(a: &hydra::Action) -> bool {
-    (a.name.contains("Conversation") || a.name.eq_ignore_ascii_case("Play Transmission"))
-        && a.arg.starts_with("cnv.")
+/// Whether an event is over for good once it has run. Its record switches the
+/// trigger off for somebody and names no timer that switches it on again.
+fn runs_once(event: &hydra::Event) -> bool {
+    event.trigger.as_ref().is_some_and(|trigger| {
+        !trigger.reactivate_after_timer
+            && matches!(
+                trigger.deactivate_for,
+                hydra::DeactivateFor::Instigator
+                    | hydra::DeactivateFor::Group
+                    | hydra::DeactivateFor::Everyone
+            )
+    })
 }
+
+/// The player has left a volume, so its groups of actions can run again the
+/// next time. Those of an event that [`runs_once`] stay done.
+///
+/// While the player is inside, a change of the missions or of an object's state
+/// tests "On Enter" again. The actions often make such a change themselves, so
+/// without this memory a volume would run again and again.
+fn forget_stay(ran: &mut HashSet<(usize, &'static str, usize)>, volume: usize, script: &Script) {
+    ran.retain(|(of, event, _)| *of != volume || script.event_named(event).is_some_and(runs_once));
+}
+
+/// Whether an action plays a conversation, in person or as an ambush. A
+/// transmission is a single line that the player only hears.
+pub fn is_conversation_action(a: &hydra::Action) -> bool {
+    a.name.contains("Conversation") && a.arg.starts_with("cnv.")
+}
+
+/// Actions in blocks that each start at their own time, in seconds.
+type Blocks = Vec<(f32, Vec<hydra::Action>)>;
 
 #[derive(Default)]
 struct VolumeOutcome {
     waited_hooks: Vec<(String, String)>,
     conversations: Vec<String>,
-    enqueue_actions: Vec<hydra::Action>,
+    /// The other actions.
+    blocks: Blocks,
+    /// Which group of the event the actions are from, by its place. Groups
+    /// that are drawn by chance count as one.
+    group: usize,
+}
+
+/// The blocks of a group with only the actions that `keep` lets through.
+fn kept_blocks(group: &hydra::Group, keep: impl Fn(&hydra::Action) -> bool) -> Blocks {
+    let mut blocks = crate::hydra_runner::group_action_slices(group);
+    for (_, actions) in &mut blocks {
+        actions.retain(|action| keep(action));
+    }
+    blocks.retain(|(_, actions)| !actions.is_empty());
+    blocks
 }
 
 fn evaluate_volume_event(
@@ -312,18 +359,20 @@ fn evaluate_volume_event(
     } else {
         Vec::new()
     };
-    let enqueue_actions = group
-        .actions
+    let blocks = kept_blocks(group, |a| {
+        !a.name.trim().eq_ignore_ascii_case("Set Quest State") && !is_conversation_action(a)
+    });
+    let by_chance = |g: &hydra::Group| g.weight.is_some_and(|weight| weight > 0);
+    let place = event
+        .groups
         .iter()
-        .filter(|a| {
-            !a.name.trim().eq_ignore_ascii_case("Set Quest State") && !is_conversation_action(a)
-        })
-        .cloned()
-        .collect();
+        .position(|g| std::ptr::eq(g, group) || (by_chance(group) && by_chance(g)))
+        .unwrap_or_default();
     VolumeOutcome {
         waited_hooks,
         conversations,
-        enqueue_actions,
+        blocks,
+        group: place,
     }
 }
 
@@ -482,9 +531,13 @@ pub fn walk_into_triggers(
             if space.fills_area()
                 && let Some(script) = &space.script
             {
-                space.moves_player = moves_player(script, "On Enter", &mut |name| {
-                    crate::hydra_runner::script_named(&install.0, &catalog.0, name)
-                });
+                let mut moves = |event| {
+                    moves_player(script, event, &mut |name| {
+                        crate::hydra_runner::script_named(&install.0, &catalog.0, name)
+                    })
+                };
+                space.moves_player = moves(phase_walls::ENTER);
+                space.continue_moves_player = moves(phase_walls::CONTINUE);
             }
         }
         // Reading every mission takes seconds, so a thread does it, once.
@@ -640,24 +693,29 @@ pub fn walk_into_triggers(
                     triggers.phase_sets.remove(&set);
                 }
             }
-            let Some(script) = space.script.as_ref().filter(|_| space.answers(event)) else {
+            let Some(script) = &space.script else {
                 continue;
             };
-            info!(
-                "area triggers: phase {}: {} {event}",
-                space.name, script.name
-            );
-            let ctx = crate::hydra_runner::ActorContext {
-                self_actor: Some(script.name.clone()),
-                object_self: Some(script.name.clone()),
-                instigator: Some("player".to_string()),
-                phase_owner: Some("player".to_string()),
-                ..Default::default()
-            };
-            crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
-            let until = clock + PHASE_SCRIPT_S;
-            let sets = script.sets(event).into_iter().map(|set| (set, until));
-            triggers.phase_sets.extend(sets);
+            for event in phase_walls::events_of(event) {
+                if !space.answers(event) {
+                    continue;
+                }
+                info!(
+                    "area triggers: phase {}: {} {event}",
+                    space.name, script.name
+                );
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(script.name.clone()),
+                    object_self: Some(script.name.clone()),
+                    instigator: Some("player".to_string()),
+                    phase_owner: Some("player".to_string()),
+                    ..Default::default()
+                };
+                crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
+                let until = clock + PHASE_SCRIPT_S;
+                let sets = script.sets(event).into_iter().map(|set| (set, until));
+                triggers.phase_sets.extend(sets);
+            }
         }
     }
     // What a volume or a stand-in place did: the variable it set and the
@@ -680,9 +738,11 @@ pub fn walk_into_triggers(
             prev_npc_pos,
             npc_members,
             cooldowns,
+            ran,
             heartbeat_accum,
             phase_continue_fired,
             area_spinups,
+            spaces,
             left,
             ..
         } = &mut *state;
@@ -736,7 +796,7 @@ pub fn walk_into_triggers(
                 missions,
                 game.talk.is_some() || !scenes.is_empty(),
             );
-            if !outcome.enqueue_actions.is_empty() {
+            if !outcome.blocks.is_empty() && ran.insert((i, "On Enter", outcome.group)) {
                 let ctx = crate::hydra_runner::ActorContext {
                     self_actor: Some(script.name.clone()),
                     object_self: Some(script.name.clone()),
@@ -745,9 +805,10 @@ pub fn walk_into_triggers(
                     self_pos: Some(volume.centre),
                     ..Default::default()
                 };
-                crate::hydra_runner::enqueue_actions_with_ctx(
+                crate::hydra_runner::enqueue_blocks(
                     &script.name,
-                    outcome.enqueue_actions,
+                    Some(&script.name),
+                    outcome.blocks,
                     area,
                     false,
                     None,
@@ -783,6 +844,7 @@ pub fn walk_into_triggers(
             .collect();
         for i in exited {
             let (volume, script) = &volumes[i];
+            forget_stay(ran, i, script);
             let allows_player = script
                 .event_named("On Exit")
                 .and_then(|e| e.trigger.as_ref())
@@ -809,7 +871,7 @@ pub fn walk_into_triggers(
                 missions,
                 game.talk.is_some() || !scenes.is_empty(),
             );
-            if !outcome.enqueue_actions.is_empty() {
+            if !outcome.blocks.is_empty() && ran.insert((i, "On Exit", outcome.group)) {
                 let ctx = crate::hydra_runner::ActorContext {
                     self_actor: Some(script.name.clone()),
                     object_self: Some(script.name.clone()),
@@ -818,9 +880,10 @@ pub fn walk_into_triggers(
                     self_pos: Some(volume.centre),
                     ..Default::default()
                 };
-                crate::hydra_runner::enqueue_actions_with_ctx(
+                crate::hydra_runner::enqueue_blocks(
                     &script.name,
-                    outcome.enqueue_actions,
+                    Some(&script.name),
+                    outcome.blocks,
                     area,
                     false,
                     None,
@@ -870,7 +933,7 @@ pub fn walk_into_triggers(
                     let is_comp = n.record.to_ascii_lowercase().contains(".companion.");
                     active_npcs.push((
                         (n.record.clone(), PLACED_NPC | *nth),
-                        crate::to_bevy(n.position).to_array(),
+                        crate::to_bevy(n.stands_at()).to_array(),
                         is_comp,
                     ));
                 }
@@ -989,7 +1052,12 @@ pub fn walk_into_triggers(
                 }
             }
             if let Some(area_scripts) = area_spinups.as_ref() {
-                for script in area_scripts {
+                // A phase's own script gets it as the player goes in.
+                let of_phase = |script: &Script| {
+                    let mut own = spaces.iter().filter_map(|s| s.script.as_ref());
+                    own.any(|s| s.name.eq_ignore_ascii_case(&script.name))
+                };
+                for script in area_scripts.iter().filter(|s| !of_phase(s)) {
                     if script.event_named("On Phase Needs Continue").is_some() {
                         let ctx = crate::hydra_runner::ActorContext {
                             self_actor: Some(script.name.clone()),
@@ -1079,13 +1147,13 @@ pub fn walk_into_triggers(
             .collect();
         // Where: the one the conversation is with, else the task's spawner.
         let speaker = conversations.iter().find_map(|c| speaker_of(&game, c));
-        let spot = speaker.map(|n| crate::to_bevy(n.position)).or_else(|| {
+        let spot = speaker.map(|n| crate::to_bevy(n.stands_at())).or_else(|| {
             targets.iter().find_map(|t| match t {
                 MapTarget::Spawner { spawner, .. } => game
                     .npcs
                     .iter()
                     .find(|n| !n.phased_out && n.record.eq_ignore_ascii_case(spawner))
-                    .map(|n| crate::to_bevy(n.position)),
+                    .map(|n| crate::to_bevy(n.stands_at())),
                 _ => None,
             })
         });
@@ -1330,20 +1398,15 @@ fn collect_phase_actions(
     event_name: &str,
     log: &sim::quests::Log,
     republic: Option<bool>,
-) -> Option<(Vec<(String, String)>, Vec<hydra::Action>)> {
+) -> Option<(Vec<(String, String)>, Blocks)> {
     let event = script.event_named(event_name)?;
     let group = crate::hydra_runner::select_group(script, event, log, republic)?;
     let sets = group.sets();
-    let actions: Vec<hydra::Action> = group
-        .actions
-        .iter()
-        .filter(|a| {
-            !a.name.trim().eq_ignore_ascii_case("Set Quest State")
-                && !a.name.eq_ignore_ascii_case("Play Ambush Conversation")
-                && !is_conversation_action(a)
-        })
-        .cloned()
-        .collect();
+    let actions = kept_blocks(group, |a| {
+        !a.name.trim().eq_ignore_ascii_case("Set Quest State")
+            && !a.name.eq_ignore_ascii_case("Play Ambush Conversation")
+            && !is_conversation_action(a)
+    });
     Some((sets, actions))
 }
 
@@ -1445,7 +1508,9 @@ fn spin_up_phases(
 
     let volume_names: HashSet<String> = state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
     let mut play: Option<(String, String, String, Vec3)> = None;
-    let mut queued_phase: Vec<(String, Vec<(String, String)>, Vec<hydra::Action>)> = Vec::new();
+    // Of each script: its name, its variables, and its blocks with their delays.
+    type Queued = (String, Vec<(String, String)>, Vec<(f32, Vec<hydra::Action>)>);
+    let mut queued_phase: Vec<Queued> = Vec::new();
     let mut holding = HashSet::new();
 
     for quest in &held {
@@ -1500,14 +1565,15 @@ fn spin_up_phases(
                 let near = game.npcs.iter().find(|n| {
                     !n.phased_out
                         && n.record.eq_ignore_ascii_case(&spawner)
-                        && Vec3::from(me).distance(crate::to_bevy(n.position)) <= STAND_IN_REACH_M
+                        && Vec3::from(me).distance(crate::to_bevy(n.stands_at()))
+                            <= STAND_IN_REACH_M
                 });
                 if let Some(n) = near {
                     play = Some((
                         script.name.clone(),
                         action.arg.clone(),
                         n.name.clone(),
-                        crate::to_bevy(n.position),
+                        crate::to_bevy(n.stands_at()),
                     ));
                 }
             }
@@ -1552,9 +1618,17 @@ fn spin_up_phases(
             state.spun.insert(script_name.clone());
             info!(
                 "area triggers: {script_name} spins up {} phase action(s)",
-                actions.len()
+                actions.iter().map(|(_, block)| block.len()).sum::<usize>()
             );
-            crate::hydra_runner::enqueue(&script_name, actions, &state.area, false);
+            crate::hydra_runner::enqueue_blocks(
+                &script_name,
+                Some(&script_name),
+                actions,
+                &state.area,
+                false,
+                None,
+                Default::default(),
+            );
         }
     }
 
@@ -1878,6 +1952,69 @@ mod tests {
         }
     }
 
+    /// The first chapter of Knights of the Fallen Empire. Its phase fills the
+    /// area, and the phase's script launches the chapter and plays the first
+    /// conversation once the player has arrived.
+    #[test]
+    fn the_installed_fallen_empire_launches_as_the_player_arrives() {
+        const AREA: &str = "4611686303496684000";
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let whole = read_area_phase(&install, &catalog, AREA).expect("the area's phase");
+        let mut spaces = phase_walls::spaces(AREA, &[], &PhaseRecords::new(), Some(&whole));
+        assert_eq!(spaces.len(), 1, "{whole:?}");
+        let (name, fields) = catalog
+            .fields_and_name_by_id(&install, spaces[0].script_id)
+            .unwrap();
+        let script = hydra::read(&name, &fields.fields);
+        for event in [phase_walls::ENTER, phase_walls::CONTINUE] {
+            let moves = moves_player(&script, event, &mut |name| {
+                crate::hydra_runner::script_named(&install, &catalog, name)
+            });
+            assert!(!moves, "{name} {event}");
+        }
+        spaces[0].script = Some(script.clone());
+
+        let mission = missions.find("qst.exp.seasons.01.ep_01_the_hunt").unwrap();
+        let mut log = sim::quests::Log::default();
+        let step = missions.grant(&mut log, mission.id).unwrap();
+        let access = PhaseAccess::load(&install, &catalog);
+        let class = swtor_combat_data::conditions::class_record("jedi_knight");
+        let entrant = Entrant {
+            level: 60,
+            class: catalog.id_by_name(&install, &class),
+            log: &log,
+            access: Some(&access),
+        };
+        assert_eq!(spaces[0].rules.refusal(Some(&script), &entrant), None);
+        spaces[0].open = true;
+        let crossed = phase_walls::crossings(&mut spaces, [0.0; 3], false);
+        assert_eq!(crossed, [(0, phase_walls::ENTER)]);
+        assert!(phase_walls::events_of(crossed[0].1).contains(&phase_walls::CONTINUE));
+        assert!(spaces[0].answers(phase_walls::CONTINUE));
+
+        let event = script.event_named(phase_walls::CONTINUE).unwrap();
+        let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, None);
+        let group = crate::hydra_runner::select_group_with_ctx(&script, event, &ctx).unwrap();
+        assert_eq!(
+            group.conversations(),
+            ["cnv.exp.seasons.01.ep_01.scene_01_arcann_fora"]
+        );
+        for (quest, variable) in group.sets() {
+            missions.record_hook(&mut log, &quest, &variable);
+        }
+        println!(
+            "the mission went from step {step} to {:?}",
+            log.step(mission.id)
+        );
+        assert!(log.step(mission.id).unwrap() > step);
+    }
+
     /// The Warrior meets Vemrin in the hallway, the Smuggler finds Reki and the
     /// Consular comes back to Yuon Par. Each scene is in the script of a phase,
     /// and plays on the way in, once.
@@ -2108,18 +2245,88 @@ mod tests {
         let eval_ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(true));
 
         // With no held quest waiting on the hook and unconditioned group:
-        // Set Quest State and conversation are filtered out of enqueue_actions,
+        // Set Quest State and conversation are filtered out of the blocks,
         // while Broadcast String and Execute Hydra Script remain.
         let outcome = evaluate_volume_event(&script, "On Enter", &eval_ctx, &missions, false);
         assert!(outcome.conversations.is_empty());
-        assert_eq!(outcome.enqueue_actions.len(), 2);
-        assert_eq!(outcome.enqueue_actions[0].name, "Broadcast String");
-        assert_eq!(outcome.enqueue_actions[1].name, "Execute Hydra Script");
+        assert_eq!(outcome.blocks.len(), 1);
+        let (delay_s, actions) = &outcome.blocks[0];
+        assert_eq!(*delay_s, 0.0);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].name, "Broadcast String");
+        assert_eq!(actions[1].name, "Execute Hydra Script");
 
         // When a conversation is already open, no conversation is returned.
         let busy = evaluate_volume_event(&script, "On Enter", &eval_ctx, &missions, true);
         assert!(busy.conversations.is_empty());
-        assert_eq!(busy.enqueue_actions.len(), 2);
+        assert_eq!(busy.blocks[0].1.len(), 2);
+    }
+
+    #[test]
+    fn a_volume_runs_again_only_when_its_record_allows_it() {
+        let script = |reactivate_after_timer| Script {
+            name: "hyd.test.trig".into(),
+            events: vec![Event {
+                name: "On Enter".into(),
+                trigger: Some(hydra::TriggerBlock {
+                    reactivate_after_timer,
+                    reactivate_time: 1.0,
+                    deactivate_for: hydra::DeactivateFor::Everyone,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut ran = HashSet::new();
+        assert!(ran.insert((3, "On Enter", 0)));
+        assert!(!ran.insert((3, "On Enter", 0)), "still inside");
+        assert!(ran.insert((3, "On Enter", 1)), "another group has its turn");
+        // Somebody else's volume changes nothing.
+        forget_stay(&mut ran, 4, &script(true));
+        assert_eq!(ran.len(), 2);
+        // A boarding pod crashes once.
+        forget_stay(&mut ran, 3, &script(false));
+        assert_eq!(ran.len(), 2);
+        // A door opens every time.
+        forget_stay(&mut ran, 3, &script(true));
+        assert!(ran.is_empty());
+    }
+
+    /// The first boarding pod of the Esseles: it crashes, it opens, and then
+    /// its droids come out.
+    #[test]
+    fn a_boarding_pods_actions_keep_their_times() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        const POD: &str =
+            "hyd.location.flashpoint.republic.act_one.capital.event.rep_airlock.trig_pod_1";
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let record = catalog.fields_by_name(&install, POD).unwrap();
+        let script = hydra::read(POD, &record.fields);
+        let event = script.event_named("On Enter").unwrap();
+        assert!(runs_once(event));
+        let blocks = kept_blocks(&event.groups[0], |a| !a.name.starts_with("Play"));
+        let steps: Vec<(f32, &str)> = blocks
+            .iter()
+            .map(|(at, actions)| (*at, actions[0].arg.as_str()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (0.75, "Crash"),
+                (1.0, "Destroyed"),
+                (2.0, "Open"),
+                (2.5, "true")
+            ]
+        );
+        // The script names one placed pod, by its id in the room file.
+        let pod = blocks[0].1[0].subject.as_ref().and_then(|t| t.id);
+        assert_eq!(pod, Some(4611686047086170496));
     }
 
     #[test]
@@ -2166,7 +2373,7 @@ mod tests {
         assert!(sets.is_empty());
         assert_eq!(actions.len(), 1);
         assert_eq!(
-            actions[0].arg,
+            actions[0].1[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
         );
     }

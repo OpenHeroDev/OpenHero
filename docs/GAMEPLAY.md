@@ -175,6 +175,13 @@ given stay, but unclaimed rewards from the flashpoint go. Story missions that
 lead to one (Forged Alliances) stay too. To start over a run without forgetting
 the earlier ones, use Reset in the mission log.
 
+**Starting Knights of the Fallen Empire.** "Start Fallen Empire (Level 60)", in
+the same two places, forgets everything about the first chapter and its bonus
+mission, takes the chapter's mission afresh and loads the chapter from its start.
+SWTOR gives that mission to characters of level 60. A character below that level
+becomes level 60 and stays so, so use one that is made for testing. Their other
+missions, abilities and equipment are not changed.
+
 **Practice foes.** `OPENHERO_PRACTICE_FOES=1` adds a set of practice foes to
 an area. They stand in pairs, and both foes in a pair join the fight together.
 The pairs stand about 15 metres apart where the floor has room, so the player

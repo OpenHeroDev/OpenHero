@@ -25,24 +25,24 @@ use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::options::OptionControlKind;
 use input::Modifiers;
-use input::options as opts;
+use input::options::{self as opts, WantedSize};
 use viewer::display::Display;
 
 use crate::Game;
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest};
 use crate::menu_focus::{
     Layer, MenuAct, MenuFocusSettings, MenuHand, MenuTarget, OpenWindow, Symbols, TargetId,
-    WindowTraits,
+    WindowTraits, symbols,
 };
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
-use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
+use super::size_bar::SizeRange;
 use super::window_frame::{
     FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
 };
-use super::{Overlay, SavedProfiles, inventory_ui, sheet_ui};
+use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
     FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
@@ -120,7 +120,7 @@ fn focus_after_turn(focused: &str, tab: PrefsTab, sidebar: &SidebarItem) -> Opti
 }
 
 // ---------------------------------------------------------------------------
-// The options of the Gamepad Menus page, as the shared menu focus reads them
+// The options of the Gamepad page, as the shared menu focus reads them
 // ---------------------------------------------------------------------------
 
 /// The saved options as the menu focus reads them.
@@ -139,6 +139,8 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         },
         swap_a_and_b: saved.swap_a_and_b,
         hint_bar: saved.hint_bar,
+        window_ring: saved.window_ring,
+        ..default()
     }
 }
 
@@ -177,7 +179,7 @@ static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Builds the [`RustFrameSpec`] for `openhero_preferences`.
 pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
-    let size = frame_size(Vec2::new(1920.0, 1080.0), 1.0);
+    let (size, _) = frame_size(Vec2::new(1920.0, 1080.0), 1.0.into());
     rust_frame_spec_at(
         PREFERENCES_ID,
         "PREFERENCES",
@@ -187,16 +189,21 @@ pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
     )
 }
 
-pub(crate) fn frame_size(stage: Vec2, hud_scale: f32) -> Vec2 {
+/// The size of the window's frame on a stage of `stage` pixels, and what its
+/// size bar goes over.
+pub(crate) fn frame_size(stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
     let [left, top, right, bottom] = super::docks::insets(PREFERENCES_ID);
     let border = Vec2::new(left + right, top + bottom);
     let max_fit = (stage - Vec2::new(24.0, 24.0)).max(Vec2::new(320.0, 240.0));
     let max_body = (max_fit - border).max(Vec2::new(240.0, 160.0));
-    let hud = hud_scale.clamp(0.5, 1.5);
-    let stage_scale = (stage.y / 1080.0).clamp(1.0, 2.5);
-    let desired_body = DESIGN_BODY * (stage_scale * hud);
-    let body = desired_body.min(max_body).max(MIN_BODY.min(max_body));
-    (body + border).round().min(max_fit)
+    let range = SizeRange::new(
+        wanted,
+        (stage.y / 1080.0).clamp(1.0, 2.5),
+        (max_body / DESIGN_BODY).min_element(),
+        (MIN_BODY / DESIGN_BODY).min_element(),
+    );
+    let body = (DESIGN_BODY * range.pixels()).max(MIN_BODY.min(max_body));
+    ((body + border).round().min(max_fit), range)
 }
 
 pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]) -> f32 {
@@ -211,9 +218,9 @@ pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]
         .clamp(0.35, 2.0)
 }
 
-fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, hud_scale: f32) {
-    let size = frame_size(stage, hud_scale);
-    rust_frames.set_size(PREFERENCES_ID, size.x, size.y, stage);
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, wanted: WantedSize) {
+    let (size, range) = frame_size(stage, wanted);
+    rust_frames.fit(PREFERENCES_ID, size, range, stage);
 }
 
 /// Returns whether the Preferences window is currently open.
@@ -288,6 +295,16 @@ pub(crate) struct PreferencesState {
     pub drawn: u64,
     pub was_hidden: bool,
     pub last_place_scale: Option<([f32; 4], f32)>,
+    /// How many windows have a size of their own.
+    pub own_sizes: usize,
+}
+
+impl PreferencesState {
+    /// Whether the window waits for a new binding, and if so, whether the
+    /// Start button leaves that.
+    pub(crate) fn waits_for_binding(&self) -> Option<bool> {
+        self.capture.as_ref().map(start_cancels)
+    }
 }
 
 impl Default for PreferencesState {
@@ -310,6 +327,7 @@ impl Default for PreferencesState {
             drawn: 0,
             was_hidden: true,
             last_place_scale: None,
+            own_sizes: 0,
         }
     }
 }
@@ -365,19 +383,23 @@ pub(super) enum BoolId {
     NpcCloth,
     ConversationCloth,
     ShowPerfOverlay,
-    CnvSharpen,
-    CharUpscale2x,
     SmartCamera,
     AutoFaceTarget,
     AutoTargetClosest,
+    /// The windows have a scale of their own, apart from the HUD's.
+    OwnMenuScale,
+    /// Every window except the Options menu shows a size bar beside its close button.
+    WindowSizeBars,
     RandomFlurry,
     BoltJolts,
     LootBeams,
+    ReplyHighlight,
+    ReplySigns,
     RoundBolts,
     TacticalAutoAttack,
     TacticalQuickbars,
     TacticalSwapCorners,
-    RequireClassTrainer,
+    AbilitiesByLevel,
     AbilityWheel,
     AbilityWheelSlow,
     InvertY,
@@ -388,7 +410,9 @@ pub(super) enum BoolId {
     ActionDynamicFov,
     ActionFreeOrbitOoc,
     ActionDoubleTapDodge,
-    ActionHoldRepeatLight,
+    ActionOneSwingPerPress,
+    ActionDirectionalSwings,
+    ActionBladeSweep,
     ActionInteractPrompt,
     ActionInteractCovers,
     ActionMinimalHud,
@@ -426,6 +450,7 @@ pub(crate) enum SliderId {
     WeaponDamage,
     PowerDamage,
     EnemyDamage,
+    CompanionDamage,
     AbilityQueueMs,
     MouseSpeed,
     StickSpeed,
@@ -436,6 +461,7 @@ pub(crate) enum SliderId {
     CameraVerticalOffset,
     ActionReticleOpacity,
     HudScale,
+    MenuScale,
     FlytextScale,
     SubtitleScale,
     SubtitleBackground,
@@ -464,10 +490,13 @@ pub(crate) enum DropdownId {
     GrassQuality,
     SkinNormalStrength,
     CombatStyle,
+    Difficulty,
     ActionPreset,
     QuickCastGround,
     ActionBarStyle,
     HudProfile,
+    /// The interface layout of one combat style.
+    StyleProfile(opts::CombatStyle),
     SpeakerColour,
     Loadout,
     Discipline,
@@ -475,6 +504,7 @@ pub(crate) enum DropdownId {
     SimPop,
     FxQuality,
     MenuSymbols,
+    MenuWindowRing,
     Custom(String),
 }
 
@@ -490,6 +520,7 @@ pub(super) enum TestingAction {
     RestartEsseles,
     RestartBlackTalon,
     RestartTython,
+    StartFallenEmpire,
     WipeFlashpoints,
     ReportIssue,
     StoryClass(&'static str),
@@ -516,6 +547,8 @@ pub(super) enum PrefAction {
     ClearKeyBindSlot { action: input::Action, slot: usize },
     ResetKeyBindRow(input::Action),
     Testing(TestingAction),
+    /// Take their own sizes from the windows that have one.
+    OneWindowSize,
     FooterCancel,
     FooterDefault,
     FooterConfirmDefaultYes,
@@ -529,9 +562,7 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub overlay: Option<ResMut<'w, Overlay>>,
     pub game: ResMut<'w, Game>,
     pub display: ResMut<'w, Display>,
-    pub flytext: ResMut<'w, FlytextState>,
     pub inventory: ResMut<'w, inventory_ui::PlayerInventory>,
-    pub profiles: Option<Res<'w, SavedProfiles>>,
     pub catalog: Option<Res<'w, AddonCatalog>>,
     pub menubar: ResMut<'w, MenubarState>,
     pub state: ResMut<'w, PreferencesState>,
@@ -562,7 +593,10 @@ impl PrefsEnv<'_, '_> {
             .any(|pad| pad.any_pressed([GamepadButton::South, GamepadButton::East]));
         if let Some(settings) = self.menu_settings.as_mut() {
             let saved = &self.game.menu.gameplay.gamepad_menus;
-            let next = next_menu_settings(saved, needed, held, settings);
+            let mut next = next_menu_settings(saved, needed, held, settings);
+            if let Some(pad) = self.game.mapper.profiles.get(opts::PAD) {
+                next.ring_buttons = pad.ring_buttons();
+            }
             settings.set_if_neq(next);
         }
     }
@@ -728,12 +762,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         .map(|w| UVec2::new(w.physical_width(), w.physical_height()));
     env.state.window_size = win_size;
     if env.state.draft.is_none() {
-        env.state.draft = Some(PreferencesDraft::capture(
-            &env.game,
-            &env.display,
-            &env.flytext,
-            win_size,
-        ));
+        env.state.draft = Some(PreferencesDraft::capture(&env.game, &env.display, win_size));
     }
 
     // Keep the Rust frame sized to the current stage and HUD scale.
@@ -745,7 +774,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     fit(
         &mut env.rust_frames,
         stage_size,
-        env.game.menu.hud_scale_value(),
+        env.game.menu.window_size(PREFERENCES_ID),
     );
 
     let root = *env
@@ -803,7 +832,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     let font_handle = env.font.as_deref().and_then(|f| f.0.clone());
     let bold_handle = env.bold.as_deref().and_then(|f| f.0.clone());
 
-    let mut force_rebuild = false;
+    // The bars on the windows work while this one is open.
+    let own_sizes = env.game.menu.window_sizes.len();
+    let mut force_rebuild = env.state.own_sizes != own_sizes;
+    env.state.own_sizes = own_sizes;
 
     // 1. Keybind capture mode intercepts key/mouse/gamepad input before normal UI.
     if let Some(capture) = env.state.capture.clone() {
@@ -1178,6 +1210,13 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     force_rebuild = true;
                 }
             }
+            PrefAction::OneWindowSize => {
+                if let Some(draft) = env.state.draft.as_mut() {
+                    draft.draft.one_window_size = true;
+                    draft.recompute_dirty();
+                    force_rebuild = true;
+                }
+            }
             PrefAction::Testing(act) if at_select && act.needs_character() => {}
             PrefAction::Testing(act) => {
                 handle_testing_action(act, &mut overlay, &mut env.game, env.state.draft.as_mut());
@@ -1220,8 +1259,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
-                        env.profiles.as_deref(),
                         &mut env.inventory,
                     );
                     let stage_size = env
@@ -1232,7 +1269,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     fit(
                         &mut env.rust_frames,
                         stage_size,
-                        env.game.menu.hud_scale_value(),
+                        env.game.menu.window_size(PREFERENCES_ID),
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");
                     force_rebuild = true;
@@ -1247,8 +1284,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
-                        env.profiles.as_deref(),
                         &mut env.inventory,
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");
@@ -1323,9 +1358,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     env.menus.set_above(PREFERENCES_ID, above(&env.state));
     let traits = WindowTraits {
         page: Some(format!("{:?}", env.state.sidebar).into()),
-        own_stick: false,
         has_tabs: true,
         has_pages: true,
+        ..default()
     };
     env.menus.set_traits(PREFERENCES_ID, traits);
 
@@ -1372,6 +1407,8 @@ fn compute_fingerprint(
         c.slot.hash(&mut h);
     }
     state.keybind_warning.hash(&mut h);
+    // The Key Bindings page names the buttons of the gamepad in use.
+    symbols::family_in_words().hash(&mut h);
     if let Some(d) = &state.draft {
         d.dirty.hash(&mut h);
     }
@@ -1445,6 +1482,11 @@ fn handle_testing_action(
             "openhero_restart_assault_on_tython",
             "true",
         ),
+        TestingAction::StartFallenEmpire => (
+            "cmdOptionPreChangeCallback",
+            "openhero_start_fallen_empire",
+            "true",
+        ),
         TestingAction::WipeFlashpoints => (
             "cmdOptionPreChangeCallback",
             "openhero_wipe_flashpoints",
@@ -1494,19 +1536,21 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::NpcCloth => gr.npc_cloth_simulation,
         BoolId::ConversationCloth => gr.conversation_cloth_simulation,
         BoolId::ShowPerfOverlay => gr.show_perf_overlay,
-        BoolId::CnvSharpen => s.subtitle.conversation_sharpen,
-        BoolId::CharUpscale2x => s.subtitle.character_upscale_2x,
         BoolId::SmartCamera => gp.smart_camera,
+        BoolId::OwnMenuScale => gp.menu_scale != 0,
+        BoolId::WindowSizeBars => gp.window_size_bars,
         BoolId::AutoFaceTarget => gp.auto_face_target,
         BoolId::AutoTargetClosest => gp.auto_target_closest,
         BoolId::RandomFlurry => gp.random_flurry,
         BoolId::BoltJolts => gp.bolt_jolts,
         BoolId::LootBeams => gp.loot_beams,
+        BoolId::ReplyHighlight => gp.reply_highlight,
+        BoolId::ReplySigns => gp.reply_signs,
         BoolId::RoundBolts => gp.round_bolts,
         BoolId::TacticalAutoAttack => gp.tactical_auto_attack,
         BoolId::TacticalQuickbars => gp.tactical_quickbars,
         BoolId::TacticalSwapCorners => gp.tactical_swap_corners,
-        BoolId::RequireClassTrainer => s.require_class_trainer,
+        BoolId::AbilitiesByLevel => gp.abilities_by_level,
         BoolId::AbilityWheel => gp.ability_wheel,
         BoolId::AbilityWheelSlow => gp.ability_wheel_slow,
         BoolId::InvertY => s.kb_profile.invert_y,
@@ -1516,12 +1560,14 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::ActionDynamicFov => gp.action_dynamic_fov,
         BoolId::ActionFreeOrbitOoc => gp.action_free_orbit_ooc,
         BoolId::ActionDoubleTapDodge => gp.action_double_tap_dodge,
-        BoolId::ActionHoldRepeatLight => gp.action_hold_repeat_light,
+        BoolId::ActionOneSwingPerPress => gp.action_one_swing_per_press,
+        BoolId::ActionDirectionalSwings => gp.action_directional_swings,
+        BoolId::ActionBladeSweep => gp.action_blade_sweep,
         BoolId::ActionInteractPrompt => gp.action_interact_prompt,
         BoolId::ActionInteractCovers => gp.action_interact_covers,
         BoolId::ActionMinimalHud => gp.action_minimal_hud,
         BoolId::ActionTopCompass => gp.action_top_compass,
-        BoolId::FlytextEnabled => s.flytext_enabled,
+        BoolId::FlytextEnabled => gp.flytext,
         BoolId::SubtitlesAbove => s.subtitle.above,
         BoolId::NameplateShowSelf => gp.nameplate_show_self,
         BoolId::NameplateShowFriendlyNpcs => gp.nameplate_show_friendly_npcs,
@@ -1599,19 +1645,28 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::MoreEffectLights => s.gameplay.graphics.more_effect_lights = next,
         BoolId::BoltLights => s.gameplay.graphics.bolt_lights = next,
         BoolId::ShowPerfOverlay => s.gameplay.graphics.show_perf_overlay = next,
-        BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,
-        BoolId::CharUpscale2x => s.subtitle.character_upscale_2x = next,
         BoolId::SmartCamera => s.gameplay.smart_camera = next,
+        // It starts where the windows are now.
+        BoolId::OwnMenuScale => {
+            s.gameplay.menu_scale = if next {
+                opts::menu_scale(s.hud_scale * 100.0)
+            } else {
+                0
+            };
+        }
+        BoolId::WindowSizeBars => s.gameplay.window_size_bars = next,
         BoolId::AutoFaceTarget => s.gameplay.auto_face_target = next,
         BoolId::AutoTargetClosest => s.gameplay.auto_target_closest = next,
         BoolId::RandomFlurry => s.gameplay.random_flurry = next,
         BoolId::BoltJolts => s.gameplay.bolt_jolts = next,
         BoolId::LootBeams => s.gameplay.loot_beams = next,
+        BoolId::ReplyHighlight => s.gameplay.reply_highlight = next,
+        BoolId::ReplySigns => s.gameplay.reply_signs = next,
         BoolId::RoundBolts => s.gameplay.round_bolts = next,
         BoolId::TacticalAutoAttack => s.gameplay.tactical_auto_attack = next,
         BoolId::TacticalQuickbars => s.gameplay.tactical_quickbars = next,
         BoolId::TacticalSwapCorners => s.gameplay.tactical_swap_corners = next,
-        BoolId::RequireClassTrainer => s.require_class_trainer = next,
+        BoolId::AbilitiesByLevel => s.gameplay.abilities_by_level = next,
         BoolId::AbilityWheel => {
             s.gameplay.ability_wheel = next;
             if next {
@@ -1630,12 +1685,14 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ActionDynamicFov => s.gameplay.action_dynamic_fov = next,
         BoolId::ActionFreeOrbitOoc => s.gameplay.action_free_orbit_ooc = next,
         BoolId::ActionDoubleTapDodge => s.gameplay.action_double_tap_dodge = next,
-        BoolId::ActionHoldRepeatLight => s.gameplay.action_hold_repeat_light = next,
+        BoolId::ActionOneSwingPerPress => s.gameplay.action_one_swing_per_press = next,
+        BoolId::ActionDirectionalSwings => s.gameplay.action_directional_swings = next,
+        BoolId::ActionBladeSweep => s.gameplay.action_blade_sweep = next,
         BoolId::ActionInteractPrompt => s.gameplay.action_interact_prompt = next,
         BoolId::ActionInteractCovers => s.gameplay.action_interact_covers = next,
         BoolId::ActionMinimalHud => s.gameplay.action_minimal_hud = next,
         BoolId::ActionTopCompass => s.gameplay.action_top_compass = next,
-        BoolId::FlytextEnabled => s.flytext_enabled = next,
+        BoolId::FlytextEnabled => s.gameplay.flytext = next,
         BoolId::SubtitlesAbove => s.subtitle.above = next,
         BoolId::NameplateShowSelf => s.gameplay.nameplate_show_self = next,
         BoolId::NameplateShowFriendlyNpcs => s.gameplay.nameplate_show_friendly_npcs = next,
@@ -1693,7 +1750,10 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
             opts::DISMEMBERMENT_RATE_MAX as f32,
             1.0,
         ),
-        SliderId::WeaponDamage | SliderId::PowerDamage | SliderId::EnemyDamage => (
+        SliderId::WeaponDamage
+        | SliderId::PowerDamage
+        | SliderId::EnemyDamage
+        | SliderId::CompanionDamage => (
             opts::DAMAGE_SHARE_MIN as f32,
             opts::DAMAGE_SHARE_MAX as f32,
             opts::DAMAGE_SHARE_STEP as f32,
@@ -1707,6 +1767,11 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::CameraSideOffset => (-1.0, 1.0, 0.05),
         SliderId::ActionReticleOpacity => (0.1, 1.0, 0.05),
         SliderId::HudScale => (0.5, 1.5, 0.05),
+        SliderId::MenuScale => (
+            opts::MENU_SCALE_MIN as f32 / 100.0,
+            opts::MENU_SCALE_MAX as f32 / 100.0,
+            0.05,
+        ),
         SliderId::FlytextScale => (0.5, 2.0, 0.05),
         SliderId::SubtitleScale => (0.8, 1.6, 0.05),
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
@@ -1745,6 +1810,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::WeaponDamage => gp.weapon_damage as f32,
         SliderId::PowerDamage => gp.power_damage as f32,
         SliderId::EnemyDamage => gp.enemy_damage as f32,
+        SliderId::CompanionDamage => gp.companion_damage as f32,
         SliderId::AbilityQueueMs => gp.ability_queue_ms as f32,
         SliderId::MouseSpeed => s.kb_profile.mouse_speed,
         SliderId::StickSpeed => s.pad_profile.look_speed,
@@ -1755,7 +1821,9 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::CameraVerticalOffset => gp.camera_vertical_offset,
         SliderId::ActionReticleOpacity => gp.action_reticle_opacity,
         SliderId::HudScale => s.hud_scale,
-        SliderId::FlytextScale => s.flytext_scale,
+        SliderId::MenuScale if gp.menu_scale == 0 => s.hud_scale,
+        SliderId::MenuScale => gp.menu_scale as f32 / 100.0,
+        SliderId::FlytextScale => s.gameplay.flytext_scale,
         SliderId::SubtitleScale => s.subtitle.scale,
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
@@ -1792,7 +1860,8 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::DismembermentRate
         | SliderId::WeaponDamage
         | SliderId::PowerDamage
-        | SliderId::EnemyDamage => format!("{}%", val.round() as u32),
+        | SliderId::EnemyDamage
+        | SliderId::CompanionDamage => format!("{}%", val.round() as u32),
         SliderId::AbilityQueueMs => format!("{} ms", val.round() as u32),
         SliderId::ActionShoulderOffset
         | SliderId::ActionVerticalOffset
@@ -1800,6 +1869,7 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         | SliderId::CameraVerticalOffset => format!("{val:.2} m"),
         SliderId::ActionReticleOpacity
         | SliderId::HudScale
+        | SliderId::MenuScale
         | SliderId::FlytextScale
         | SliderId::MenuPointerSpeed
         | SliderId::UpscaleSharpness => {
@@ -1849,6 +1919,7 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::WeaponDamage => s.gameplay.weapon_damage = opts::damage_share(v),
         SliderId::PowerDamage => s.gameplay.power_damage = opts::damage_share(v),
         SliderId::EnemyDamage => s.gameplay.enemy_damage = opts::damage_share(v),
+        SliderId::CompanionDamage => s.gameplay.companion_damage = opts::damage_share(v),
         SliderId::AbilityQueueMs => {
             s.gameplay.ability_queue_ms = (((v.round() as u32) + 125) / 250 * 250).min(1000);
         }
@@ -1871,7 +1942,8 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
             s.gameplay.action_reticle_opacity = (v * 100.0).round() / 100.0;
         }
         SliderId::HudScale => s.hud_scale = (v * 100.0).round() / 100.0,
-        SliderId::FlytextScale => s.flytext_scale = (v * 100.0).round() / 100.0,
+        SliderId::MenuScale => s.gameplay.menu_scale = opts::menu_scale(v * 100.0),
+        SliderId::FlytextScale => s.gameplay.flytext_scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleScale => s.subtitle.scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleBackground => s.subtitle.background = (v * 100.0).round() / 100.0,
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
@@ -1912,6 +1984,25 @@ fn step_slider(s: &mut PreferencesSnapshot, id: &SliderId, dir: f32) {
         _ => cur + step * dir,
     };
     set_slider(s, id, next);
+}
+
+/// What a combat style can have instead of an interface layout of its own.
+fn style_defaults(style: opts::CombatStyle) -> Vec<String> {
+    if style == opts::CombatStyle::Tactical {
+        super::tactical_layout::TACTICAL_DEFAULTS
+            .map(String::from)
+            .into()
+    } else {
+        vec!["Same as HUD Layout Profile".to_string()]
+    }
+}
+
+/// Whether the tactical style shows one of its default presets. One also stands
+/// in for a layout that is missing.
+fn has_tactical_default(s: &PreferencesSnapshot) -> bool {
+    s.hud_style_profiles
+        .get(&opts::CombatStyle::Tactical.key())
+        .is_none_or(|name| !s.hud_profiles.iter().any(|n| n.eq_ignore_ascii_case(name)))
 }
 
 pub(super) fn dropdown_options(
@@ -2069,6 +2160,19 @@ pub(super) fn dropdown_options(
                 .map(|c| c.name().to_string())
                 .collect(),
         ),
+        DropdownId::Difficulty => {
+            let now = gp.difficulty();
+            (
+                opts::Difficulty::ALL
+                    .iter()
+                    .position(|d| *d == now)
+                    .unwrap_or(0),
+                opts::Difficulty::ALL
+                    .iter()
+                    .map(|d| d.name().to_string())
+                    .collect(),
+            )
+        }
         DropdownId::ActionPreset => {
             let now = gp.action_preset();
             (
@@ -2106,6 +2210,27 @@ pub(super) fn dropdown_options(
                 s.hud_profiles.clone()
             };
             (s.hud_profile.min(items.len() - 1), items)
+        }
+        DropdownId::StyleProfile(style) => {
+            let mut items = style_defaults(*style);
+            let defaults = items.len();
+            items.extend(s.hud_profiles.iter().cloned());
+            let at = match s.hud_style_profiles.get(&style.key()) {
+                // The tactical style has two, and the other styles one.
+                None => usize::from(gp.tactical_swap_corners).min(defaults - 1),
+                Some(name) => {
+                    let named = |n: &String| n.eq_ignore_ascii_case(name);
+                    let at = s.hud_profiles.iter().position(named);
+                    at.map_or_else(
+                        || {
+                            items.push(format!("{name} (missing)"));
+                            items.len() - 1
+                        },
+                        |at| at + defaults,
+                    )
+                }
+            };
+            (at, items)
         }
         DropdownId::SpeakerColour => (
             s.subtitle.speaker.min(opts::SPEAKER_COLOURS.len() - 1),
@@ -2162,6 +2287,14 @@ pub(super) fn dropdown_options(
         DropdownId::MenuSymbols => {
             let now = gp.gamepad_menus.symbols;
             let all = opts::PadSymbols::ALL;
+            (
+                all.iter().position(|s| *s == now).unwrap_or(0),
+                all.iter().map(|s| s.name().to_string()).collect(),
+            )
+        }
+        DropdownId::MenuWindowRing => {
+            let now = gp.gamepad_menus.window_ring;
+            let all = opts::WindowRingStyle::ALL;
             (
                 all.iter().position(|s| *s == now).unwrap_or(0),
                 all.iter().map(|s| s.name().to_string()).collect(),
@@ -2273,6 +2406,11 @@ fn select_dropdown(
         }
         // Custom is what the list shows for any other choice of rules. Picking
         // it changes none of them.
+        DropdownId::Difficulty => {
+            if let Some(difficulty) = opts::Difficulty::ALL.get(idx) {
+                s.gameplay.set_difficulty(*difficulty);
+            }
+        }
         DropdownId::ActionPreset => {
             if let Some(preset) = ACTION_PRESETS.get(idx) {
                 s.gameplay.set_action_preset(*preset);
@@ -2294,6 +2432,17 @@ fn select_dropdown(
         }
         DropdownId::HudProfile => {
             s.hud_profile = idx.min(s.hud_profiles.len().saturating_sub(1));
+        }
+        DropdownId::StyleProfile(style) => {
+            let defaults = style_defaults(*style).len();
+            if idx < defaults {
+                s.hud_style_profiles.remove(&style.key());
+                if *style == opts::CombatStyle::Tactical {
+                    s.gameplay.tactical_swap_corners = idx == 1;
+                }
+            } else if let Some(name) = s.hud_profiles.get(idx - defaults) {
+                s.hud_style_profiles.insert(style.key(), name.clone());
+            }
         }
         DropdownId::SpeakerColour => {
             s.subtitle.speaker = idx.min(opts::SPEAKER_COLOURS.len() - 1);
@@ -2321,6 +2470,11 @@ fn select_dropdown(
         DropdownId::MenuSymbols => {
             if let Some(symbols) = opts::PadSymbols::ALL.get(idx) {
                 s.gameplay.gamepad_menus.symbols = *symbols;
+            }
+        }
+        DropdownId::MenuWindowRing => {
+            if let Some(style) = opts::WindowRingStyle::ALL.get(idx) {
+                s.gameplay.gamepad_menus.window_ring = *style;
             }
         }
         DropdownId::Custom(key) => {
@@ -2389,6 +2543,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: opts::WindowRingStyle::HoldAndRelease,
             };
             let expected = MenuFocusSettings {
                 enabled: false,
@@ -2398,6 +2553,8 @@ mod tests {
                 symbols: shown,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: opts::WindowRingStyle::HoldAndRelease,
+                ..default()
             };
             assert_eq!(menu_focus_settings(&saved), expected);
         }
@@ -2434,6 +2591,7 @@ mod tests {
             TestingAction::RestartEsseles,
             TestingAction::RestartBlackTalon,
             TestingAction::RestartTython,
+            TestingAction::StartFallenEmpire,
             TestingAction::WipeFlashpoints,
             TestingAction::StoryClass("Jedi Knight"),
         ] {
@@ -2450,9 +2608,9 @@ mod tests {
             (3840.0, 2160.0),
         ] {
             let stage = Vec2::new(w, h);
-            let s_small = frame_size(stage, 0.5);
-            let s_mid = frame_size(stage, 1.0);
-            let s_large = frame_size(stage, 1.5);
+            let s_small = frame_size(stage, 0.5.into()).0;
+            let s_mid = frame_size(stage, 1.0.into()).0;
+            let s_large = frame_size(stage, 1.5.into()).0;
             for sz in [s_small, s_mid, s_large] {
                 assert!(sz.x <= w && sz.y <= h, "{sz} overflowed {stage}");
             }
@@ -2470,7 +2628,7 @@ mod tests {
     #[test]
     fn the_hud_scale_moves_the_window_on_a_steam_deck() {
         let stage = Vec2::new(1280.0, 800.0);
-        let sizes = [0.7, 0.8, 0.9, 1.0, 1.1].map(|hud| frame_size(stage, hud));
+        let sizes = [0.7, 0.8, 0.9, 1.0, 1.1].map(|hud| frame_size(stage, hud.into()).0);
         for pair in sizes.windows(2) {
             assert!(pair[0].x < pair[1].x && pair[0].y < pair[1].y, "{pair:?}");
         }
@@ -2479,7 +2637,7 @@ mod tests {
     #[test]
     fn compute_ui_scale_divides_out_bevy_ui_scale() {
         let stage = Vec2::new(1920.0, 1080.0);
-        let frame = frame_size(stage, 1.0);
+        let frame = frame_size(stage, 1.0.into()).0;
         let [l, t, r, b] = super::super::docks::insets(PREFERENCES_ID);
         let body = frame - Vec2::new(l + r, t + b);
         let place = [0.0, 0.0, body.x / stage.x, body.y / stage.y];
@@ -2492,7 +2650,7 @@ mod tests {
             s * ui_scale
         );
 
-        let frame_125 = frame_size(stage, 1.25);
+        let frame_125 = frame_size(stage, 1.25.into()).0;
         let body_125 = frame_125 - Vec2::new(l + r, t + b);
         let place_125 = [0.0, 0.0, body_125.x / stage.x, body_125.y / stage.y];
         let s_125 = compute_ui_scale(stage, ui_scale, place_125);

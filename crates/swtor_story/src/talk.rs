@@ -261,7 +261,9 @@ fn start_again(
 /// player could take (condition not false, quest steps holding, class and
 /// gender allowed) that grants a quest they don't hold, and have not finished
 /// unless `quests` says it is repeatable. A mission that is not played on
-/// this weekday is no offer. A quest granted and
+/// this weekday is no offer, nor is one whose prerequisite the player has not
+/// met. A prerequisite that can't be worked out does not count against it.
+/// A quest granted and
 /// ended on the same node is a reward or a flag, not an offer. How the
 /// game's map knows a mission giver (`QuestNpcGrant`).
 pub fn offers(
@@ -327,7 +329,12 @@ fn offered(nodes: &[&Node], quests: &HashMap<u64, Quest>, log: &sim::quests::Log
                 Some(Progress::At(_)) => false,
                 Some(Progress::Done) => is_repeatable(*q, quests, log),
             };
-            if can_take && !node.ends.contains(q) && !out.contains(q) {
+            let eligible = ((*q & 0xffff_ffff_ffff) << 16) | fmt_swtor::qst::QUEST_TERM_ELIGIBLE;
+            if can_take
+                && !node.ends.contains(q)
+                && !out.contains(q)
+                && quest_term(eligible, quests, log, 0) != Some(0)
+            {
                 out.push(*q);
             }
         }
@@ -2059,6 +2066,44 @@ mod tests {
             let eligible = (offered << 16) | fmt_swtor::qst::QUEST_TERM_ELIGIBLE;
             assert_eq!(quest_term(eligible, &quests, &log, 0), Some(0));
         }
+    }
+
+    #[test]
+    fn a_mission_whose_prerequisite_is_not_met_is_no_offer() {
+        let (wanted, before) = (0xe000_0000_0000_0001, 0xe000_0000_0000_0002);
+        let conv = Conversation {
+            nodes: vec![Node {
+                id: 1,
+                plain_start: true,
+                grants: vec![wanted],
+                line: Some((String::new(), 1)),
+                ..Default::default()
+            }],
+            root: vec![1],
+            ..Default::default()
+        };
+        let with_prerequisite = |prerequisite: Vec<u64>| {
+            HashMap::from([(
+                wanted,
+                Quest {
+                    prerequisite,
+                    ..Default::default()
+                },
+            )])
+        };
+        let term = |n: u64| ((before & 0xffff_ffff_ffff) << 16) | n;
+        let quests = with_prerequisite(vec![term(fmt_swtor::qst::QUEST_TERM_COMPLETED)]);
+        let mut log = sim::quests::Log::default();
+        assert!(offers(&conv, &quests, &log, "jedi_knight", false).is_empty());
+        log.take(before);
+        log.finish(before);
+        assert_eq!(offers(&conv, &quests, &log, "jedi_knight", false), [wanted]);
+        // A variable nobody has set yet leaves the answer open.
+        let unknown = with_prerequisite(vec![term(258)]);
+        assert_eq!(
+            offers(&conv, &unknown, &log, "jedi_knight", false),
+            [wanted]
+        );
     }
 
     #[test]

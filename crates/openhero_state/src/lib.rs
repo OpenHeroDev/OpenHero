@@ -7,7 +7,10 @@ use bevy::prelude::*;
 pub mod menu_pad;
 pub mod phases;
 
-pub use menu_pad::{MenuPadGate, PadFrame, PadScreen, START_HOLD_SECONDS, pad_screen};
+pub use menu_pad::{
+    ButtonChanges, MenuPadGate, PadFrame, PadScreen, START_HOLD_SECONDS, pad_button,
+    pad_button_is_down, pad_screen,
+};
 pub use viewer::{
     FoeWalk, Game, MainCamera, PLAYER, SharedCatalog, SharedInstall, Walk, area_to_bevy,
     bevy_to_area, from_bevy, to_bevy,
@@ -492,7 +495,6 @@ pub struct OpenHeroHooks {
     pub task_line: fn(&swtor_story::quests::Missions, u64, i64) -> String,
     pub report_mission_changes:
         fn(&mut Game, &swtor_story::quests::Missions, Vec<swtor_story::quests::Change>),
-    pub train_pending_abilities: fn(&mut Game, &mut i64) -> Vec<(play::AbilityId, String, u32)>,
     pub settings_camera_components:
         fn(&bevy::ecs::world::World) -> Vec<bevy::ecs::component::ComponentId>,
     pub armory_wait_state: fn(&bevy::ecs::world::World) -> (bool, bool, bool, bool),
@@ -550,7 +552,6 @@ impl Default for OpenHeroHooks {
             current_toon: || None,
             task_line: |_, _, _| String::new(),
             report_mission_changes: |_, _, _| {},
-            train_pending_abilities: |_, _| Vec::new(),
             settings_camera_components: |_| Vec::new(),
             armory_wait_state: |_| (false, false, false, false),
             inventory_items: |_| (Vec::new(), Vec::new()),
@@ -706,6 +707,7 @@ pub fn action_rules(
         free_aim: gameplay.action_free_aim,
         aim_bonus: gameplay.action_aim_bonus,
         headshots: gameplay.action_headshots,
+        sweep: gameplay.action_blade_sweep,
     }
 }
 
@@ -862,6 +864,7 @@ pub fn new_game(scripted: bool) -> Game {
         camera_boom: play::camera::BoomState::default(),
         hover: None,
         interactables: vec![],
+        object_scripts: Default::default(),
         interact_channel: None,
         item_cast: None,
         combat_log_file,
@@ -879,6 +882,7 @@ pub fn new_game(scripted: bool) -> Game {
         holocall: None,
         holocall_caller: None,
         talk_object: None,
+        object_use: None,
         return_to,
         med_centers: vec![],
         orbit: false,
@@ -944,6 +948,7 @@ pub fn new_game(scripted: bool) -> Game {
             subtitle,
             gameplay,
             hud_scale,
+            window_sizes: input::window_sizes::WindowSizes::saved(),
             ..viewer::options::Menu::default()
         },
         attack_charge: play::attack::AttackCharge::default(),

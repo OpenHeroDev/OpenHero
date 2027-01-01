@@ -648,6 +648,83 @@ const CAST_WAIT_SECONDS: f32 = 25.0;
 /// The longest the intro waits for its cast in all.
 const CAST_WAIT_MAX_SECONDS: f32 = 75.0;
 
+/// The cast an intro waits for before it opens. It belongs to one
+/// [`StoryRun`].
+#[derive(Default)]
+pub(crate) struct IntroCast {
+    /// When the run it belongs to started.
+    run: Option<std::time::Instant>,
+    asked: Option<AskedCast>,
+    /// How many of the cast were still missing when one last came, and when.
+    moved: Option<(usize, std::time::Instant)>,
+}
+
+/// The cast an intro has asked for, by the names of their spawners.
+struct AskedCast {
+    /// The ones the area does not place, such as the dropship.
+    extra: Vec<String>,
+    /// The area's own people who play in the scene.
+    placed: Vec<String>,
+    since: std::time::Instant,
+}
+
+impl IntroCast {
+    /// Forgets the cast of an earlier run. Every new character of a session
+    /// starts a run of their own, and their intro has other people in it.
+    fn belong_to(&mut self, run: &StoryRun) {
+        if self.run != Some(run.since) {
+            *self = Self {
+                run: Some(run.since),
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Whether the intro still waits for some of the cast it asked for.
+    /// `dressed` holds the spawner names of all bodies, and `pending` the
+    /// area's people who wait to be dressed. `feet` is where the player stands.
+    fn waits(
+        &mut self,
+        dressed: &[String],
+        pending: Option<&crate::PendingAreaNpcs>,
+        feet: Option<Vec3>,
+    ) -> bool {
+        let Some(asked) = &self.asked else {
+            return false;
+        };
+        let extra = asked.extra.iter().filter(|name| !dressed.contains(name));
+        // Two spawners can place the same person at the same spot, and only
+        // one of them gets a body. So a person counts as done once nobody of
+        // that name waits any more. The area can have more people of that name
+        // far away, who are not dressed until the player goes there.
+        let placed = asked.placed.iter().filter(|name| {
+            pending.is_some_and(|list| {
+                list.pending
+                    .iter()
+                    .any(|s| s.name == **name && feet.is_none_or(|feet| list.is_in_reach(s, feet)))
+            })
+        });
+        let missing: Vec<&String> = extra.chain(placed).collect();
+        // The wait starts again each time another of the cast is dressed.
+        let now = std::time::Instant::now();
+        let (_, moved) = match self.moved {
+            Some(last) if last.0 <= missing.len() => last,
+            _ => *self.moved.insert((missing.len(), now)),
+        };
+        let still_coming = !missing.is_empty() && moved.elapsed().as_secs_f32() < CAST_WAIT_SECONDS;
+        // The looks the scene will dress itself are waited for too.
+        if (still_coming || viewer_bodies::cast_looks_building())
+            && asked.since.elapsed().as_secs_f32() < CAST_WAIT_MAX_SECONDS
+        {
+            return true;
+        }
+        if !missing.is_empty() {
+            info!("story intro: cast not dressed in time: {missing:?}");
+        }
+        false
+    }
+}
+
 /// Plays the intro once its NPC is in the area, as the class's script does,
 /// after the cast the area does not place (the dropship, the padawans) is
 /// dressed, so the timeline's first actions find them.
@@ -661,12 +738,11 @@ pub(crate) fn play_intro(
     walk: Option<Res<crate::Walk>>,
     pending: Option<ResMut<crate::PendingAreaNpcs>>,
     bodies: Query<&viewer_bodies::SkinnedBody>,
-    mut cast_wait: Local<Option<(Vec<String>, std::time::Instant)>>,
-    // How many of the cast were dressed when one last came, and when.
-    mut cast_came: Local<usize>,
-    mut cast_moved: Local<Option<std::time::Instant>>,
+    mut intro_cast: Local<IntroCast>,
 ) {
     let Some(run) = run else { return };
+    let intro_cast = &mut *intro_cast;
+    intro_cast.belong_to(&run);
     if game.talk.is_some() || game.menu.open || game.creating {
         return;
     }
@@ -686,7 +762,7 @@ pub(crate) fn play_intro(
     };
     // Its own cast first, out of sight until the scene stands each on a mark.
     let dressed = crate::cast::dressed(&bodies);
-    match cast_wait.as_ref() {
+    match &intro_cast.asked {
         None => {
             let (Some(install), Some(catalog), Some(mut pending)) = (
                 shared_install.as_deref(),
@@ -702,7 +778,7 @@ pub(crate) fn play_intro(
                 }
                 return;
             };
-            let names = match catalog
+            let (extra, placed) = match catalog
                 .0
                 .find_conversation(&install.0, &run.start.conversation)
             {
@@ -737,34 +813,31 @@ pub(crate) fn play_intro(
                         speakers,
                         skip,
                     );
-                    crate::cast::queue(&mut pending, walk.as_deref(), &cast)
+                    // The area's own people who play in it come first as well.
+                    // A scene that opened without its main character was led
+                    // by someone else.
+                    let placed = crate::cast::placed_cast_first(&mut pending, walk.as_deref(), &c);
+                    let extra = crate::cast::queue(&mut pending, walk.as_deref(), &cast);
+                    (extra, placed)
                 }
-                Err(_) => vec![],
+                Err(_) => (vec![], vec![]),
             };
-            info!("story intro: dressing its cast first: {names:?}");
-            *cast_wait = Some((names, std::time::Instant::now()));
+            info!(
+                "story intro: dressing its cast first: {extra:?}, and of the area's own people: {placed:?}"
+            );
+            intro_cast.asked = Some(AskedCast {
+                extra,
+                placed,
+                since: std::time::Instant::now(),
+            });
             return;
         }
-        Some((names, since)) => {
-            let ready = names.iter().all(|n| dressed.iter().any(|d| d == n));
-            let came = names.iter().filter(|n| dressed.contains(n)).count();
-            // The wait starts again each time another of the cast is dressed.
-            if came > *cast_came || cast_moved.is_none() {
-                *cast_came = came;
-                *cast_moved = Some(std::time::Instant::now());
-            }
-            let still_coming =
-                cast_moved.is_some_and(|t| t.elapsed().as_secs_f32() < CAST_WAIT_SECONDS);
-            // The looks the scene will dress itself are waited for too.
-            let looks_coming = viewer_bodies::cast_looks_building();
-            if ((!ready && still_coming) || looks_coming)
-                && since.elapsed().as_secs_f32() < CAST_WAIT_MAX_SECONDS
-            {
+        Some(_) => {
+            let feet = walk
+                .as_deref()
+                .map(|walk| viewer::area_to_bevy(walk.motion.feet));
+            if intro_cast.waits(&dressed, pending.as_deref(), feet) {
                 return;
-            }
-            let missing: Vec<&String> = names.iter().filter(|n| !dressed.contains(n)).collect();
-            if !missing.is_empty() {
-                info!("story intro: cast not dressed in time: {missing:?}");
             }
         }
     }
@@ -1422,10 +1495,17 @@ pub(crate) fn follow_conversations(
         // The object whose use opened it: the use counts now.
         if let Some(record) = game.talk_object.take() {
             info!("story: used {record}, its scene played to the end");
-            crate::tick_missions(
+            // What the use and the scene have done already counts once.
+            let before = game
+                .object_use
+                .take()
+                .filter(|(used, _)| *used == record)
+                .map(|(_, log)| log);
+            crate::combat_input::tick_missions_since(
                 &mut game,
                 &record,
                 true,
+                before.as_ref(),
                 &mut index,
                 install.as_ref(),
                 catalog.as_ref(),
@@ -2259,6 +2339,7 @@ mod tests {
         game.talk = Some(viewer::Talk {
             walk: viewer::talk::Walk::new(conversation, 1),
             selected: 0,
+            lit_at: None,
             name: "cnv.test.scene".into(),
             bank: None,
             voiced: None,
@@ -2398,6 +2479,118 @@ mod tests {
             // SAFETY: As above.
             Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
             None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_intro_waits_for_the_areas_own_people() {
+        let dir = std::env::temp_dir().join(format!("openhero_intro_own_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let mut pending = crate::PendingAreaNpcs::new(install, Default::default(), 65.0);
+        let feet = Some(Vec3::ZERO);
+        // Another Harkun stands out of reach and is never dressed from here.
+        for (name, x) in [
+            ("overseer_harkun_intro", 0.0),
+            ("jaxun", 0.0),
+            ("overseer_harkun_intro", 500.0),
+        ] {
+            pending.pending.push(viewer::model::Spawner {
+                name: name.into(),
+                path: name.into(),
+                fqn: String::new(),
+                kind: viewer::model::SpawnerKind::Creature,
+                encounter: None,
+                encounter_instance: None,
+                idle: None,
+                position: [x, 0.0, 0.0],
+                rotation: fmt_swtor::math::Quat::IDENTITY,
+            });
+        }
+        let now = std::time::Instant::now();
+        let mut cast = IntroCast {
+            asked: Some(AskedCast {
+                extra: vec!["khem_val".into()],
+                placed: vec!["overseer_harkun_intro".into()],
+                since: now,
+            }),
+            ..Default::default()
+        };
+        let khem = ["khem_val".to_string()];
+        assert!(cast.waits(&[], Some(&pending), feet), "both are missing");
+        assert!(cast.waits(&khem, Some(&pending), feet), "Harkun is missing");
+        // The scene has nothing to do with Jaxun.
+        pending.pending.remove(0);
+        assert!(cast.waits(&[], Some(&pending), feet), "Khem Val is missing");
+        assert!(!cast.waits(&khem, Some(&pending), feet), "both are there");
+        // Nobody else came for longer than the wait lasts.
+        let long_ago = now
+            .checked_sub(std::time::Duration::from_secs_f32(CAST_WAIT_SECONDS + 1.0))
+            .unwrap();
+        cast.moved = Some((1, long_ago));
+        assert!(
+            !cast.waits(&[], Some(&pending), feet),
+            "it goes ahead without"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two new characters can start one after the other in one session. The
+    /// intro of the second one waited for the first one's cast and never asked
+    /// for its own.
+    #[test]
+    fn each_new_character_waits_for_a_cast_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("openhero_intro_cast_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let catalog = Arc::new(viewer::talk::PrototypeCatalog::default());
+        let mut world = World::new();
+        let mut game = crate::new_game(false);
+        game.npcs.push(viewer::Npc {
+            name: "someone".into(),
+            record: "spn.test.someone".into(),
+            position: [0; 3],
+            conversation: None,
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+            encounter: None,
+            stands: None,
+        });
+        world.insert_resource(game);
+        world.insert_resource(viewer::SharedInstall(install.clone()));
+        world.insert_resource(viewer::SharedCatalog(catalog.clone()));
+        world.insert_resource(crate::PendingAreaNpcs::new(install, catalog, 65.0));
+        let mut frame = Schedule::default();
+        frame.add_systems(play_intro);
+        for class in ["jedi_knight", "sith_sorcerer"] {
+            world.insert_resource(StoryRun {
+                start: story::ClassStart {
+                    class: class.into(),
+                    script: String::new(),
+                    conversation: format!("cnv.test.{class}"),
+                    npc: "npc.test.someone".into(),
+                    quest: 1,
+                    step: 1,
+                    held: vec![],
+                    node: 1,
+                    spawner: Some("spn.test.someone".into()),
+                    area: None,
+                },
+                since: std::time::Instant::now(),
+            });
+            frame.run(&mut world);
+            assert!(
+                world.contains_resource::<StoryRun>(),
+                "the intro of {class} asks for its cast before it opens"
+            );
+            frame.run(&mut world);
+            assert!(
+                !world.contains_resource::<StoryRun>(),
+                "the intro of {class} opens once its cast is there"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

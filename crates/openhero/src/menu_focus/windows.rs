@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use openhero_state::PadScreen;
 
 /// The name of a window. The windows with OpenHero's frame use their frame's
 /// id, such as `openhero_inventory`. The others are listed in [`ids`].
@@ -320,9 +321,21 @@ pub(crate) struct MenuContext {
     pub in_combat: bool,
     /// A text field has the keys.
     pub typing: bool,
-    /// Something else reads the gamepad with its own code: a conversation, an
-    /// older screen, or Preferences while it waits for a new binding.
-    pub other_reader: bool,
+    /// Something else reads the gamepad with its own code.
+    pub other_reader: Option<Reader>,
+}
+
+/// What reads the gamepad with its own code while the focus waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// A conversation. Either the player can choose a reply, or someone
+    /// speaks. The gamepad says the reply that is lit, and none is at first.
+    Conversation { replies: bool, lit: bool },
+    /// Preferences while it waits for a new binding. The Start button either
+    /// leaves that or is bound.
+    Binding { start_leaves: bool },
+    /// An older screen.
+    Screen,
 }
 
 /// The windows that Bevy resources stand for.
@@ -365,26 +378,29 @@ pub(super) fn collect(
             .unit(sim::demo::PLAYER)
             .is_some_and(|u| u.in_combat);
         // The enemy spawner uses the creator's flag, but it is a window here.
-        now.other_reader = match openhero_state::pad_screen(game) {
+        now.other_reader = openhero_state::pad_screen(game).and_then(|screen| match screen {
             // SWTOR's creator sets the same flag, but it is a window here.
-            Some(openhero_state::PadScreen::Creator) => {
+            PadScreen::Creator => {
                 #[cfg(feature = "flash_hud")]
                 let window = crate::ccs::active();
                 #[cfg(not(feature = "flash_hud"))]
                 let window = false;
-                pickers.enemies.is_none() && !window
+                (pickers.enemies.is_none() && !window).then_some(Reader::Screen)
             }
-            Some(_) => true,
-            None => false,
-        };
+            PadScreen::Options => Some(Reader::Screen),
+            PadScreen::Conversation => game.talk.as_ref().map(|t| Reader::Conversation {
+                replies: t.wheel_visible(),
+                lit: t.lit().is_some(),
+            }),
+        });
     }
     #[cfg(feature = "flash_hud")]
     {
         now.typing = hud.overlay.as_deref().is_some_and(|o| o.typing());
-        now.other_reader |= hud
-            .preferences
-            .as_deref()
-            .is_some_and(|p| p.capture.is_some());
+        let binding = hud.preferences.as_deref();
+        let binding = binding.and_then(|p| p.waits_for_binding());
+        let binding = binding.map(|start_leaves| Reader::Binding { start_leaves });
+        now.other_reader = now.other_reader.or(binding);
         hud.windows(game.as_deref(), windows.movie.as_deref(), &mut found);
     }
     // These three handle the Escape key themselves.

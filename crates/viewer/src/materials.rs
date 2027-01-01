@@ -1060,6 +1060,13 @@ impl Library {
                 },
                 alpha_mode: match resolved.alpha {
                     swtor_world::materials::Alpha::Opaque => AlphaMode::Opaque,
+                    // Such a shader tests the rotation map, and its diffuse's
+                    // alpha is no opacity. No alpha fails this test.
+                    swtor_world::materials::Alpha::Mask(_)
+                        if resolved.shader.tests_own_opacity() =>
+                    {
+                        AlphaMode::Mask(-1.0)
+                    }
                     swtor_world::materials::Alpha::Mask(cut) => AlphaMode::Mask(cut),
                     swtor_world::materials::Alpha::Blend => AlphaMode::Blend,
                     swtor_world::materials::Alpha::Add => AlphaMode::Add,
@@ -1754,14 +1761,20 @@ impl Library {
                     }
                     _ => crate::atlas_char::AtlasCharMode::HighQualityCharacter,
                 };
-                let rotation_map = resolved
-                    .raw_rotation
-                    .as_ref()
-                    .map(|r| self.image(r, images, true, None));
-                let gloss_map = resolved
-                    .gloss
-                    .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                let rotation_map = match resolved.raw_rotation_gpu.as_ref() {
+                    Some(r) => Some(self.gpu_image(r, images, true, None)),
+                    None => resolved
+                        .raw_rotation
+                        .as_ref()
+                        .map(|r| self.image(r, images, true, None)),
+                };
+                let gloss_map = match resolved.gloss_gpu.as_ref() {
+                    Some(g) => Some(self.gpu_image(g, images, true, None)),
+                    None => resolved
+                        .gloss
+                        .as_ref()
+                        .map(|g| self.image(g, images, true, None)),
+                };
                 let direction_map = resolved
                     .direction
                     .as_ref()
@@ -2253,7 +2266,6 @@ pub enum MaterialAssetRef {
     GarmentScrolling(AssetId<crate::garment_scrolling::GarmentScrollingMaterial>),
     Creature(AssetId<crate::creature::CreatureMaterial>),
     AtlasChar(AssetId<crate::atlas_char::AtlasCharMaterial>),
-    Hologram(AssetId<crate::hologram::HologramMaterial>),
     ForceGhost(AssetId<crate::force_ghost::ForceGhostMaterial>),
 }
 
@@ -2306,7 +2318,6 @@ pub struct RebindCharMaterials<'w> {
         Option<ResMut<'w, Assets<crate::garment_scrolling::GarmentScrollingMaterial>>>,
     pub creature: Option<ResMut<'w, Assets<crate::creature::CreatureMaterial>>>,
     pub atlas_char: Option<ResMut<'w, Assets<crate::atlas_char::AtlasCharMaterial>>>,
-    pub hologram: Option<ResMut<'w, Assets<crate::hologram::HologramMaterial>>>,
     pub force_ghost: Option<ResMut<'w, Assets<crate::force_ghost::ForceGhostMaterial>>>,
 }
 
@@ -2409,7 +2420,6 @@ impl<'w> RebindMaterials<'w> {
         scan_ext!(self.chars.garment_scrolling, GarmentScrolling);
         scan_ext!(self.chars.creature, Creature);
         scan_ext!(self.chars.atlas_char, AtlasChar);
-        scan_ext!(self.chars.hologram, Hologram);
         scan_ext!(self.chars.force_ghost, ForceGhost);
     }
 
@@ -2457,7 +2467,6 @@ impl<'w> RebindMaterials<'w> {
             }
             MaterialAssetRef::Creature(id) => touch(self.chars.creature.as_deref_mut(), id),
             MaterialAssetRef::AtlasChar(id) => touch(self.chars.atlas_char.as_deref_mut(), id),
-            MaterialAssetRef::Hologram(id) => touch(self.chars.hologram.as_deref_mut(), id),
             MaterialAssetRef::ForceGhost(id) => touch(self.chars.force_ghost.as_deref_mut(), id),
         }
     }

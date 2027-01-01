@@ -3,7 +3,6 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::Value;
-use crate::game::{self, GameData};
 
 /// Control kind and value bounds for a custom [`PreferencesWindow`] option.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +116,6 @@ pub fn route_option_command(command: &str, args: &[Value]) -> bool {
 /// `OpenHero` tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenHeroOptions {
-    pub hud_layout: String,
     pub hud_scale: f64,
     pub combat_style: String,
     pub loadouts: Vec<String>,
@@ -129,7 +127,6 @@ pub struct OpenHeroOptions {
     pub god_mode: bool,
     pub autoplay: bool,
     pub unlock_all_appearances: bool,
-    pub require_class_trainer: bool,
     pub cloth_physics: bool,
     pub sim_pop: bool,
     pub show_perf_overlay: bool,
@@ -149,8 +146,6 @@ pub struct OpenHeroOptions {
     pub subtitle_scale: f64,
     pub subtitle_bg: f64,
     pub speaker_colour: String,
-    pub cnv_sharpen: bool,
-    pub char_upscale: bool,
     pub skin_normal_strength: String,
     pub nameplate_show_self: bool,
     pub nameplate_show_friendly_npcs: bool,
@@ -166,7 +161,6 @@ pub struct OpenHeroOptions {
 impl Default for OpenHeroOptions {
     fn default() -> Self {
         Self {
-            hud_layout: String::new(),
             hud_scale: 1.0,
             combat_style: "Classic".to_string(),
             loadouts: Vec::new(),
@@ -178,7 +172,6 @@ impl Default for OpenHeroOptions {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
-            require_class_trainer: false,
             cloth_physics: true,
             sim_pop: false,
             show_perf_overlay: false,
@@ -194,8 +187,6 @@ impl Default for OpenHeroOptions {
             subtitle_scale: 1.0,
             subtitle_bg: 0.0,
             speaker_colour: "gold".to_string(),
-            cnv_sharpen: false,
-            char_upscale: false,
             skin_normal_strength: "Off".to_string(),
             nameplate_show_self: false,
             nameplate_show_friendly_npcs: true,
@@ -808,29 +799,14 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
 
 /// Builds the flat option stream for `PreferencesWindow.parseOptionData`,
 /// injecting an `OpenHero` tab with our testing controls.
-pub(crate) fn option_description_data(game: &GameData, opts: &OpenHeroOptions) -> Value {
-    option_description_data_with_root(game.install_root().as_deref(), opts)
-}
-
-pub(crate) fn option_description_data_with_root(
-    install_root: Option<&std::path::Path>,
+///
+/// `layouts` are the interface presets, and which of them is in use.
+pub(crate) fn option_description_data(
+    layouts: (Vec<String>, usize),
     opts: &OpenHeroOptions,
 ) -> Value {
-    let mut layouts = vec!["Default".to_string()];
-    let mut active_layout = "Default".to_string();
-    if let Some(root) = install_root {
-        let (profiles, current) = game::discover_profiles(root);
-        for p in &profiles {
-            layouts.push(p.name.clone());
-        }
-        if !opts.hud_layout.is_empty() && layouts.iter().any(|n| n == &opts.hud_layout) {
-            active_layout = opts.hud_layout.clone();
-        } else if let Some(cur) = current
-            && layouts.iter().any(|n| n == &cur)
-        {
-            active_layout = cur;
-        }
-    }
+    let (layouts, active_layout) = layouts;
+    let active_layout = layouts.get(active_layout).cloned().unwrap_or_default();
 
     let mut out: Vec<Value> = vec![Value::Number(0.0)];
     let mut count = 0usize;
@@ -914,7 +890,7 @@ pub(crate) fn option_description_data_with_root(
         "Testing",
         "openhero_hud_layout",
         "HUD Layout",
-        "Switch between Default and your saved SWTOR GUIProfiles XMLs.",
+        "The interface preset, as in the Interface Editor.",
         "Default",
         &active_layout,
         &layout_refs,
@@ -1042,16 +1018,6 @@ pub(crate) fn option_description_data_with_root(
         "Every armor and weapon style can be used in the Wardrobe, collected or not.",
         false,
         opts.unlock_all_appearances,
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Testing",
-        "openhero_require_class_trainer",
-        "Require Class Trainer",
-        "Buy new abilities from a class trainer instead of auto-granting them on level-up.",
-        false,
-        opts.require_class_trainer,
     );
     push_bool(
         &mut out,
@@ -1208,6 +1174,16 @@ pub(crate) fn option_description_data_with_root(
         &mut out,
         &mut count,
         "Testing",
+        "openhero_start_fallen_empire",
+        "Start Fallen Empire (Level 60)",
+        "Forget all progress in the first chapter of Knights of the Fallen Empire, take its mission afresh and load it from the start. A character below level 60 becomes level 60 and stays so.",
+        false,
+        false,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
         "openhero_wipe_flashpoints",
         "Wipe Flashpoint Progress",
         "Forget all progress in the Esseles, the Black Talon and Assault on Tython and stay where you are, to test boarding them for the first time.",
@@ -1319,26 +1295,6 @@ pub(crate) fn option_description_data_with_root(
         "gold",
         &opts.speaker_colour,
         &["gold", "white", "cyan", "amber"],
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Subtitles & Visuals",
-        "openhero_cnv_sharpen",
-        "Conversation Sharpen",
-        "Apply contrast adaptive sharpening during conversations.",
-        false,
-        opts.cnv_sharpen,
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Subtitles & Visuals",
-        "openhero_char_upscale",
-        "Character 2x Upscale",
-        "CPU-side 2x character texture upscaling.",
-        false,
-        opts.char_upscale,
     );
     push_enum(
         &mut out,
@@ -1524,53 +1480,6 @@ pub(crate) fn option_description_data_with_root(
     Value::List(out)
 }
 
-/// Reads `OPENHERO_PROFILE` if set, otherwise the active `GUI_Current_Profile`
-/// from SWTOR's `GUIProfiles` folder.
-pub(crate) fn initial_profile_xml(game: &GameData) -> Option<String> {
-    if let Ok(path) = std::env::var("OPENHERO_PROFILE")
-        && let Ok(xml) = std::fs::read_to_string(&path)
-    {
-        return Some(xml);
-    }
-    let root = game.install_root()?;
-    let (profiles, current) = game::discover_profiles(&root);
-    let current = current?;
-    let found = profiles.into_iter().find(|p| p.name == current)?;
-    std::fs::read_to_string(&found.path).ok()
-}
-
-/// Directory where OpenHero stores saved SWTOR GUI profile XMLs.
-pub(crate) fn user_profiles_dir() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("openhero").join("GUIProfiles")
-}
-
-/// Locate a user-saved GUI profile XML in OpenHero's config folder or SWTOR's
-/// discovered `\settings\GUIProfiles\` directory.
-pub(crate) fn find_user_profile_path(game: &GameData, name: &str) -> Option<std::path::PathBuf> {
-    let stem = name
-        .trim()
-        .strip_suffix(".xml")
-        .or_else(|| name.trim().strip_suffix(".XML"))
-        .unwrap_or(name.trim());
-    let own = user_profiles_dir().join(format!("{stem}.xml"));
-    if own.exists() {
-        return Some(own);
-    }
-    if let Some(root) = game.install_root()
-        && let Some(settings) = game::find_swtor_settings_dir(&root)
-    {
-        let swtor = settings.join("GUIProfiles").join(format!("{stem}.xml"));
-        if swtor.exists() {
-            return Some(swtor);
-        }
-    }
-    None
-}
-
 fn xml_escape_attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1586,10 +1495,7 @@ fn xml_escape_attr(s: &str) -> String {
 }
 
 /// Serialize modified `(bucket, option) -> value` pairs into SWTOR's GUIProfile XML format.
-pub(crate) fn serialize_profile_xml(
-    edits: &std::collections::BTreeMap<(String, String), String>,
-    version: u32,
-) -> String {
+pub(crate) fn serialize_profile_xml(edits: &crate::presets::Options, version: u32) -> String {
     let mut by_bucket: std::collections::BTreeMap<&str, Vec<(&str, &str)>> =
         std::collections::BTreeMap::new();
     for ((bucket, opt), val) in edits {
@@ -1599,7 +1505,8 @@ pub(crate) fn serialize_profile_xml(
             .push((opt.as_str(), val.as_str()));
     }
     let mut out = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<GUIProfile Version=\"{version}\">\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n<!-- {} -->\n<GUIProfile Version=\"{version}\">\n",
+        crate::presets::HAS_SCALE
     );
     for (bucket, opts) in by_bucket {
         out.push_str(&format!("  <{bucket}>\n"));
@@ -1729,7 +1636,8 @@ mod tests {
             shadow_quality: "High".to_string(),
             ..defaults
         };
-        let Value::List(stream) = option_description_data_with_root(None, &opts) else {
+        let Value::List(stream) = option_description_data((vec!["Default".into()], 0), &opts)
+        else {
             panic!("option_description_data must return a Value::List");
         };
         let Value::Number(declared_count) = stream[0] else {
@@ -1801,13 +1709,14 @@ mod tests {
     }
 
     #[test]
-    fn option_description_data_emits_require_class_trainer_bool() {
+    fn option_description_data_emits_unlock_all_appearances_bool() {
         let opts = OpenHeroOptions {
-            require_class_trainer: true,
+            unlock_all_appearances: true,
             ..OpenHeroOptions::default()
         };
-        let Value::List(stream) = option_description_data_with_root(None, &opts) else {
-            panic!("option_description_data_with_root must return a Value::List");
+        let Value::List(stream) = option_description_data((vec!["Default".into()], 0), &opts)
+        else {
+            panic!("option_description_data must return a Value::List");
         };
 
         let mut i = 1usize;
@@ -1828,7 +1737,7 @@ mod tests {
             let base = i + 12;
             match kind as u32 {
                 1 => {
-                    if id == "openhero_require_class_trainer" {
+                    if id == "openhero_unlock_all_appearances" {
                         let Value::Bool(default_val) = stream[base] else {
                             panic!("expected bool default");
                         };
@@ -1851,8 +1760,8 @@ mod tests {
         }
 
         let (name, page, default_val, current_val) =
-            found.expect("openhero_require_class_trainer must be emitted");
-        assert_eq!(name, "Require Class Trainer");
+            found.expect("openhero_unlock_all_appearances must be emitted");
+        assert_eq!(name, "Unlock All Appearances");
         assert_eq!(page, "Testing");
         assert!(!default_val);
         assert!(current_val);

@@ -260,6 +260,8 @@ mod tests {
             phased_out: false,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         }
     }
 

@@ -12,8 +12,9 @@
 //!   defeat) as `QuestArea` with its radius, a door to an interior as
 //!   `MapLinkMission`, a taxi breadcrumb as the pad's quest variant
 //!   (`TaxiQuest`); a class mission's take the `Story` variant;
-//! - an NPC a held mission sends the player to talk to is `QuestNpcEnd`
-//!   (`QuestNpcEndStory` for a class mission), as over its head.
+//! - an NPC a held mission sends the player to talk to, and one who would
+//!   give the player a mission, take the icon of the marker over their head
+//!   ([`crate::mission_markers::Marker::map_frame`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -74,25 +75,6 @@ pub(crate) struct Live<'a> {
     /// encounter that places them and by their own record, for the
     /// targets a task names ([`MapTarget`]).
     pub spots: &'a [(&'a str, Vec3)],
-}
-
-/// A mission giver's frame: a class mission's story variant, a repeatable
-/// one's, or the plain one; `None` when nothing offered can be taken yet
-/// (hidden, or above the character's level).
-fn giver_frame(offered: &[&Mission], level: i64) -> Option<&'static str> {
-    let open: Vec<&&Mission> = offered
-        .iter()
-        .filter(|m| !m.hidden && m.min_level.is_none_or(|min| min <= level))
-        .collect();
-    if open.is_empty() {
-        None
-    } else if open.iter().any(|m| m.class_quest) {
-        Some("QuestNpcGrantStory")
-    } else if open.iter().all(|m| m.repeatable) {
-        Some("QuestNpcGrantRepeat")
-    } else {
-        Some("QuestNpcGrant")
-    }
 }
 
 /// One held mission at its step, with its open tasks.
@@ -294,7 +276,7 @@ fn quest_hops(live: &Live<'_>, held: &[Held<'_>]) -> HashMap<u64, Vec<QuestHop>>
                         .iter()
                         .chain(missions.kills(&npc.record).iter())
                         .any(|o| o.mission == h.index && o.step == h.step && o.key == task.key);
-                    if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.position)) {
+                    if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.stands_at())) {
                         dest_pages.push(pid);
                     }
                 }
@@ -594,7 +576,8 @@ pub(crate) fn collect_with_npcs(
                 });
                 (format!("QuestArea{suffix}"), 0, radius)
             } else {
-                (format!("QuestNpcEnd{suffix}"), 0, 0.0)
+                let kind = crate::mission_markers::map_suffix(h.mission.marker);
+                (format!("QuestNpcEnd{kind}"), 0, 0.0)
             };
         if note_log_enabled() {
             static LAST: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(vec![]);
@@ -652,7 +635,8 @@ pub(crate) fn collect_with_npcs(
                 }
                 let story = if h.mission.class_quest { "Story" } else { "" };
                 let (frame, radius) = if task.kills.is_empty() {
-                    (format!("QuestNpcEnd{story}"), 0.0)
+                    let kind = crate::mission_markers::map_suffix(h.mission.marker);
+                    (format!("QuestNpcEnd{kind}"), 0.0)
                 } else {
                     let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
                         hunting_radius(at, task, h, m, live.foes)
@@ -702,34 +686,30 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
             );
             // An NPC's tooltip names them, and for a giver the first
             // mission they offer.
-            let (frame, detail) = match talk {
-                Some(crate::mission_markers::Marker::Talk { class: true }) => {
-                    ("QuestNpcEndStory", String::new())
-                }
-                Some(crate::mission_markers::Marker::Talk { class: false }) => {
-                    ("QuestNpcEnd", String::new())
-                }
+            let (marker, detail) = match talk {
+                Some(marker) => (marker, String::new()),
                 None => {
                     let offered: Vec<&Mission> = (live.offers)(npc)
                         .into_iter()
                         .filter_map(|q| missions.get(q))
                         .collect();
-                    let Some(frame) = giver_frame(&offered, live.level) else {
+                    let Some(marker) =
+                        crate::mission_markers::offer_marker(&offered, live.log, live.level)
+                    else {
                         continue;
                     };
-                    let first = offered
-                        .iter()
-                        .find(|m| !m.hidden && m.min_level.is_none_or(|min| min <= live.level))
-                        .map(|m| mission_title(m))
-                        .unwrap_or_default();
-                    (frame, first)
+                    let first = crate::mission_markers::first_open(&offered, live.log, live.level);
+                    (marker, first.map(mission_title).unwrap_or_default())
                 }
+            };
+            let Some(frame) = marker.map_frame() else {
+                continue;
             };
             next += 1;
             out.push(MapMarker {
                 id: next,
-                pos: crate::to_bevy(npc.position),
-                icon_frame: frame.to_string(),
+                pos: crate::to_bevy(npc.stands_at()),
+                icon_frame: frame,
                 arrow_if_offscreen: true,
                 note_type: 0,
                 is_ghost: false,
@@ -833,25 +813,30 @@ mod tests {
         assert!(collect(&other).0.is_empty(), "another page shows none");
     }
 
-    fn mission(class_quest: bool, repeatable: bool, min_level: Option<i64>) -> Mission {
-        Mission {
-            class_quest,
-            repeatable,
-            min_level,
-            ..Mission::default()
-        }
-    }
-
     #[test]
     fn mission_givers_show_what_the_character_can_take() {
-        let class = mission(true, false, None);
-        let side = mission(false, false, Some(2));
-        let daily = mission(false, true, None);
-        assert_eq!(giver_frame(&[&side, &class], 5), Some("QuestNpcGrantStory"));
-        assert_eq!(giver_frame(&[&side], 5), Some("QuestNpcGrant"));
-        assert_eq!(giver_frame(&[&daily], 1), Some("QuestNpcGrantRepeat"));
-        assert_eq!(giver_frame(&[&side], 1), None, "too high a level yet");
-        assert_eq!(giver_frame(&[], 50), None);
+        use crate::mission_markers::offer_marker;
+        use fmt_swtor::qst::MarkerKind;
+        let mission = |marker, min_level| Mission {
+            marker,
+            min_level,
+            ..Mission::default()
+        };
+        let class = mission(MarkerKind::Story, None);
+        let side = mission(MarkerKind::Standard, Some(2));
+        let daily = mission(MarkerKind::Repeatable, None);
+        let log = sim::quests::Log::default();
+        let frame = |offered: &[&Mission], level| {
+            offer_marker(offered, &log, level).and_then(|m| m.map_frame())
+        };
+        assert_eq!(
+            frame(&[&side, &class], 5).as_deref(),
+            Some("QuestNpcGrantStory")
+        );
+        assert_eq!(frame(&[&side], 5).as_deref(), Some("QuestNpcGrant"));
+        assert_eq!(frame(&[&daily], 1).as_deref(), Some("QuestNpcGrantRepeat"));
+        assert_eq!(frame(&[&side], 1), None, "too high a level yet");
+        assert_eq!(frame(&[], 50), None);
     }
 
     #[test]

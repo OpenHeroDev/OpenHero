@@ -63,6 +63,8 @@ winit = { version = "0.30", default-features = false }
 # the host system, so it cannot cross-compile from Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 bevy = { workspace = true, features = ["dlss"] }
+# The flag that keeps the game from waiting for a gamepad's next report.
+libc.workspace = true
 
 [dev-dependencies]
 # The blaster drawing test reads effects from the install.

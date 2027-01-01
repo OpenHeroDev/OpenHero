@@ -36,11 +36,20 @@ at every start until you answer. `gameplay.txt` then saves the line `look_choice
 If you delete that line while the game is closed, the window opens again at the next
 start.
 
+Each combat style can have an interface preset of its own. The choices are on the
+Interface page of the Addons tab. `interface_preset_styles.txt` in the settings folder
+saves them, and every line has the style, the word `preset` and the name of the preset,
+such as `action preset My Interface 2`. A style without a line uses the shared preset,
+whose name is in `interface_preset.txt`. Lines with the word `scale` keep the HUD scale
+that you last had with the preset of a style, or with the shared preset. The name of a
+preset that is missing stays in the file, and the style uses its default until the
+preset is back.
+
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
-options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
-page of the Addons tab. The damage options, Blaster Hit Jolts and Rounded Blaster
-Bolts are on its Combat page. Bending Grass, Cuttable Grass, Shoreline Foam, More
-Effect Lights, Blaster Bolt Lights and Hide Open Phase Walls are on its Visual
+options, the dismemberment options and Blaster Marks are on the Lightsabers &
+Blasters page of the Addons tab, and so are Blaster Hit Jolts and Rounded Blaster
+Bolts. The damage options are on its Combat page. Bending Grass, Cuttable Grass, Shoreline Foam, More
+Effect Lights, Blaster Bolt Lights, Hide Open Phase Walls and Show Loot Beams are on its Visual
 Effects page. The upscaling options and Dynamic Resolution are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
@@ -160,8 +169,26 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
 
 - **Show Loot Beams** shows a beam of light over each body and chest that holds
   loot. It is on by default, as in SWTOR. When it is off, you can still take the
-  loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
+  loot. The option is on the Visual Effects page of the Addons tab. `gameplay.txt`
   saves it as `loot_beams`, which is 0 or 1.
+
+- **Enable Floating Combat Text** shows the numbers for damage and healing over
+  characters. It is on by default. **Floating Combat Text Scale** sets their size
+  from 0.5 to 2, and the default is 1. Both are on the User Interface page of the
+  Game tab. `gameplay.txt` saves them as `flytext`, which is 0 or 1, and
+  `flytext_scale`.
+
+- **Highlight Reply Text** turns the words of the selected reply in a
+  conversation gold. It is off by default. The lit piece of the reply wheel always
+  shows which reply is selected, with and without this option. The option is on
+  the User Interface page of the Game tab. `gameplay.txt` saves it as
+  `reply_highlight`, which is 0 or 1.
+
+- **Light and Dark Side Signs** shows the sign of the light or the dark side in
+  front of each reply that gives points for that side. The middle of the reply
+  wheel shows the sign of the selected reply. It is on by default. The option is
+  on the User Interface page of the Game tab. `gameplay.txt` saves it as
+  `reply_signs`, which is 0 or 1.
 
 - **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is on by
   default. SWTOR's standard bolt is one flat strip that spins around its own
@@ -183,7 +210,7 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
 
 ## Gamepad menu settings
 
-The Gamepad Menus page of the Addons tab sets how menus and windows work with a
+The Gamepad page of the Addons tab sets how menus and windows work with a
 gamepad. SWTOR does not have these options. `gameplay.txt` saves them under the
 names in this table. A number outside the range is moved to the nearest end of the
 range. A value that OpenHero cannot read is ignored, and the default is used.
@@ -197,12 +224,35 @@ range. A value that OpenHero cannot read is ignored, and the default is used.
 | Free Pointer Speed | `gamepad_menu_pointer_speed` | 0.2 to 2 screen heights per second | 0.8 |
 | Button Symbols | `gamepad_menu_symbols` | `automatic`, `xbox`, `playstation`, `nintendo` or `steam_deck` | `automatic` |
 | Show Hint Bar | `gamepad_menu_hints` | 0 or 1 | 1 |
+| Window Ring | `gamepad_menu_ring` | `stay_open` or `hold_and_release` | `stay_open` |
 
 While Use Windows With the Gamepad is off, the gamepad keeps controlling the
-character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window,
+character when a window opens, and the ring of windows does not open. The Escape
+menu, Preferences, the defeat window,
 character select and the character creator still work with a gamepad. A player
 without a mouse can therefore turn the option on again. Swap A and B takes effect
 as soon as neither of the two buttons is down.
+
+With `automatic`, the button symbols follow the gamepad that was used last. Steam
+puts a gamepad of its own in place of the player's. It writes what the real one is
+into a text file and names that file in the variable `SteamVirtualGamepadInfo`.
+OpenHero reads the file again within three seconds of a change. Valve does not
+document this file. Without it, OpenHero shows Steam Deck symbols on a Steam Deck
+and Xbox symbols everywhere else.
+
+Window Ring sets what the ring of windows does when the player lets go of the
+button that opened it.
+
+- With Stay Open, letting go opens the window that the player points at. If the
+  player points at none, the ring stays on the screen, and A opens a window.
+- With Hold and Release, letting go always closes the ring. It opens the window that
+  the player points at. It opens nothing if the player went back to the middle.
+
+With Hold and Release, a window stays chosen for 0.25 seconds after the player's
+thumb leaves the stick and the stick springs back. The player can therefore let go
+of the stick and the button together. If the thumb brings the stick back to the
+middle, the choice ends at once. On the D-pad, the direction opposite to the chosen
+window goes back to the middle.
 
 ## OpenHero's own options screen
 
@@ -464,9 +514,10 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_GOD_MODE` | `1` turns god mode on, in place of the saved setting. |
 | `OPENHERO_XP_RATE` | The experience multiplier, in place of the saved setting: `1x`, `2x` or `12x`, where `12x` is for class story missions. |
 | `OPENHERO_SUBSCRIBER_XP` | `1` gives 20% more experience from level 20, as SWTOR gives subscribers; `0` turns it off. To keep it on, put `1` in `subscriber_xp.txt` in the settings folder. It multiplies with `OPENHERO_XP_RATE`. |
-| `OPENHERO_REQUIRE_TRAINER` | `1` makes the player learn abilities from a class trainer, in place of the Require Class Trainer setting in Preferences. By default the character learns them when they gain a level. |
 | `OPENHERO_SIM_POP` | How many simulated players an area has: `low`, `medium` or `high`, or `0` for none. |
 | `OPENHERO_PERF_OVERLAY` | `1` shows the performance overlay and `0` hides it. |
+| `OPENHERO_HUD_TEXT_SHAPES` | `1` draws the small text of SWTOR's own windows from its outlines, to compare. Without it, small letters are drawn from pictures that are sharp at every quality. |
 | `OPENHERO_MOD_DEV` | Set it to `1` and changed mod menus load again while the program runs. |
+| `OPENHERO_HUD_REDRAW_CAUSE` | `1` has the log name what the interface is redrawn for, every 15 seconds. Without it, the log does so once a minute at most, while the redraws are costly. |
 | `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
 | `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |

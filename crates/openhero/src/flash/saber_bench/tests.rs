@@ -1,4 +1,5 @@
 use super::*;
+use crate::menu_focus::symbols::Family;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::ecs::world::World;
 use saber_parts::blade;
@@ -17,7 +18,7 @@ fn the_window_fits_every_screen() {
     ] {
         let stage = Vec2::new(w as f32, h as f32);
         for hud in [0.5, 1.0, 1.5] {
-            let size = window_size(stage, hud);
+            let (size, _) = window_size(stage, hud.into());
             assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
             assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
         }
@@ -28,7 +29,7 @@ fn the_window_fits_every_screen() {
 /// Every colour's button is on the smallest window, in rows of its width.
 #[test]
 fn all_colours_fit_the_smallest_screen() {
-    let size = window_size(Vec2::new(1280.0, 800.0), 1.0);
+    let (size, _) = window_size(Vec2::new(1280.0, 800.0), 1.0.into());
     let scale = (size / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)).min_element();
     let within = size.x - 2.0 * 16.0 * scale;
     let [wide, tall] = draw::COLOUR;
@@ -132,6 +133,50 @@ fn workbench() -> SaberBench {
         worn: [Some(saber("RED", "RIGHT")), Some(saber("BLK_RED", "LEFT"))],
         carried: Carried { main: 1, off: 1 },
         ..default()
+    }
+}
+
+#[test]
+fn no_button_covers_another() {
+    use crate::flash::window_frame::pad_tests::drawn;
+    use bevy::ui::UiGlobalTransform;
+    let size = UVec2::new(1224, DESIGN_HEIGHT as u32);
+    // The last one is the keyboard.
+    for pad in Family::ALL.map(Some).into_iter().chain([None]) {
+        let mut state = workbench();
+        state.pad = pad.is_some();
+        let view = draw::View {
+            state: &state,
+            family: pad.unwrap_or_default(),
+            scale: 1.0,
+            font: None,
+            bold: None,
+        };
+        let mut app = drawn(size, |commands| {
+            let root = draw::spawn_root(commands);
+            let whole = Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            };
+            let mut root = commands.entity(root);
+            root.insert(whole).with_children(|to| view.draw(to));
+        });
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&Press, &ComputedNode, &UiGlobalTransform)>();
+        let buttons: Vec<(Press, Rect)> = buttons
+            .iter(world)
+            .map(|(press, node, at)| {
+                let rect = Rect::from_center_size(at.translation, node.size());
+                (*press, rect)
+            })
+            .collect();
+        for (n, (a, first)) in buttons.iter().enumerate() {
+            for (b, second) in &buttons[n + 1..] {
+                let both = first.intersect(*second).size();
+                assert!(both.min_element() < 1.0, "{pad:?}: {a:?} covers {b:?}");
+            }
+        }
     }
 }
 
@@ -435,8 +480,10 @@ fn saber_bench_pictures() {
             }
             let view = draw::View {
                 state,
+                family: Family::SteamDeck,
                 scale: TALL as f32 / DESIGN_HEIGHT,
                 font: words.0.clone(),
+                bold: None,
             };
             let now = view.fingerprint();
             if now != state.drawn {

@@ -325,6 +325,10 @@ impl<'gc> Stage<'gc> {
         *self.0.scaleform_config.borrow_mut() = config;
     }
 
+    pub fn window_sizes(self) -> crate::window_sizes::WindowSizes {
+        self.0.scaleform_config.borrow().window_sizes.clone()
+    }
+
     pub fn scaleform_load_order(self) -> bool {
         self.0.scaleform_config.borrow().load_order
             || crate::loader::SCALEFORM_LOAD_ORDER.load(std::sync::atomic::Ordering::Relaxed)

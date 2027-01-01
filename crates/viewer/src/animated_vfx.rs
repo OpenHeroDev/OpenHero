@@ -778,11 +778,6 @@ fn swtor_apply_fog_no_sky(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: t
             }
         }
 
-        let holo_id = test_asset_id(202);
-        cache.set_shader(
-            holo_id,
-            Shader::from_wgsl(include_str!("hologram.wgsl"), "viewer/hologram.wgsl"),
-        );
         let ghost_id = test_asset_id(203);
         cache.set_shader(
             ghost_id,
@@ -796,9 +791,6 @@ fn swtor_apply_fog_no_sky(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: t
             let mut cdefs = char_defs.to_vec();
             if bindless {
                 cdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
-            }
-            if let Err(err) = cache.get(0, holo_id, &cdefs) {
-                panic!("WGSL validation failed for hologram.wgsl (bindless {bindless}): {err:?}");
             }
             if let Err(err) = cache.get(0, ghost_id, &cdefs) {
                 panic!(

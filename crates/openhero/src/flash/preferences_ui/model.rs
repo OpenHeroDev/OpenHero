@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::menu_focus::symbols::{self, Family};
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
@@ -11,8 +12,7 @@ use input::options::{self as opts, CombatStyle, Gameplay, KEYBOARD, PAD, Subtitl
 use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use viewer::display::{Display, DisplayMode};
 
-use super::super::flytext_ui::FlytextState;
-use super::super::{Overlay, SavedProfiles, inventory_ui};
+use super::super::{Overlay, inventory_ui};
 
 /// Resolutions offered in the Graphics page, matching `panels_sync::RESOLUTIONS`.
 pub(crate) const RESOLUTIONS: [&str; 11] = [
@@ -104,11 +104,10 @@ pub(crate) enum FeatureCategory {
     Interface,
     Menubar,
     Gamepad,
-    GamepadMenus,
 }
 
 impl FeatureCategory {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Combat,
         Self::Camera,
         Self::TacticalStyle,
@@ -118,7 +117,6 @@ impl FeatureCategory {
         Self::Interface,
         Self::Menubar,
         Self::Gamepad,
-        Self::GamepadMenus,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -127,12 +125,11 @@ impl FeatureCategory {
             Self::Camera => "CAMERA",
             Self::TacticalStyle => "TACTICAL STYLE",
             Self::ActionStyle => "ACTION STYLE",
-            Self::LightsaberEffects => "LIGHTSABER EFFECTS",
+            Self::LightsaberEffects => "LIGHTSABERS & BLASTERS",
             Self::VisualEffects => "VISUAL EFFECTS",
             Self::Interface => "INTERFACE",
             Self::Menubar => "MENUBAR",
             Self::Gamepad => "GAMEPAD",
-            Self::GamepadMenus => "GAMEPAD MENUS",
         }
     }
 }
@@ -144,13 +141,16 @@ pub(crate) enum KeyBindCategory {
     CombatQuickbar,
     MovementCamera,
     TargetingInterface,
+    /// The windows of the interface, all that the menu bar opens.
+    Menus,
 }
 
 impl KeyBindCategory {
-    pub(crate) const ALL: [Self; 3] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::CombatQuickbar,
         Self::MovementCamera,
         Self::TargetingInterface,
+        Self::Menus,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -158,6 +158,7 @@ impl KeyBindCategory {
             Self::CombatQuickbar => "COMBAT & QUICKBAR",
             Self::MovementCamera => "MOVEMENT & CAMERA",
             Self::TargetingInterface => "TARGETING & INTERFACE",
+            Self::Menus => "MENUS & WINDOWS",
         }
     }
 }
@@ -339,12 +340,14 @@ pub(crate) struct PreferencesSnapshot {
     pub available_resolutions: Vec<String>,
     pub dlss_available: bool,
     pub style: CombatStyle,
-    pub require_class_trainer: bool,
     pub hud_profiles: Vec<String>,
+    /// The layout of every combat style without one of its own.
     pub hud_profile: usize,
+    /// The layouts of single combat styles, by [`CombatStyle::key`].
+    pub hud_style_profiles: BTreeMap<String, String>,
     pub hud_scale: f32,
-    pub flytext_enabled: bool,
-    pub flytext_scale: f32,
+    /// The windows with a size of their own are to have the size of all others.
+    pub one_window_size: bool,
     pub subtitle: SubtitleStyle,
     pub player_models: Vec<String>,
     pub player_model: usize,
@@ -398,11 +401,10 @@ impl PartialEq for PreferencesSnapshot {
         self.gameplay == other.gameplay
             && self.display == other.display
             && self.style == other.style
-            && self.require_class_trainer == other.require_class_trainer
             && self.hud_profile == other.hud_profile
+            && self.hud_style_profiles == other.hud_style_profiles
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
-            && self.flytext_enabled == other.flytext_enabled
-            && (self.flytext_scale - other.flytext_scale).abs() < 1e-4
+            && self.one_window_size == other.one_window_size
             && self.subtitle == other.subtitle
             && self.player_model == other.player_model
             && profiles_equal(&self.kb_profile, &other.kb_profile)
@@ -427,7 +429,6 @@ impl PreferencesDraft {
     pub(crate) fn capture(
         game: &crate::Game,
         display: &Display,
-        flytext: &FlytextState,
         window_size: Option<UVec2>,
     ) -> Self {
         let custom_pages = load_custom_pages();
@@ -458,12 +459,11 @@ impl PreferencesDraft {
             available_resolutions,
             dlss_available: viewer::fsr::dlss_available(),
             style: game.style,
-            require_class_trainer: crate::config::require_class_trainer(),
             hud_profiles: game.menu.hud_profiles.clone(),
-            hud_profile: game.menu.hud_profile,
+            hud_profile: game.menu.hud_shared_profile,
+            hud_style_profiles: game.menu.hud_style_profiles.clone(),
             hud_scale: game.menu.hud_scale_value(),
-            flytext_enabled: flytext.enabled,
-            flytext_scale: flytext.scale,
+            one_window_size: false,
             subtitle: game.menu.subtitle,
             player_models: game.menu.players.clone(),
             player_model: game.menu.player,
@@ -522,9 +522,8 @@ impl PreferencesDraft {
                 self.draft.gameplay.shadow_quality = def_gp.shadow_quality;
                 self.draft.gameplay.shadow_distance = def_gp.shadow_distance;
                 self.draft.gameplay.cloth_physics = def_gp.cloth_physics;
-                let def_sub = SubtitleStyle::default();
-                self.draft.subtitle.conversation_sharpen = def_sub.conversation_sharpen;
-                self.draft.subtitle.character_upscale_2x = def_sub.character_upscale_2x;
+                self.draft.gameplay.fx_quality = def_gp.fx_quality;
+                self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
@@ -537,10 +536,16 @@ impl PreferencesDraft {
                 self.draft.pad_profile.invert_y = def_pad.invert_y;
             }
             SidebarItem::Game(GameCategory::UserInterface) => {
+                let def_gp = Gameplay::default();
+                self.draft.gameplay.reply_highlight = def_gp.reply_highlight;
+                self.draft.gameplay.reply_signs = def_gp.reply_signs;
                 self.draft.hud_profile = 0;
                 self.draft.hud_scale = 1.0;
-                self.draft.flytext_enabled = true;
-                self.draft.subtitle.background = SubtitleStyle::default().background;
+                self.draft.gameplay.menu_scale = def_gp.menu_scale;
+                self.draft.gameplay.window_size_bars = def_gp.window_size_bars;
+                self.draft.one_window_size = true;
+                self.draft.gameplay.flytext = def_gp.flytext;
+                self.draft.gameplay.flytext_scale = def_gp.flytext_scale;
             }
             SidebarItem::Game(GameCategory::Nameplates) => {
                 let def_gp = Gameplay::default();
@@ -553,6 +558,10 @@ impl PreferencesDraft {
                     def_gp.nameplate_scale_with_distance;
                 self.draft.gameplay.nameplate_health_only_damaged =
                     def_gp.nameplate_health_only_damaged;
+                self.draft.gameplay.nameplate_always_show = def_gp.nameplate_always_show;
+                self.draft.gameplay.nameplate_friendly_health_bar =
+                    def_gp.nameplate_friendly_health_bar;
+                self.draft.gameplay.nameplate_enemy_health_bar = def_gp.nameplate_enemy_health_bar;
             }
             SidebarItem::Game(GameCategory::Testing) => {
                 let def_gp = Gameplay::default();
@@ -565,8 +574,6 @@ impl PreferencesDraft {
                 }
                 self.draft.gameplay.unlock_all_appearances = def_gp.unlock_all_appearances;
                 self.draft.gameplay.sim_pop = def_gp.sim_pop;
-                self.draft.gameplay.fx_quality = def_gp.fx_quality;
-                self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
             SidebarItem::Feature(cat) => self.reset_feature(*cat),
             SidebarItem::KeyBind(cat) => {
@@ -635,14 +642,11 @@ impl PreferencesDraft {
         match cat {
             FeatureCategory::Combat => {
                 self.draft.style = CombatStyle::default();
-                self.draft.require_class_trainer = false;
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
-                gp.bolt_jolts = def.bolt_jolts;
-                gp.round_bolts = def.round_bolts;
-                gp.weapon_damage = def.weapon_damage;
-                gp.power_damage = def.power_damage;
-                gp.enemy_damage = def.enemy_damage;
+                if !self.at_select {
+                    gp.set_rules(def.rules());
+                }
                 gp.ability_wheel = def.ability_wheel;
                 gp.ability_wheel_slow = def.ability_wheel_slow;
             }
@@ -667,7 +671,9 @@ impl PreferencesDraft {
                 gp.action_ground_on_target = def.action_ground_on_target;
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
-                gp.action_hold_repeat_light = def.action_hold_repeat_light;
+                gp.action_one_swing_per_press = def.action_one_swing_per_press;
+                gp.action_directional_swings = def.action_directional_swings;
+                gp.action_blade_sweep = def.action_blade_sweep;
                 gp.action_bar_style = def.action_bar_style;
                 gp.action_reticle_opacity = def.action_reticle_opacity;
                 gp.action_interact_prompt = def.action_interact_prompt;
@@ -676,6 +682,8 @@ impl PreferencesDraft {
                 gp.action_top_compass = def.action_top_compass;
             }
             FeatureCategory::LightsaberEffects => {
+                gp.bolt_jolts = def.bolt_jolts;
+                gp.round_bolts = def.round_bolts;
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.saber_marks = def.saber_marks;
                 gr.blaster_marks = def.blaster_marks;
@@ -687,6 +695,7 @@ impl PreferencesDraft {
                 gr.dismemberment_rate = def.dismemberment_rate;
             }
             FeatureCategory::VisualEffects => {
+                gp.loot_beams = def.loot_beams;
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.bending_grass = def.bending_grass;
                 gr.cuttable_grass = def.cuttable_grass;
@@ -699,23 +708,20 @@ impl PreferencesDraft {
                 sub.skin_normal_strength = def_sub.skin_normal_strength;
             }
             FeatureCategory::Interface => {
-                self.draft.flytext_scale = 1.0;
+                self.draft.hud_style_profiles.clear();
                 sub.above = def_sub.above;
+                sub.background = def_sub.background;
                 sub.scale = def_sub.scale;
                 sub.speaker = def_sub.speaker;
-                gp.nameplate_always_show = def.nameplate_always_show;
-                gp.nameplate_friendly_health_bar = def.nameplate_friendly_health_bar;
-                gp.nameplate_enemy_health_bar = def.nameplate_enemy_health_bar;
-                gp.loot_beams = def.loot_beams;
             }
             // Its own page puts the icons back.
             FeatureCategory::Menubar => {}
             FeatureCategory::Gamepad => {
+                gp.gamepad_menus = def.gamepad_menus;
                 let (_, def_pad) = opts::defaults(self.draft.style);
                 self.draft.pad_profile.look_speed = def_pad.look_speed;
                 self.draft.pad_profile.dead_zone = def_pad.dead_zone;
             }
-            FeatureCategory::GamepadMenus => gp.gamepad_menus = def.gamepad_menus,
         }
     }
 
@@ -728,8 +734,23 @@ impl PreferencesDraft {
         gp.utilities = live.utilities;
         gp.god_mode = live.god_mode;
         gp.autoplay = live.autoplay;
+        gp.set_rules(live.rules());
         self.original.player_model = game.menu.player;
         self.draft.player_model = game.menu.player;
+    }
+
+    /// The combat styles that the player gave another interface layout, by
+    /// [`CombatStyle::key`], each with the layout or none of its own.
+    fn changed_style_profiles(&self) -> Vec<(String, Option<String>)> {
+        CombatStyle::ALL
+            .into_iter()
+            .map(CombatStyle::key)
+            .filter_map(|style| {
+                let now = self.draft.hud_style_profiles.get(&style);
+                let changed = now != self.original.hud_style_profiles.get(&style);
+                changed.then(|| (style, now.cloned()))
+            })
+            .collect()
     }
 
     /// Commits `draft` to live engine state and persists all settings files.
@@ -740,8 +761,6 @@ impl PreferencesDraft {
         overlay: &mut Overlay,
         game: &mut crate::Game,
         display: &mut Display,
-        flytext: &mut FlytextState,
-        profiles: Option<&SavedProfiles>,
         inventory: &mut inventory_ui::PlayerInventory,
     ) {
         if self.at_select {
@@ -780,6 +799,15 @@ impl PreferencesDraft {
             self.draft.gameplay.loadout = game.menu.gameplay.loadout;
             self.draft.gameplay.discipline = game.menu.gameplay.discipline;
             self.draft.gameplay.utilities = game.menu.gameplay.utilities;
+        } else if self.draft.gameplay.abilities_by_level != gameplay_before.abilities_by_level {
+            // The kit is put on again, with fewer or more abilities.
+            if let Some(reason) = super::super::commands::kit_locked(game) {
+                super::super::commands::warn_player(overlay, reason);
+                game.menu.gameplay.abilities_by_level = gameplay_before.abilities_by_level;
+                self.draft.gameplay.abilities_by_level = gameplay_before.abilities_by_level;
+            } else {
+                commands.insert_resource(crate::LoadoutRequest);
+            }
         }
 
         // The action style's switches reach the simulation here.
@@ -797,9 +825,8 @@ impl PreferencesDraft {
         if game.menu.gameplay != gameplay_before {
             crate::config::save_gameplay(game);
         }
-
-        if self.draft.require_class_trainer != self.original.require_class_trainer {
-            crate::config::set_require_class_trainer(self.draft.require_class_trainer);
+        if game.menu.gameplay.rules() != gameplay_before.rules() {
+            crate::charselect::save_loadouts(game);
         }
 
         if self.draft.player_model != self.original.player_model {
@@ -807,19 +834,21 @@ impl PreferencesDraft {
             commands.insert_resource(crate::PlayerModelRequest);
         }
 
+        // The interface has to know the style first: the presets and the scale
+        // below are for the style that the player gets now.
+        super::super::tactical_layout::follow(overlay, game);
         if self.draft.hud_profile != self.original.hud_profile {
-            game.menu.hud_profile = self.draft.hud_profile;
-            let name = self
-                .draft
-                .hud_profiles
-                .get(self.draft.hud_profile)
-                .map(String::as_str)
-                .unwrap_or("Default");
-            let xml = profiles
-                .and_then(|p| p.0.iter().find(|item| item.name == name))
-                .and_then(|p| std::fs::read_to_string(&p.path).ok());
-            overlay.thread.set_profile(xml);
+            game.menu.hud_shared_profile = self.draft.hud_profile;
+            if let Some(name) = self.draft.hud_profiles.get(self.draft.hud_profile) {
+                overlay.thread.choose_preset(None, Some(name.clone()));
+            }
         }
+        for (style, name) in self.changed_style_profiles() {
+            overlay.thread.choose_preset(Some(style), name);
+        }
+        game.menu
+            .hud_style_profiles
+            .clone_from(&self.draft.hud_style_profiles);
 
         if (self.draft.hud_scale - self.original.hud_scale).abs() > 1e-4 {
             game.menu.hud_scale = self.draft.hud_scale.clamp(0.5, 1.5);
@@ -828,9 +857,13 @@ impl PreferencesDraft {
                 .set_scale(f64::from(game.menu.hud_scale_value()));
             crate::save_hud_scale(game.menu.hud_scale);
         }
-
-        flytext.enabled = self.draft.flytext_enabled;
-        flytext.scale = self.draft.flytext_scale.clamp(0.5, 2.0);
+        if std::mem::take(&mut self.draft.one_window_size) && !game.menu.window_sizes.is_empty() {
+            game.menu.window_sizes.clear();
+            crate::config::save_window_sizes(game);
+        }
+        overlay
+            .thread
+            .set_window_sizes(super::super::size_bar::movie_sizes(&game.menu));
 
         if self.draft.subtitle != game.menu.subtitle {
             game.menu.subtitle = self.draft.subtitle;
@@ -1015,27 +1048,35 @@ const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
     kb_row("Target Self", Action::TargetSelf),
     kb_row("Swap Focus Target", Action::FocusTarget),
     kb_row("Clear Target", Action::ClearTarget),
-    kb_row("Game Menu", Action::Menu),
-    kb_row("World Map", Action::Map),
-    kb_row("Inventory", Action::Inventory),
     kb_row("Hide / Show HUD", Action::ToggleHud),
-    kb_row("Character Sheet", Action::CharacterSheet),
-    kb_row("Abilities", Action::Abilities),
-    kb_row("Mission Log", Action::MissionLog),
-    kb_row("Companions", Action::Companions),
-    kb_row("Mail", Action::Mail),
-    kb_row("Codex", Action::Codex),
-    kb_row("Collections", Action::Collections),
-    kb_row("Crew Skills", Action::CrewSkills),
-    kb_row("Preferences", Action::Preferences),
-    kb_row("Window Ring", Action::WindowRing),
 ];
+
+/// Every window that a key or a button opens, in the order of the menu bar, and
+/// the ring of windows.
+fn menu_rows() -> &'static [KeyBindRowDef] {
+    static ROWS: std::sync::OnceLock<Vec<KeyBindRowDef>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut rows = vec![
+            kb_row("Game Menu", Action::Menu),
+            kb_row("Inventory", Action::Inventory),
+            kb_row("World Map", Action::Map),
+            kb_row("Window Ring", Action::WindowRing),
+        ];
+        rows.extend(
+            input::Window::ALL
+                .iter()
+                .map(|(window, _, label)| kb_row(label, Action::Window(*window))),
+        );
+        rows
+    })
+}
 
 pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {
     match cat {
         KeyBindCategory::CombatQuickbar => COMBAT_QUICKBAR_ROWS,
         KeyBindCategory::MovementCamera => MOVEMENT_CAMERA_ROWS,
         KeyBindCategory::TargetingInterface => TARGETING_INTERFACE_ROWS,
+        KeyBindCategory::Menus => menu_rows(),
     }
 }
 
@@ -1088,7 +1129,7 @@ pub(crate) fn action_slots(profile: &Profile, action: Action) -> [Option<Binding
 
 fn format_key_name(raw: &str) -> String {
     let mut parts = Vec::new();
-    let mut rest = raw;
+    let mut rest = raw.strip_prefix(input::ALSO).unwrap_or(raw);
     while let Some((prefix, tail)) = rest.split_once('+') {
         parts.push(prefix.to_ascii_uppercase());
         rest = tail;
@@ -1117,18 +1158,33 @@ fn format_key_name(raw: &str) -> String {
     parts.join(" + ")
 }
 
-/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill.
+/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill. A button has
+/// the name that is on the gamepad in use.
 pub(crate) fn format_binding(b: &Binding) -> String {
+    format_binding_on(symbols::family_in_words(), b)
+}
+
+fn format_binding_on(family: Family, b: &Binding) -> String {
+    let name = |button| match &*symbols::name(family, button) {
+        // Between two names these would look like the sign that joins them.
+        "+" => "PLUS".to_string(),
+        "-" => "MINUS".to_string(),
+        name => name.to_uppercase(),
+    };
     let mut out = String::new();
-    for (held, name) in [
-        (b.when.lt, "LT + "),
-        (b.when.rt, "RT + "),
-        (b.when.lb, "LB + "),
-        (b.when.rb, "RB + "),
+    for (held, button) in [
+        (b.when.lt, PadButton::LeftTrigger),
+        (b.when.rt, PadButton::RightTrigger),
+        (b.when.lb, PadButton::LeftBumper),
+        (b.when.rb, PadButton::RightBumper),
     ] {
         if held {
-            out.push_str(name);
+            out.push_str(&name(button));
+            out.push_str(" + ");
         }
+    }
+    if matches!(b.source, Source::PadHold(_)) {
+        out.insert_str(0, "HOLD ");
     }
     let src = match &b.source {
         Source::Key(k) => format_key_name(k),
@@ -1138,24 +1194,7 @@ pub(crate) fn format_binding(b: &Binding) -> String {
             2 => "MOUSE 3".to_string(),
             n => format!("MOUSE {}", n + 1),
         },
-        Source::Pad(pad) => match pad {
-            PadButton::South => "A / CROSS".to_string(),
-            PadButton::East => "B / CIRCLE".to_string(),
-            PadButton::West => "X / SQUARE".to_string(),
-            PadButton::North => "Y / TRIANGLE".to_string(),
-            PadButton::LeftBumper => "LB".to_string(),
-            PadButton::RightBumper => "RB".to_string(),
-            PadButton::LeftTrigger => "LT".to_string(),
-            PadButton::RightTrigger => "RT".to_string(),
-            PadButton::Select => "SELECT".to_string(),
-            PadButton::Start => "START".to_string(),
-            PadButton::LeftStick => "L-STICK".to_string(),
-            PadButton::RightStick => "R-STICK".to_string(),
-            PadButton::DPadUp => "D-UP".to_string(),
-            PadButton::DPadDown => "D-DOWN".to_string(),
-            PadButton::DPadLeft => "D-LEFT".to_string(),
-            PadButton::DPadRight => "D-RIGHT".to_string(),
-        },
+        Source::Pad(button) | Source::PadHold(button) => name(*button),
     };
     out.push_str(&src);
     out
@@ -1243,10 +1282,11 @@ pub(crate) fn capture_pad_binding(button: GamepadButton, when: Modifiers) -> Opt
     })
 }
 
-/// Whether the Start button leaves this capture. On the gamepad's Game Menu row
-/// it is bound instead, because that is the row it belongs to.
+/// Whether the Start button leaves this capture. On the gamepad's rows Game Menu
+/// and Window Ring it is bound instead, because those are what it does.
 pub(crate) fn start_cancels(capture: &KeyBindCapture) -> bool {
-    capture.profile == KeyBindProfileKind::KeyboardMouse || capture.action != Action::Menu
+    let own = [Action::Menu, Action::WindowRing].contains(&capture.action);
+    capture.profile == KeyBindProfileKind::KeyboardMouse || !own
 }
 
 /// Converts a gamepad press into a binding of `profile`. `held` is every
@@ -1279,6 +1319,7 @@ pub(crate) fn capture_pad_chord(
 
 /// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`.
 /// Returns a warning string if the key is reserved or overwrote another action.
+/// The ring of windows can share a gamepad button ([`Profile::put`]).
 pub(crate) fn assign_keybind(
     profile: &mut Profile,
     action: Action,
@@ -1291,23 +1332,28 @@ pub(crate) fn assign_keybind(
         return Some("Escape is reserved for closing menus.".to_string());
     }
 
-    let replaced = profile
-        .binds
-        .get(&new_binding)
-        .copied()
-        .filter(|&prev| prev != action);
-
     let existing = sorted_bindings_for_action(profile, action);
     if let Some(old_slot_binding) = existing.get(slot) {
         profile.binds.remove(old_slot_binding);
     }
-    profile.binds.insert(new_binding.clone(), action);
-
-    replaced.map(|prev| {
+    // A key that the player picks does that and nothing besides.
+    let besides = match &new_binding.source {
+        Source::Key(key) => profile.binds.remove(&Binding {
+            source: Source::Key(format!("{}{key}", input::ALSO)),
+            when: new_binding.when,
+        }),
+        _ => None,
+    };
+    let (new_binding, mut gone) = profile.put(new_binding, action);
+    if gone.is_empty() {
+        gone.extend(besides.filter(|prev| *prev != action));
+    }
+    let gone: Vec<String> = gone.into_iter().map(action_label).collect();
+    (!gone.is_empty()).then(|| {
         format!(
             "{} was unbound from {}.",
             format_binding(&new_binding),
-            action_label(prev)
+            gone.join(" and ")
         )
     })
 }
@@ -1368,8 +1414,7 @@ mod tests {
 
         let game = crate::config::new_game(false);
         let display = Display::default();
-        let flytext = FlytextState::default();
-        let mut draft = PreferencesDraft::capture(&game, &display, &flytext, None);
+        let mut draft = PreferencesDraft::capture(&game, &display, None);
         assert!(!draft.dirty);
 
         // Mutate Graphics and Nameplates.
@@ -1618,7 +1663,7 @@ mod tests {
             game.menu.player = 2;
             let mut d = draft_of(&game);
             d.at_select = true;
-            d.draft.gameplay.fx_quality = 3;
+            d.draft.gameplay.sim_pop = 2;
             let testing = SidebarItem::Game(GameCategory::Testing);
             d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
             let kept = (d.draft.gameplay.loadout, d.draft.gameplay.discipline);
@@ -1626,8 +1671,8 @@ mod tests {
             assert!(d.draft.gameplay.god_mode);
             assert_eq!(d.draft.player_model, 2);
             assert_eq!(
-                d.draft.gameplay.fx_quality,
-                Gameplay::default().fx_quality,
+                d.draft.gameplay.sim_pop,
+                Gameplay::default().sim_pop,
                 "the other settings still reset"
             );
 
@@ -1648,6 +1693,45 @@ mod tests {
             d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
             assert_eq!(d.draft.gameplay.loadout, Gameplay::default().loadout);
             assert!(!d.draft.gameplay.god_mode);
+        });
+    }
+
+    #[test]
+    fn character_select_leaves_a_characters_difficulty_alone() {
+        use input::options::{Difficulty, Rules};
+        with_settings("select-rules", |_| {
+            let mut game = crate::config::new_game(false);
+            let hard = Rules::new(Difficulty::Hard, false);
+            game.menu.gameplay.set_rules(hard);
+            let mut d = draft_of(&game);
+            d.at_select = true;
+            let combat = SidebarItem::Feature(FeatureCategory::Combat);
+            d.reset_page(&combat, KeyBindProfileKind::KeyboardMouse);
+            assert_eq!(d.draft.gameplay.rules(), hard);
+            d.draft.gameplay.set_difficulty(Difficulty::Story);
+            d.keep_character(&game);
+            assert_eq!(d.draft.gameplay.rules(), hard);
+            // In the world the page belongs to the character being played.
+            d.at_select = false;
+            d.reset_page(&combat, KeyBindProfileKind::KeyboardMouse);
+            assert_eq!(d.draft.gameplay.rules(), Rules::default());
+        });
+    }
+
+    #[test]
+    fn the_replies_settings_belong_to_the_user_interface_page() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        with_settings("reply-settings", |_| {
+            let mut d = draft_of(&crate::config::new_game(false));
+            let (highlight, signs) = (BoolId::ReplyHighlight, BoolId::ReplySigns);
+            // The player has to ask for the gold words. SWTOR's signs are there.
+            assert!(!get_bool(&d.draft, &highlight) && get_bool(&d.draft, &signs));
+            toggle_bool(&mut d.draft, &highlight);
+            toggle_bool(&mut d.draft, &signs);
+            assert!(d.draft.gameplay.reply_highlight && !d.draft.gameplay.reply_signs);
+            let page = SidebarItem::Game(GameCategory::UserInterface);
+            d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+            assert!(!get_bool(&d.draft, &highlight) && get_bool(&d.draft, &signs));
         });
     }
 
@@ -1714,7 +1798,7 @@ mod tests {
     }
 
     fn draft_of(game: &crate::Game) -> PreferencesDraft {
-        PreferencesDraft::capture(game, &Display::default(), &FlytextState::default(), None)
+        PreferencesDraft::capture(game, &Display::default(), None)
     }
 
     #[test]
@@ -1744,6 +1828,72 @@ mod tests {
             assert_eq!(s.gameplay, before);
             select_dropdown(&mut s, &list, 0, None);
             assert_eq!(dropdown_options(&s, &list, None).0, 0);
+        });
+    }
+
+    #[test]
+    fn each_combat_style_can_have_its_own_layout() {
+        use super::super::{DropdownId, dropdown_options, select_dropdown};
+        with_settings("style_layouts", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.hud_profiles = ["Default", "Retro Interface", "Mine"]
+                .map(String::from)
+                .into();
+            game.menu.hud_profile = 0;
+            game.menu.hud_shared_profile = 2;
+            let mine = ("action".to_string(), "mine".to_string());
+            game.menu.hud_style_profiles.extend([mine]);
+            let mut draft = draft_of(&game);
+            let list = DropdownId::StyleProfile;
+            let (classic, action, tactical) = (
+                list(CombatStyle::Classic),
+                list(CombatStyle::Action),
+                list(CombatStyle::Tactical),
+            );
+            let shown = |draft: &PreferencesDraft, id: &DropdownId| {
+                let (at, names) = dropdown_options(&draft.draft, id, None);
+                names[at].clone()
+            };
+            assert_eq!(shown(&draft, &DropdownId::HudProfile), "Mine");
+            assert_eq!(shown(&draft, &classic), "Same as HUD Layout Profile");
+            assert_eq!(shown(&draft, &action), "Mine");
+            assert_eq!(shown(&draft, &tactical), "Tactical Default");
+            assert!(draft.changed_style_profiles().is_empty());
+
+            // Only the tactical style's list has its two default presets.
+            for (id, defaults) in [(&classic, 0), (&action, 0), (&tactical, 2)] {
+                let (_, names) = dropdown_options(&draft.draft, id, None);
+                let found = names.iter().filter(|n| n.starts_with("Tactical"));
+                assert_eq!(found.count(), defaults);
+                assert_eq!(names.last().unwrap(), "Mine");
+            }
+            select_dropdown(&mut draft.draft, &tactical, 1, None);
+            assert!(draft.draft.gameplay.tactical_swap_corners);
+            assert_eq!(shown(&draft, &tactical), "Tactical Default Swapped");
+            select_dropdown(&mut draft.draft, &tactical, 3, None);
+            assert_eq!(shown(&draft, &tactical), "Retro Interface");
+            select_dropdown(&mut draft.draft, &action, 0, None);
+            let changed = [
+                ("action".to_string(), None),
+                ("tactical".to_string(), Some("Retro Interface".to_string())),
+            ];
+            assert_eq!(draft.changed_style_profiles(), changed);
+            draft.recompute_dirty();
+            assert!(draft.dirty);
+            draft.reset_page(
+                &SidebarItem::Feature(FeatureCategory::Interface),
+                KeyBindProfileKind::KeyboardMouse,
+            );
+            assert!(draft.draft.hud_style_profiles.is_empty());
+            assert_eq!(shown(&draft, &tactical), "Tactical Default Swapped");
+
+            // A layout that is gone is named, and stays chosen.
+            let gone = ("classic".to_string(), "Old".to_string());
+            draft.draft.hud_style_profiles.extend([gone]);
+            assert_eq!(shown(&draft, &classic), "Old (missing)");
+            let (at, _) = dropdown_options(&draft.draft, &classic, None);
+            select_dropdown(&mut draft.draft, &classic, at, None);
+            assert_eq!(draft.draft.hud_style_profiles["classic"], "Old");
         });
     }
 
@@ -1819,7 +1969,7 @@ mod tests {
             assert!(was.loot_beams);
             toggle_bool(&mut draft.draft, &BoolId::LootBeams);
             assert!(!get_bool(&draft.draft, &BoolId::LootBeams));
-            draft.reset_page(&SidebarItem::Feature(FeatureCategory::Interface), kind);
+            draft.reset_page(&SidebarItem::Feature(FeatureCategory::VisualEffects), kind);
             assert!(draft.draft.gameplay.loot_beams);
         });
     }
@@ -1929,8 +2079,6 @@ mod tests {
             BoolId::SmoothShadows,
             BoolId::MinspecShaders,
             BoolId::ShowPerfOverlay,
-            BoolId::CnvSharpen,
-            BoolId::CharUpscale2x,
             BoolId::GroundClutter,
             BoolId::ClothPhysics,
         ];
@@ -2001,15 +2149,100 @@ mod tests {
                 at(FeatureCategory::VisualEffects),
                 at(FeatureCategory::LightsaberEffects) + 1
             );
-            assert_eq!(
-                at(FeatureCategory::GamepadMenus),
-                at(FeatureCategory::Gamepad) + 1
-            );
             assert_eq!(items.last(), Some(&SidebarItem::AddonsInstalled));
             // OpenHero's own pages, the one addon page, and the addons.
             let own = FeatureCategory::ALL.len();
             assert_eq!(items.len(), own + pages.len().min(1) + 1);
         }
+    }
+
+    #[test]
+    fn every_option_goes_back_with_the_page_it_is_on() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        with_settings("moved", |_| {
+            let game = crate::config::new_game(false);
+            let mut d = draft_of(&game);
+            d.draft.gameplay = Gameplay::default();
+            for (id, page) in [
+                (
+                    BoolId::BoltJolts,
+                    SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                ),
+                (
+                    BoolId::RoundBolts,
+                    SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                ),
+                (
+                    BoolId::LootBeams,
+                    SidebarItem::Feature(FeatureCategory::VisualEffects),
+                ),
+                (
+                    BoolId::FlytextEnabled,
+                    SidebarItem::Game(GameCategory::UserInterface),
+                ),
+                (
+                    BoolId::NameplateAlwaysShow,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+                (
+                    BoolId::NameplateEnemyHealthBar,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+                (
+                    BoolId::NameplateFriendlyHealthBar,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+            ] {
+                let was = get_bool(&d.draft, &id);
+                toggle_bool(&mut d.draft, &id);
+                for tab in PrefsTab::ALL {
+                    for other in sidebar_items(tab, &[]).iter().filter(|i| **i != page) {
+                        d.reset_page(other, KeyBindProfileKind::KeyboardMouse);
+                        assert_ne!(get_bool(&d.draft, &id), was, "{id:?} on {other:?}");
+                    }
+                }
+                d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+                assert_eq!(get_bool(&d.draft, &id), was, "{id:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn options_that_others_cancel_are_greyed_out() {
+        use super::super::draw::{bash_works, tactical_bars_work};
+        with_settings("cancelled", |_| {
+            let mut s = draft_of(&crate::config::new_game(false)).draft;
+            for profile in [&mut s.kb_profile, &mut s.pad_profile] {
+                profile.binds.retain(|_, a| *a != Action::Bash);
+            }
+            s.gameplay.action_block = true;
+            assert!(bash_works(&s));
+            s.gameplay.action_block = false;
+            assert!(!bash_works(&s), "no key and no blocking");
+            s.kb_profile.bind(
+                input::Source::Mouse(2),
+                input::Modifiers::default(),
+                Action::Bash,
+            );
+            assert!(bash_works(&s), "a key of its own");
+
+            let key = |k: &str| input::Source::Key(k.into());
+            for (profile, source) in [
+                (&mut s.kb_profile, key("KeyT")),
+                (
+                    &mut s.pad_profile,
+                    input::Source::Pad(input::PadButton::Select),
+                ),
+            ] {
+                profile.bind(source, input::Modifiers::default(), Action::AbilityWheel);
+            }
+            s.gameplay.ability_wheel = false;
+            assert!(tactical_bars_work(&s));
+            s.gameplay.ability_wheel = true;
+            assert!(!tactical_bars_work(&s), "the wheel hides them");
+            s.kb_profile.binds.retain(|_, a| *a != Action::AbilityWheel);
+            assert!(tactical_bars_work(&s), "the wheel has no key");
+        });
     }
 
     #[test]
@@ -2096,7 +2329,12 @@ mod tests {
         let caught = capture_pad_chord(&pad, GamepadButton::West, held).unwrap();
         // The left trigger blocks here, so it is no modifier.
         assert_eq!(caught.when, Modifiers::RB);
-        assert_eq!(format_binding(&caught), "RB + X / SQUARE");
+        let on_xbox = |b: &Binding| format_binding_on(Family::Xbox, b);
+        assert_eq!(on_xbox(&caught), "RB + X");
+        assert_eq!(
+            format_binding_on(Family::PlayStation, &caught),
+            "R1 + SQUARE"
+        );
         // A bumper alone waits for the button that goes with it.
         let alone = capture_pad_chord(&pad, GamepadButton::RightTrigger, Modifiers::RB);
         assert_eq!(alone, None);
@@ -2106,9 +2344,12 @@ mod tests {
             ..Modifiers::RB
         };
         let caught = capture_pad_chord(&pad, GamepadButton::RightTrigger, both).unwrap();
-        assert_eq!(format_binding(&caught), "LB + RB");
+        assert_eq!(on_xbox(&caught), "LB + RB");
         let caught = capture_pad_chord(&classic, GamepadButton::RightTrigger, Modifiers::RB);
-        assert_eq!(format_binding(&caught.unwrap()), "RB");
+        assert_eq!(on_xbox(&caught.unwrap()), "RB");
+        let start = capture_pad_chord(&classic, GamepadButton::Start, Modifiers::NONE).unwrap();
+        assert_eq!(on_xbox(&start), "MENU");
+        assert_eq!(format_binding_on(Family::Nintendo, &start), "PLUS");
     }
 
     #[test]
@@ -2137,6 +2378,26 @@ mod tests {
 
         let combo = capture_key_binding(KeyCode::Digit1, true, false, true).unwrap();
         assert_eq!(combo.source, Source::Key("Ctrl+Shift+Digit1".to_string()));
+    }
+
+    #[test]
+    fn the_pages_defaults_take_the_windows_own_sizes_too() {
+        with_settings("window-sizes", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.gameplay.menu_scale = 130;
+            game.menu.gameplay.window_size_bars = true;
+            let mut d = draft_of(&game);
+            assert!(!d.draft.one_window_size && !d.dirty);
+            let page = SidebarItem::Game(GameCategory::UserInterface);
+            d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+            d.recompute_dirty();
+            assert!(d.draft.one_window_size && d.dirty);
+            assert_eq!(d.draft.gameplay.menu_scale, 0);
+            assert!(!d.draft.gameplay.window_size_bars);
+            d.cancel();
+            assert!(!d.draft.one_window_size);
+            assert!(d.draft.gameplay.window_size_bars);
+        });
     }
 
     #[test]
@@ -2179,12 +2440,19 @@ mod tests {
                 let (shown, names) = dropdown_options(&draft.draft, &DropdownId::MenuSymbols, None);
                 assert_eq!(names[shown], symbols.name());
             }
+            for (at, style) in opts::WindowRingStyle::ALL.into_iter().enumerate() {
+                let id = DropdownId::MenuWindowRing;
+                select_dropdown(&mut draft.draft, &id, at, None);
+                assert_eq!(draft.draft.gameplay.gamepad_menus.window_ring, style);
+                let (shown, names) = dropdown_options(&draft.draft, &id, None);
+                assert_eq!(names[shown], style.name());
+            }
             draft.recompute_dirty();
             assert!(draft.dirty);
 
             // No other page resets them, and nothing else has changed.
             let changed = draft.draft.gameplay.gamepad_menus;
-            let page = SidebarItem::Feature(FeatureCategory::GamepadMenus);
+            let page = SidebarItem::Feature(FeatureCategory::Gamepad);
             for tab in PrefsTab::ALL {
                 for other in sidebar_items(tab, &[]).iter().filter(|i| **i != page) {
                     draft.reset_page(other, kind);
@@ -2200,31 +2468,71 @@ mod tests {
 
     #[test]
     fn every_window_action_has_one_key_binding_row() {
-        let rows = keybind_rows(KeyBindCategory::TargetingInterface);
-        for action in [
-            Action::CharacterSheet,
-            Action::Abilities,
-            Action::MissionLog,
-            Action::Companions,
-            Action::Mail,
-            Action::Codex,
-            Action::Collections,
-            Action::CrewSkills,
-            Action::Preferences,
-            Action::WindowRing,
-        ] {
+        let rows: Vec<_> = KeyBindCategory::ALL
+            .into_iter()
+            .flat_map(keybind_rows)
+            .collect();
+        let windows = input::Window::ALL
+            .into_iter()
+            .map(|(window, ..)| Action::Window(window));
+        for action in windows.chain([Action::WindowRing]) {
             let mine: Vec<_> = rows.iter().filter(|r| r.kb_action == action).collect();
             assert_eq!(mine.len(), 1, "{action:?}");
             for style in CombatStyle::ALL {
                 for kind in KeyBindProfileKind::ALL {
                     assert_eq!(mine[0].action_for(kind, style), action);
                 }
-                // The player chooses the button, because no layout has one.
-                let (keys, pad) = opts::defaults(style);
-                assert!(!pad.has_action(action), "{style:?} {action:?}");
-                assert!(!keys.has_action(action), "{style:?} {action:?}");
+                // The player chooses the button of a window, because no layout
+                // has one. Only the ring has a button from the start.
+                let (_, pad) = opts::defaults(style);
+                let has = action == Action::WindowRing;
+                assert_eq!(pad.has_action(action), has, "{style:?} {action:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_ring_moves_to_the_hold_of_the_button_the_player_presses() {
+        let ring = Action::WindowRing;
+        let on = |button| capture_pad_binding(button, Modifiers::NONE).unwrap();
+        let on_xbox = |b: &Binding| format_binding_on(Family::Xbox, b);
+        let shown = |pad: &Profile, action| {
+            let slots = action_slots(pad, action);
+            slots.map(|b| b.as_ref().map_or(String::new(), on_xbox))
+        };
+        let (_, default) = opts::defaults(CombatStyle::Action);
+        let mut pad = default.clone();
+        assert_eq!(shown(&pad, ring), ["HOLD MENU", ""]);
+
+        // The camera stays on Select, so nothing was unbound.
+        let select = on(GamepadButton::Select);
+        assert_eq!(assign_keybind(&mut pad, ring, 0, select), None);
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);
+        assert_eq!(shown(&pad, Action::ToggleActionCamera)[0], "VIEW");
+        assert_eq!(shown(&pad, Action::Menu)[0], "MENU");
+
+        // Attacking takes the whole button, and the note names both actions.
+        let start = on(GamepadButton::Start);
+        assert_eq!(assign_keybind(&mut pad, ring, 1, start.clone()), None);
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", "HOLD MENU"]);
+        let note = assign_keybind(&mut pad, Action::Attack, 1, start);
+        let note = note.unwrap();
+        assert!(note.contains(" was unbound from Game Menu and Window Ring"));
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);
+
+        let mut chord = on(GamepadButton::DPadRight);
+        chord.when = Modifiers::LB;
+        chord.source = chord.held().unwrap().source;
+        assert_eq!(on_xbox(&chord), "HOLD LB + D-PAD RIGHT");
+        assert_eq!(
+            format_binding_on(Family::PlayStation, &chord),
+            "HOLD L1 + D-PAD RIGHT"
+        );
+
+        for action in [Action::Attack, Action::Menu, ring] {
+            reset_action_to_default(&mut pad, &default, action);
+        }
+        assert_eq!(pad.binds, default.binds);
     }
 
     #[test]

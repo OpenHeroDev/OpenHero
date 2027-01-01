@@ -48,8 +48,15 @@ Conversation depth of field is gated by `Graphics_ConversationDepthOfField` and 
 - **Player option.** OpenHero offers the Conversation Depth of Field option, which is on by default. Conversations, character select and the character creator use it.
 - **Focus visualization.** An optional debug toggle visualizes the in-focus depth band.
 
+## Actor Sizes
+
+- **An NPC's own size.** An NPC is drawn at the size in the first look of its record times the size of its species. The species sizes are in `chrSpeciesScalePrototype`. A look that stores `0` counts as 1. The size is the same in the world and in a conversation.
+- **Stage marks.** An actor mark stores the body type and the size of the actor the stage was made for. The stage's cameras aim at the head of an actor of that size. Commander Narlock's mark and record both say 1.1.
+- **Changes of size.** `Scale Actor` and the size of a holocall role multiply the actor's own size.
+
 ## Automatic Cameras
 
+- **Head heights.** The camera table places a shot from the head of each actor. OpenHero measures the head of every speaker and cast member on the body itself.
 - **Who is filmed.** An `auto.<TYPE>` shot is of the one speaking. When the action names another actor, the shot is of that actor, and the one speaking becomes the partner.
 - **Reactions.** A `reaction.<TYPE>` shot is of the one listening when the stage has a camera of that type for the two marks. Otherwise it is of the one speaking.
 - **Speakers without a record.** A speaker the install has no record of gets their name from the conversation's cast list, because a record's id is a hash of its name. The only speaker still without a name in a conversation is the main NPC, unless the main NPC has lines under its own name.
@@ -97,8 +104,30 @@ Camera and timeline vector interpolation supports eight curve modes, where `t` i
 
 ## Hologram and Force Ghost Rendering Contracts
 
-Hologram mode activates core hologram rendering when the mode value equals `2`, and disables it for other values. The `Holo` material uses `DiffuseMap`, `projectorColor` (default `1, 1, 1, 1`), four indexed hue ramp colors (`projectorHue0` through `projectorHue3`), a scanline color, and the light ramp texture `/art/lights/holo_lightramp_v04`.
+An actor of a conversation is a hologram when its stage group gives it a holocall role other than `Non-Holocom`. All holograms of a scene share one look. They start with the projector look of the `Holo` material. The timeline action `Change Hologram Mode` switches all of them to the Force ghost look when its argument is `Force Ghost(Light)`, `Force Ghost(Neutral)`, `Force Ghost(Dark)` or `Force Ghost(Manual)`. `Force Ghost(Previous)` takes up the last Force ghost look again. Any other argument, and the end of the conversation, brings the projector look back. The action makes nobody a hologram, and the actor it names does not matter. Only the manual look reads the action's `Red`, `Green`, `Blue`, `ForceGhostBlend`, `Transparency`, `GaussianSigma` and `KernelSample` parameters. The fixed looks are:
 
+| Look | Colour | Blend | Transparency | Sigma | Samples |
+|---|---|---|---|---|---|
+| Light, and the default of each manual parameter | `0.3294, 0.5, 1.0` | `0.35` | `0.8` | `7` | `31` |
+| Neutral | `0.4706, 0.4706, 0.4706` | `0.5` | `0.5` | `7` | `31` |
+| Dark | `0.4706, 0.1098, 0.0471` | `0.3` | `0.75` | `7` | `31` |
+
+A speaker who is a hologram gets the hologram voice effect, except one whose role is `Force Ghost`.
+
+### Holograms and Ghosts Outside Conversations
+
+A hologram or a ghost that stands in the world is not drawn with the `Holo` material. It keeps its own materials, and an effect paints additive light on its body. The effect comes from one of these sources:
+
+- **A passive ability.** An ability in any package of the NPC (its class package, its own package or its listed packages) holds an appearance script for as long as the passive is on. Shock collars, handcuffs and holographic instruments work the same way. An effect record that another record of the ability calls, that has a duration, or that asks for a condition does not belong to this constant look.
+- **The idle package of the placed spawner.** Packages such as `_Stand_Talk_Holo` or `Apply_Holo_Filter_No_Animation` name the appearance script.
+- **The spawner's script.** Its `On Spawn` event has the NPC use an ability on itself, such as `abl.world_design.cinematic.appear_as_holo`.
+- **The NPC's own appearance**, when its materials are already transparent.
+
+The projectors of these effects set `_fxProjectOnCaster` and none of the flags for objects, terrain or characters. They hang from a helper node and paint every piece of the caster's body from their own box. OpenHero stops these looks while a conversation draws the same NPC as a hologram or a Force ghost.
+
+The `Holo` material uses `DiffuseMap`, `projectorColor` (default `1, 1, 1, 1`), four indexed hue ramp colors (`projectorHue0` through `projectorHue3`), a scanline color, and the light ramp texture `/art/lights/holo_lightramp_v04`.
+
+- **Hologram capture.** The actor is drawn with its own lit materials into a separate picture with its own depth, so only its nearest surface shows. The hologram math below runs on that picture, which is then laid over the scene and depth tested against it.
 - **Hologram pixel math.** Two vertical sine waves driven by screen Y and shader clock create intermittent horizontal UV glitch jitter and bright scanline band flashes. Pixels with average RGB below `0.0001` are discarded, output alpha is scaled by `0.6`, silhouette edge pixels (adjacent to zero-alpha horizontal neighbors) are boosted by `3.0`, luminance `max(r, g, b)` is mapped across three bands (`[0, 1/3]`, `[1/3, 2/3]`, `[2/3, 1]`) through `projectorHue3` to `projectorHue0`, and screen-space scanlines `w = 2.0 * pow(abs(sin(screenY * 0.5)), power)` blend `0.5 * diffuse + 0.5 * w * holoColor` into the main target plus a bloom-scaled copy into the bloom target.
 - **Force Ghost shader controls.** Force Ghost rendering exposes five parameters: a 4-component hue color, blend control (`float`), transparency (`float`), Gaussian blur sigma (`float`, truncated to a whole number), and Gaussian kernel sample count (`int`, clamped to `1` through `31`). The composite shader adds a blurred aura pass to the character color (substituting the Force Ghost hue where character alpha is zero), clamps output alpha to the configured transparency limit, and outputs a bloom-scaled copy.
 

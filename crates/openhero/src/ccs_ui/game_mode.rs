@@ -2,13 +2,15 @@
 //!
 //! Displays the Starting Path choices (Full Campaign and Boosted Start) and
 //! Venture Difficulties (Classic and Expert), alongside the mode lore panel
-//! read from SWTOR's `str/gui/charactercreate` table.
+//! read from SWTOR's `str/gui/charactercreate` table. Under it are the choices
+//! that OpenHero adds: the difficulty and how abilities are learned.
 
 use bevy::prelude::*;
+use input::options::Difficulty;
 
 use crate::ccs::{self, CcsAction, CcsSnapshot};
 use crate::flash::ui_theme;
-use crate::menu_focus::{Dir, MenuTarget, Neighbour};
+use crate::menu_focus::{Dir, MenuTarget, Neighbour, TargetId};
 
 use super::icons::CcsIconCache;
 
@@ -18,6 +20,41 @@ pub(crate) struct GameModeCard {
     pub(super) mode_id: u32,
     pub(super) enabled: bool,
 }
+
+/// A button of OpenHero's own choices.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Difficulty(Difficulty),
+    AbilitiesByLevel(bool),
+}
+
+impl Choice {
+    /// For the menu focus. Each row of buttons is a list of its own.
+    pub(super) fn id(self) -> TargetId {
+        let list = self.list();
+        match self {
+            Choice::Difficulty(difficulty) => TargetId::of(list, difficulty.name()),
+            Choice::AbilitiesByLevel(true) => TargetId::of(list, "by_level"),
+            Choice::AbilitiesByLevel(false) => TargetId::of(list, "all"),
+        }
+    }
+
+    fn list(self) -> &'static str {
+        match self {
+            Choice::Difficulty(_) => "difficulty",
+            Choice::AbilitiesByLevel(_) => "abilities",
+        }
+    }
+}
+
+/// The difficulties to choose from. The sliders in Preferences allow others.
+pub(super) const DIFFICULTIES: [Difficulty; 5] = [
+    Difficulty::Story,
+    Difficulty::Normal,
+    Difficulty::Hard,
+    Difficulty::Veteran,
+    Difficulty::Master,
+];
 
 struct ModeEntry {
     id: u32,
@@ -135,52 +172,181 @@ pub(super) fn spawn_game_mode(
                 );
             });
 
-            // Right column: Mode lore and level summary.
+            // Right column: Mode lore and level summary, and OpenHero's choices.
             row.spawn(Node {
                 width: Val::Percent(44.0),
                 min_width: Val::Px(320.0),
                 max_width: Val::Px(540.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(20.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                row_gap: Val::Px(14.0),
                 ..default()
             })
-            .insert((
-                BackgroundColor(Color::srgba(0.022, 0.050, 0.092, 0.72)),
-                BorderColor::all(ui_theme::BORDER_SUBTLE),
-            ))
-            .with_children(|right| {
-                right.spawn((
-                    Text::new(intro),
-                    ui_theme::text_font(font, 15.0),
-                    TextColor(ui_theme::TEXT_HEADER_CYAN),
-                ));
-                right.spawn((
-                    Text::new(title.to_ascii_uppercase()),
-                    ui_theme::text_font(bold.or(font), 30.0),
-                    TextColor(ui_theme::TEXT_PRIMARY),
-                ));
-                right.spawn((
-                    Text::new(subtitle.to_ascii_uppercase()),
-                    ui_theme::text_font(bold.or(font), 13.0),
-                    TextColor(ui_theme::TEXT_HEADER_CYAN),
-                ));
-                right.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
-                right.spawn((
-                    Text::new(desc),
-                    ui_theme::text_font(font, 14.0),
-                    TextColor(ui_theme::TEXT_PRIMARY),
-                ));
-                right.spawn((
+            .with_children(|column| {
+                column
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(10.0),
+                        padding: UiRect::all(Val::Px(20.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        ..default()
+                    })
+                    .insert((
+                        BackgroundColor(Color::srgba(0.022, 0.050, 0.092, 0.72)),
+                        BorderColor::all(ui_theme::BORDER_SUBTLE),
+                    ))
+                    .with_children(|right| {
+                        right.spawn((
+                            Text::new(intro),
+                            ui_theme::text_font(font, 15.0),
+                            TextColor(ui_theme::TEXT_HEADER_CYAN),
+                        ));
+                        right.spawn((
+                            Text::new(title.to_ascii_uppercase()),
+                            ui_theme::text_font(bold.or(font), 30.0),
+                            TextColor(ui_theme::TEXT_PRIMARY),
+                        ));
+                        right.spawn((
+                            Text::new(subtitle.to_ascii_uppercase()),
+                            ui_theme::text_font(bold.or(font), 13.0),
+                            TextColor(ui_theme::TEXT_HEADER_CYAN),
+                        ));
+                        right.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
+                        right.spawn((
+                            Text::new(desc),
+                            ui_theme::text_font(font, 14.0),
+                            TextColor(ui_theme::TEXT_PRIMARY),
+                        ));
+                        right.spawn((
                     Text::new(
                         "Boosted Start and Venture difficulties are not yet available in OpenHero.",
                     ),
                     ui_theme::text_font(font, 12.0),
                     TextColor(ui_theme::TEXT_MUTED),
                 ));
+                    });
+                spawn_choices(column, snap, font, bold);
             });
+        });
+}
+
+/// The difficulty and how abilities are learned, each with a line about what is
+/// chosen.
+fn spawn_choices(
+    parent: &mut ChildSpawnerCommands,
+    snap: &CcsSnapshot,
+    font: Option<&Handle<Font>>,
+    bold: Option<&Handle<Font>>,
+) {
+    let heading = |to: &mut ChildSpawnerCommands, text: &str| {
+        to.spawn((
+            Text::new(text),
+            ui_theme::text_font(bold.or(font), 13.0),
+            TextColor(ui_theme::TEXT_HEADER_CYAN),
+        ));
+    };
+    let line = |to: &mut ChildSpawnerCommands, text: &str, color: Color| {
+        to.spawn((
+            Text::new(text),
+            ui_theme::text_font(font, 12.5),
+            TextColor(color),
+        ));
+    };
+    let buttons = |to: &mut ChildSpawnerCommands, choices: &[(Choice, &str, bool)]| {
+        to.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|row| {
+            for (choice, label, chosen) in choices {
+                let (bg, border, _) = ui_theme::pill_colors(*chosen);
+                row.spawn((
+                    Button,
+                    *choice,
+                    super::target(choice.id(), choice.list()),
+                    Node {
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        height: Val::Px(32.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(if *chosen { 2.0 } else { 1.0 })),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        ..default()
+                    },
+                    BackgroundColor(bg),
+                    BorderColor::all(if *chosen {
+                        ui_theme::BORDER_GOLD
+                    } else {
+                        border
+                    }),
+                ))
+                .with_children(|button| {
+                    button.spawn((
+                        Text::new(*label),
+                        ui_theme::text_font(bold.or(font), 12.0),
+                        TextColor(if *chosen {
+                            ui_theme::TEXT_HEADER_GOLD
+                        } else {
+                            ui_theme::TEXT_PRIMARY
+                        }),
+                    ));
+                });
+            }
+        });
+    };
+
+    parent
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::axes(Val::Px(20.0), Val::Px(14.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.022, 0.050, 0.092, 0.72)),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ))
+        .with_children(|card| {
+            heading(card, "DIFFICULTY");
+            let list =
+                DIFFICULTIES.map(|d| (Choice::Difficulty(d), d.name(), d == snap.difficulty));
+            buttons(card, &list);
+            line(card, snap.difficulty.text(), ui_theme::TEXT_PRIMARY);
+
+            heading(card, "ABILITIES");
+            let by_level = snap.abilities_by_level;
+            buttons(
+                card,
+                &[
+                    (Choice::AbilitiesByLevel(true), "Learn by Level", by_level),
+                    (
+                        Choice::AbilitiesByLevel(false),
+                        "All From the Start",
+                        !by_level,
+                    ),
+                ],
+            );
+            line(
+                card,
+                if by_level {
+                    "You start with the abilities of level 1 and get the others as you level up."
+                } else {
+                    "You have every ability of your class from the first fight on."
+                },
+                ui_theme::TEXT_PRIMARY,
+            );
+            line(
+                card,
+                "You can change both later: Preferences, Addons, Combat.",
+                ui_theme::TEXT_MUTED,
+            );
         });
 }
 
@@ -325,6 +491,20 @@ fn spawn_section(
                 }
             });
         });
+}
+
+/// Handles clicks on OpenHero's own choices.
+pub(super) fn handle_choices(query: Query<(&Interaction, &Choice), Changed<Interaction>>) {
+    for (interaction, choice) in &query {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        crate::ui_sound::request("play_gui_interface_buttonclick");
+        ccs::push_action(match *choice {
+            Choice::Difficulty(difficulty) => CcsAction::SetDifficulty(difficulty),
+            Choice::AbilitiesByLevel(on) => CcsAction::SetAbilitiesByLevel(on),
+        });
+    }
 }
 
 /// Handles clicks on Game Mode cards.

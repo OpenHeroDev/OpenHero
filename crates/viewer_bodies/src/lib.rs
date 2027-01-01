@@ -21,6 +21,7 @@ pub mod held_hits;
 pub mod idle_effects;
 pub mod jolt;
 pub mod placed_idle;
+pub mod swing_ways;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -79,6 +80,7 @@ impl Plugin for BodiesPlugin {
                         placed_idle::play_placed_idles,
                         placed_idle::hold_idle_weapons,
                         idle_effects::play_idle_effects,
+                        idle_effects::play_standing_looks,
                     )
                         .chain()
                         .before(animate_skinned_bodies),
@@ -139,6 +141,12 @@ pub struct NpcSpawner(pub String);
 /// record, and only the slot in here tells which of them this is.
 #[derive(Component, Debug, Clone)]
 pub struct NpcPlacement(pub viewer::model::Spawner);
+
+/// The size a body is drawn at outside of any effect, 1 being the size of its
+/// body type ([`AreaLook::scale`]). A scene that changes an actor's size
+/// multiplies this one.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct OwnSize(pub f32);
 
 /// VFS hashes of the models and materials an area NPC was dressed from, so
 /// addon hot-reload can respawn only the NPCs whose assets changed.
@@ -3073,8 +3081,9 @@ pub struct AreaLook {
     /// Pre-parsed `.gr2` models and companion `.clo` cloth assets keyed by
     /// lowercased install path.
     pub prefetched_models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
-    /// The scale the whole body is drawn at: 1 for a character, a cutscene
-    /// placeable's own (the dropship's 0.75).
+    /// The scale the whole body is drawn at: the size of an NPC's record
+    /// (`viewer::appearance::look_size`), and a cutscene placeable's own (the
+    /// dropship's 0.75).
     pub scale: f32,
     /// A placeable's own offset of its visual from where it stands: metres
     /// and a turn in degrees (pitch, yaw, roll).
@@ -3507,7 +3516,8 @@ pub fn read_area_look(
     if spawner.fqn.starts_with("plc.") {
         return placeable_look(install, catalog, &spawner.fqn);
     }
-    let appearance = viewer::appearance::appearance_for_spawner(install, catalog, spawner)?;
+    let (appearance, scale) =
+        viewer::appearance::sized_appearance_for_spawner(install, catalog, spawner)?;
     let outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
     let weapons =
         viewer::appearance::weapon_meshes_for_spawner(install, catalog, spawner, &outfit.body_type);
@@ -3522,7 +3532,7 @@ pub fn read_area_look(
         weapons,
         prefetched_models: Default::default(),
         outfit,
-        scale: 1.0,
+        scale,
         placement: ([0.0; 3], [0.0; 3]),
     })
 }
@@ -3702,8 +3712,9 @@ pub fn dress_area_npc_cached(
     // A look the area already read is used as it is; otherwise its record is
     // read here, which is what a caller that did not prefetch gets.
     let late;
-    let (outfit, skin, skin_palette, dyes, face, weapons) = match read {
+    let (scale, outfit, skin, skin_palette, dyes, face, weapons) = match read {
         Some(read) => (
+            read.scale,
             &read.outfit,
             read.skin,
             read.skin_palette,
@@ -3712,9 +3723,9 @@ pub fn dress_area_npc_cached(
             &read.weapons,
         ),
         None => {
-            let appearance =
-                match viewer::appearance::appearance_for_spawner(install, catalog, spawner) {
-                    Ok(appearance) => appearance,
+            let (appearance, scale) =
+                match viewer::appearance::sized_appearance_for_spawner(install, catalog, spawner) {
+                    Ok(sized) => sized,
                     Err(e) => {
                         game.log.push(format!("look {}: {e}", spawner.name));
                         return DressAreaOutcome::Failed;
@@ -3740,10 +3751,11 @@ pub fn dress_area_npc_cached(
                 weapons,
                 prefetched_models: Default::default(),
                 outfit,
-                scale: 1.0,
+                scale,
                 placement: ([0.0; 3], [0.0; 3]),
             };
             (
+                late.scale,
                 &late.outfit,
                 late.skin,
                 late.skin_palette,
@@ -3837,9 +3849,10 @@ pub fn dress_area_npc_cached(
         .spawn((
             Transform::from_translation(Vec3::from(spawner.position))
                 .with_rotation(viewer::model::npc_spawn_rotation(spawner.rotation))
-                .with_scale(Vec3::splat(read.map_or(1.0, |r| r.scale))),
+                .with_scale(Vec3::splat(scale)),
             Visibility::Inherited,
             AreaNpc,
+            OwnSize(scale),
             NpcSpawner(spawner.fqn.clone()),
             NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
@@ -4229,6 +4242,7 @@ pub fn dress_area_npc_prepared(
                 .with_scale(Vec3::splat(read.scale)),
             Visibility::Inherited,
             AreaNpc,
+            OwnSize(read.scale),
             NpcSpawner(spawner.fqn.clone()),
             NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
@@ -5051,7 +5065,7 @@ fn record_look(
         weapons: Default::default(),
         prefetched_models: Default::default(),
         outfit: viewer::appearance::outfit_for_appearance(install, &appearance),
-        scale: 1.0,
+        scale: viewer::appearance::size_for_record(install, catalog, record_fqn),
         placement: ([0.0; 3], [0.0; 3]),
     })
 }
@@ -5475,11 +5489,13 @@ pub fn dress_cutscene_actor(
     if assets.parts.is_empty() {
         return None;
     }
+    let scale = viewer::appearance::size_for_record(install, catalog, record_fqn);
     let root = commands
         .spawn((
-            Transform::from_translation(at),
+            Transform::from_translation(at).with_scale(Vec3::splat(scale)),
             Visibility::Visible,
             AreaNpc,
+            OwnSize(scale),
         ))
         .id();
     attach_outfit(
@@ -5788,12 +5804,20 @@ fn dress_unit_with_inner(
         base_color: colour,
         ..default()
     });
+    // The player wears a look and not a record, so only the others have a
+    // size of their own.
+    let scale = if id == PLAYER {
+        1.0
+    } else {
+        viewer::appearance::size_for_record(install, catalog, name)
+    };
     let root = commands
         .spawn((
-            Transform::default(),
+            Transform::from_scale(Vec3::splat(scale)),
             Visibility::Inherited,
             Body(id),
             Tint(paint, colour),
+            OwnSize(scale),
         ))
         .id();
     step.mark("weapon");
@@ -7564,7 +7588,8 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
 /// when `strafe_body_turn` is disabled so the spine counter-twists forward.
 /// While the player aims by hand in Action mode, the camera goes before any
-/// target.
+/// target. In the character creator the character faces the way it is turned:
+/// the camera there is not the game's, whose yaw is from before.
 pub fn aim_twist(g: &Game) -> f32 {
     aim_twist_toward(g, chosen_target(g))
 }
@@ -7573,8 +7598,11 @@ pub fn aim_twist(g: &Game) -> f32 {
 /// In the action camera this is the soft target while it is locked. Without a
 /// lock the soft target is only whoever stands near the crosshair. In the
 /// classic camera it is the player's own target. A dead target and the player
-/// do not count.
+/// do not count, and in the character creator nobody does.
 pub fn chosen_target(g: &Game) -> Option<EntityId> {
+    if g.creating {
+        return None;
+    }
     let target = match g.rig.mode {
         Mode::Action => g.soft.current.filter(|_| g.soft.locked),
         Mode::Classic => g.world.unit(PLAYER)?.target,
@@ -7584,6 +7612,9 @@ pub fn chosen_target(g: &Game) -> Option<EntityId> {
 
 /// As [`aim_twist`], with `chosen` as the target to turn to.
 fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
+    if g.creating {
+        return 0.0;
+    }
     let Some(me) = g.world.unit(PLAYER) else {
         return 0.0;
     };
@@ -8919,9 +8950,20 @@ pub fn animate_skinned_bodies(
         bank.set_install(a.install.clone());
         bank.drain_async(16);
     }
+    // The attacks that were blocked just now. Their reaction may wait, and their
+    // scripts can ask for a parry before it starts.
+    let blocked: Vec<_> = asks
+        .0
+        .iter()
+        .filter_map(|(who, ask, _)| match ask {
+            driven::Ask::BlockReaction { by, ability, .. } => Some((*who, *by, *ability)),
+            _ => None,
+        })
+        .collect();
     // Asks that wait (a blow's reaction until the swing lands) count down
     // here, and the ones that are due go to their bodies this frame.
     let asked = pending.due(std::mem::take(&mut asks.0), time.delta_secs());
+    driven::note_block_contacts(&asked);
     // The caster animations the script runner asked for. A body that is not
     // driven this frame drops its own.
     let script_actions = driven::take_script_actions();
@@ -8949,6 +8991,9 @@ pub fn animate_skinned_bodies(
     }
     clock.phase += time.delta_secs();
     ragdolls.step_world(time.delta_secs());
+    combat_sounds
+        .0
+        .extend(ragdolls.landing_sounds(time.elapsed_secs_f64()));
     // Snapshot visible actor world transforms once per frame for head look-at.
     actor_positions.clear();
     sim_entities.clear();
@@ -9287,15 +9332,45 @@ pub fn animate_skinned_bodies(
                 .and_then(|u| struck.or(u.target))
                 .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(bearing_of);
+            // Whether the guard is up decides where a defence plays.
+            d.action.set_rules(game.world.rules);
+            if let Some(u) = id.and_then(|i| game.world.unit(i)) {
+                d.action.blocking = u.blocking;
+            }
+            for (_, by, ability) in blocked.iter().filter(|(who, ..)| Some(*who) == id) {
+                d.note_block(*by, *ability);
+            }
             for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);
             }
-            d.action.set_rules(game.world.rules);
             for (who, ask) in &asked {
                 if Some(*who) == id {
                     if let driven::Ask::RollDodge { dir, .. } = ask {
                         d.roll_dir = Some(action_anim::RollDir::from_sim_dir(*dir, my_fwd));
+                    }
+                    // A lightsaber that blocks a bolt turns it aside. Any other
+                    // blocked blow shows as a block or a parry.
+                    if let driven::Ask::BlockReaction {
+                        by,
+                        ability,
+                        perfect,
+                    } = ask
+                    {
+                        let bearing = bearing_of(*by).unwrap_or(0.0);
+                        let turned = game.world.turns_bolt(*who, *ability)
+                            && d.turn_bolt(*by, *ability, bearing, &mut bank, install, &body.set)
+                                .is_some();
+                        if !turned {
+                            // A shot's reaction has waited for its bolt.
+                            let landed = fx::ability_launches_projectile(*ability)
+                                || game
+                                    .world
+                                    .ability(*ability)
+                                    .is_some_and(|def| def.attack == sim::resolve::Attack::Ranged);
+                            d.block_hit(*perfect, landed, bearing, &mut bank, install, &body.set);
+                        }
+                        continue;
                     }
                     if let driven::Ask::Ability(ability_id) = ask
                         && let Some(def) = game.world.ability(*ability_id)
@@ -9303,8 +9378,9 @@ pub fn animate_skinned_bodies(
                         d.set_ability_offensive(*ability_id, driven::ability_is_attack(def));
                     }
                     d.ask(*ask, &mut bank, install, &body.set);
-                    if matches!(ask, driven::Ask::Ability(_)) {
+                    if let driven::Ask::Ability(ability_id) = ask {
                         pending.strike(*who, d.strike);
+                        fx::note_blow_lands(*who, *ability_id, d.strike);
                         if driven::driver_log_enabled() {
                             let clip = d.ability_clip.as_deref().unwrap_or("no clip");
                             match d.strike {
@@ -9573,6 +9649,12 @@ pub fn animate_skinned_bodies(
                     && !notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
                 let fires = hand_shot || ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
                 if fires && epp_has_fire_sound {
+                    continue;
+                }
+                // The floor makes the sound once physics moves the body.
+                if swtor_combat_data::combat_audio::is_bodyfall(ev_id)
+                    && id.is_some_and(|id| ragdolls.falls_freely(id))
+                {
                     continue;
                 }
                 let sound = if fires {
@@ -13155,6 +13237,27 @@ mod m1_tests {
         assert_eq!(chosen_target(&g), None);
     }
 
+    /// The character turns with the mouse there, and the game's camera, which
+    /// the chest and the head follow in Action mode, stays where it was.
+    #[test]
+    fn the_character_faces_ahead_in_the_character_creator() {
+        let mut g = make_test_game();
+        g.world = sim::demo::demo_world().0;
+        g.rig.mode = play::camera::Mode::Action;
+        g.rig.yaw = 0.0;
+        g.facing = 2.5;
+        g.body_yaw = 2.5;
+        g.soft.current = Some(EntityId(13));
+        g.soft.locked = true;
+        assert_eq!(chosen_target(&g), Some(EntityId(13)));
+        assert_ne!(aim_twist(&g), 0.0);
+        g.creating = true;
+        assert_eq!(chosen_target(&g), None);
+        assert_eq!(aim_twist(&g), 0.0);
+        g.soft.locked = false;
+        assert_eq!(aim_twist(&g), 0.0);
+    }
+
     /// A body whose gun points along +Z from the right hand, as the shooting
     /// clips hold it. `chest1` says whether the skeleton has that bone.
     fn gun_body(chest1: bool) -> (viewer::model::CompiledSkeleton, Vec<Transform>, usize) {
@@ -13522,6 +13625,7 @@ mod m1_tests {
             camera_boom: play::camera::BoomState::default(),
             hover: None,
             interactables: vec![],
+            object_scripts: Default::default(),
             interact_channel: None,
             item_cast: None,
             combat_log_file: None,
@@ -13538,6 +13642,7 @@ mod m1_tests {
             holocall: None,
             holocall_caller: None,
             talk_object: None,
+            object_use: None,
             return_to: [0, 0, 0],
             med_centers: vec![],
             orbit: false,
@@ -16554,6 +16659,7 @@ mod m1_tests {
         let talk = name.map(|name| viewer::state::Talk {
             walk: viewer::talk::Walk::new(fmt_swtor::cnv::Conversation::default(), 0),
             selected: 0,
+            lit_at: None,
             name: name.into(),
             bank: None,
             voiced: None,

@@ -1,6 +1,7 @@
 use crate::context::RenderContext;
 use crate::drawing::Drawing;
 use crate::font::FontAtlasGlyph;
+use crate::font::small_text::{Heights, Pictures, Place};
 use ruffle_render::backend::null::NullBitmapSource;
 use ruffle_render::backend::{RenderBackend, ShapeHandle};
 use ruffle_render::matrix::Matrix;
@@ -15,23 +16,30 @@ enum SwfGlyphOrShape {
         shape: swf::Shape,
         // Handle to registered shape, loaded lazily on first render of this glyph.
         handle: Option<ShapeHandle>,
+        // OpenHero patch: what small text is drawn with.
+        pictures: Pictures,
     },
     Poisoned,
 }
 
 impl SwfGlyphOrShape {
-    fn shape(&mut self) -> (&mut swf::Shape, &mut Option<ShapeHandle>) {
+    fn shape(&mut self) -> (&mut swf::Shape, &mut Option<ShapeHandle>, &mut Pictures) {
         if let Self::Glyph(_) = self
             && let Self::Glyph(glyph) = core::mem::replace(self, Self::Poisoned)
         {
             *self = Self::Shape {
                 shape: ruffle_render::shape_utils::swf_glyph_to_shape(glyph),
                 handle: None,
+                pictures: Pictures::default(),
             };
         }
 
         match self {
-            SwfGlyphOrShape::Shape { shape, handle } => (shape, handle),
+            SwfGlyphOrShape::Shape {
+                shape,
+                handle,
+                pictures,
+            } => (shape, handle, pictures),
             _ => unreachable!(),
         }
     }
@@ -66,7 +74,7 @@ impl GlyphShape {
         match self {
             GlyphShape::Swf(glyph) => {
                 let mut glyph = glyph.borrow_mut();
-                let (shape, _) = glyph.shape();
+                let (shape, _, _) = glyph.shape();
                 shape.shape_bounds.contains(point)
                     && ruffle_render::shape_utils::shape_hit_test(shape, point, local_matrix)
             }
@@ -83,7 +91,7 @@ impl GlyphShape {
         match self {
             GlyphShape::Swf(glyph) => {
                 let mut glyph = glyph.borrow_mut();
-                let (shape, handle) = glyph.shape();
+                let (shape, handle, _) = glyph.shape();
                 handle.get_or_insert_with(|| {
                     renderer.register_shape((&*shape).into(), &NullBitmapSource)
                 });
@@ -108,15 +116,25 @@ pub struct Glyph {
 
     // The character this glyph represents.
     character: char,
+
+    // OpenHero patch: how high its font's letters are, for small text.
+    heights: Heights,
 }
 
 impl Glyph {
+    /// Tells the glyph how high the letters of its font are.
+    pub fn with_heights(mut self, heights: Heights) -> Self {
+        self.heights = heights;
+        self
+    }
+
     /// Returns an empty glyph with zero advance.
     pub fn empty(character: char) -> Self {
         Self {
             shape: GlyphShape::None,
             advance: Twips::ZERO,
             character,
+            heights: Heights::default(),
         }
     }
 
@@ -125,6 +143,7 @@ impl Glyph {
             shape: GlyphShape::None,
             advance,
             character,
+            heights: Heights::default(),
         }
     }
 
@@ -133,6 +152,7 @@ impl Glyph {
             shape: GlyphShape::Drawing(Box::new(drawing)),
             advance,
             character,
+            heights: Heights::default(),
         }
     }
 
@@ -141,6 +161,7 @@ impl Glyph {
             advance: Twips::new(swf_glyph.advance.into()),
             shape: GlyphShape::Swf(Box::new(RefCell::new(SwfGlyphOrShape::Glyph(swf_glyph)))),
             character,
+            heights: Heights::default(),
         }
     }
 
@@ -149,6 +170,7 @@ impl Glyph {
             shape: GlyphShape::AtlasGlyph(atlas_glyph),
             advance,
             character,
+            heights: Heights::default(),
         }
     }
 
@@ -182,12 +204,63 @@ impl Glyph {
     }
 
     pub fn renderable(&self, context: &mut RenderContext) -> bool {
-        self.glyph_render_data(context.renderer).is_some()
+        // A shape can always be drawn. It is not made ready before it is: small
+        // text does without it (OpenHero patch).
+        matches!(self.shape, GlyphShape::Swf(_))
+            || self.glyph_render_data(context.renderer).is_some()
+    }
+
+    /// OpenHero patch: draws a small letter from a picture of it. Answers
+    /// whether it did.
+    fn render_small(&self, context: &mut RenderContext) -> bool {
+        use ruffle_render::commands::CommandHandler;
+
+        let GlyphShape::Swf(glyph) = &self.shape else {
+            return false;
+        };
+        // A mask is cut out along the shape.
+        if context.commands.drawing_mask() {
+            return false;
+        }
+        let transform = context.transform_stack.transform();
+        let Some(place) = Place::of(&transform) else {
+            return false;
+        };
+        let mut glyph = glyph.borrow_mut();
+        let (shape, _, pictures) = glyph.shape();
+        let text = context.library.small_text();
+        let Some((picture, [x, y])) = pictures.at(shape, self.heights, place, text) else {
+            return false;
+        };
+        // A frame's new letters go to the renderer together, at its end. What
+        // is drawn to a bitmap is drawn at once.
+        let handle = if context.is_offscreen {
+            picture.atlas_handle(context.renderer)
+        } else {
+            picture.atlas_handle_before_update(context.renderer)
+        };
+        let Some(handle) = handle else {
+            return false;
+        };
+        context.commands.render_bitmap(
+            handle,
+            Transform {
+                matrix: Matrix::translate(Twips::from_pixels_i32(x), Twips::from_pixels_i32(y)),
+                ..transform
+            },
+            false,
+            ruffle_render::bitmap::PixelSnapping::Never,
+            picture.atlas_region(),
+        );
+        true
     }
 
     pub fn render(&self, context: &mut RenderContext) {
         use ruffle_render::commands::CommandHandler;
 
+        if self.render_small(context) {
+            return;
+        }
         let Some(render_data) = self.glyph_render_data(context.renderer) else {
             return;
         };

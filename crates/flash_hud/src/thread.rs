@@ -57,9 +57,15 @@ enum Command {
     CastTimer(u32, Option<crate::game::Timer>),
     Mouse(crate::Mouse),
     Key(crate::KeyInput),
-    Profile(Option<String>),
+    Preset(String),
     Scale(f64),
+    WindowSizes(crate::WindowSizes),
     LayoutOverrides(Vec<crate::game::ProfileOption>),
+    Style(crate::StyleLayout),
+    ChoosePreset {
+        style: Option<String>,
+        name: Option<String>,
+    },
     Options(crate::OpenHeroOptions),
     Menubar(crate::menubar::MenubarConfig),
     Dialog(crate::dialog::DialogState),
@@ -113,9 +119,11 @@ pub struct HudThread {
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
     hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
+    sized_windows: crate::SharedSizedWindows,
     text_focus: Arc<AtomicBool>,
     /// What the movie has open (`MovieWindows::to_bits`).
     movie_windows: Arc<AtomicU64>,
+    reply_places: crate::SharedReplyPlaces,
     /// The open windows and the parts of the one the host asked about.
     focus: FocusSlots,
     text_release: Mutex<Option<Instant>>,
@@ -128,6 +136,7 @@ pub struct HudThread {
     custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
     /// Options the movie was given for the windows the host draws.
     layout_changes: crate::LayoutChanges,
+    preset_news: crate::SharedPresetNews,
     companion_state: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
     alliance_state: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
     /// When the last click, key or wheel turn went to the HUD, so the frame
@@ -336,15 +345,21 @@ impl HudThread {
         let status = Arc::new(Mutex::new(Status::default()));
         let cursor_over = Arc::new(AtomicBool::new(false));
         let hit_rects = Arc::new(Mutex::new(Arc::new(Vec::new())));
+        let sized_windows = crate::SharedSizedWindows::default();
+        let hud_sized_windows = sized_windows.clone();
         let text_focus = Arc::new(AtomicBool::new(false));
         let movie_windows = Arc::new(AtomicU64::new(0));
         let hud_movie_windows = movie_windows.clone();
+        let reply_places = crate::SharedReplyPlaces::default();
+        let hud_reply_places = reply_places.clone();
         let focus = FocusSlots::default();
         let hud_focus = focus.clone();
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let layout_changes = crate::LayoutChanges::default();
         let hud_layout_changes = layout_changes.clone();
+        let preset_news = crate::SharedPresetNews::default();
+        let hud_preset_news = preset_news.clone();
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
         let custom_events_outbox = Arc::new(Mutex::new(Vec::new()));
         let companion_state = Arc::new(Mutex::new(
@@ -426,8 +441,11 @@ impl HudThread {
                 });
                 match hud {
                     Ok(mut hud) => {
+                        hud.reply_places = hud_reply_places;
                         hud.layout_changes = hud_layout_changes;
+                        hud.preset_news = hud_preset_news;
                         hud.host_draws_windows = true;
+                        hud.sized_windows = hud_sized_windows;
                         run(
                             hud,
                             width,
@@ -484,8 +502,10 @@ impl HudThread {
             status,
             cursor_over,
             hit_rects,
+            sized_windows,
             text_focus,
             movie_windows,
+            reply_places,
             focus,
             text_release: Mutex::new(None),
             prefs_dock,
@@ -493,6 +513,7 @@ impl HudThread {
             fs_outbox,
             custom_events_outbox,
             layout_changes,
+            preset_news,
             companion_state,
             alliance_state,
             input_sent,
@@ -866,9 +887,30 @@ impl HudThread {
             .unwrap_or_default()
     }
 
-    /// Switch the HUD to `"default"` (`None`) or a saved profile XML (`Some`).
-    pub fn set_profile(&self, xml: Option<String>) {
-        self.try_send_command(Command::Profile(xml));
+    /// Load an interface preset by its name, as SWTOR's Interface Editor does.
+    /// It is kept for the combat style being played if that has a preset of its
+    /// own, and otherwise for every style without one. The next start begins
+    /// with it.
+    pub fn load_preset(&self, name: String) {
+        self.try_send_command(Command::Preset(name));
+    }
+
+    /// Show the interface preset of this combat style. While the Interface
+    /// Editor is open, this waits until it closes.
+    pub fn set_style(&self, style: crate::StyleLayout) {
+        self.try_send_command(Command::Style(style));
+    }
+
+    /// Give a combat style this interface preset, or none of its own. Without a
+    /// style, the preset is for all styles that have none of their own.
+    pub fn choose_preset(&self, style: Option<String>, name: Option<String>) {
+        self.try_send_command(Command::ChoosePreset { style, name });
+    }
+
+    /// The interface presets there are and the one in use, when that has
+    /// changed since the last call.
+    pub fn take_preset_news(&self) -> Option<crate::PresetNews> {
+        self.preset_news.lock().ok()?.take()
     }
 
     /// Hold some of the layout's options at other values for now (none: the
@@ -880,6 +922,19 @@ impl HudThread {
     /// Change the HUD's `GlobalScale` (`1.0` = 100%).
     pub fn set_scale(&self, scale: f64) {
         self.try_send_command(Command::Scale(scale));
+    }
+
+    /// Change the sizes of SWTOR's windows.
+    pub fn set_window_sizes(&self, sizes: crate::WindowSizes) {
+        self.try_send_command(Command::WindowSizes(sizes));
+    }
+
+    /// The open windows of SWTOR's that the player can size.
+    pub fn sized_windows(&self) -> Arc<Vec<crate::SizedWindow>> {
+        self.sized_windows
+            .lock()
+            .map(|open| open.clone())
+            .unwrap_or_default()
     }
 
     /// Update the OpenHero option values shown in `PreferencesWindow`.
@@ -903,6 +958,12 @@ impl HudThread {
     }
 
     /// Latest `PreferencesWindow` dock state (`OpenHero -> Menubar` page + rect).
+    /// Where the replies of the open conversation are on the screen, in the
+    /// HUD's pixels, once they are up.
+    pub fn reply_places(&self) -> Option<crate::ReplyPlaces> {
+        self.reply_places.lock().ok()?.clone()
+    }
+
     pub fn prefs_dock(&self) -> crate::PrefsDockState {
         self.prefs_dock.lock().map(|d| *d).unwrap_or_default()
     }
@@ -1189,9 +1250,6 @@ fn run(
     let mut menubar_checked = Instant::now();
     let mut dialog_state = crate::dialog::DialogState::default();
     let mut queued_cmd: Option<Command> = None;
-    let mut global_scale: Option<f64> = None;
-    // The layout chosen in the front end: `Some(None)` is SWTOR's default.
-    let mut front_end_profile: Option<Option<String>> = None;
     let mut dock_state = crate::PrefsDockState::default();
     let mut input_to_draw = Duration::ZERO;
     let mut probe_at = Instant::now();
@@ -1374,24 +1432,35 @@ fn run(
                     }
                     discrete_event = true;
                 }
-                Ok(Command::Profile(xml)) => {
-                    // The front end has no layout to show. The in-game HUD
-                    // starts with the one chosen there.
-                    front_end_profile =
-                        (crate::front_end::chosen_root() != crate::HUD_ROOT).then(|| xml.clone());
-                    hud.apply_profile("default");
-                    if let Some(xml) = xml {
-                        hud.apply_profile_xml(&xml);
-                    }
+                Ok(Command::Preset(name)) => {
+                    hud.load_preset(&name);
                     discrete_event = true;
                 }
                 Ok(Command::Scale(scale)) => {
-                    global_scale = Some(scale);
                     hud.set_global_scale(scale);
+                    // The host's own scale counts before one that it has not
+                    // heard of yet.
+                    if let Ok(mut news) = hud.preset_news.lock()
+                        && let Some(news) = news.as_mut()
+                    {
+                        news.scale = None;
+                    }
+                    discrete_event = true;
+                }
+                Ok(Command::WindowSizes(sizes)) => {
+                    hud.set_window_sizes(sizes);
                     discrete_event = true;
                 }
                 Ok(Command::LayoutOverrides(overrides)) => {
                     hud.set_layout_overrides(overrides);
+                    discrete_event = true;
+                }
+                Ok(Command::Style(style)) => {
+                    hud.set_style(style);
+                    discrete_event = true;
+                }
+                Ok(Command::ChoosePreset { style, name }) => {
+                    hud.choose_preset(style.as_deref(), name.as_deref());
                     discrete_event = true;
                 }
                 Ok(Command::Options(opts)) => {
@@ -1497,13 +1566,31 @@ fn run(
                         clipboard.clone(),
                     ) {
                         Ok(next) => {
-                            let overrides = std::mem::take(&mut hud.layout_overrides);
+                            let window_sizes = std::mem::take(&mut hud.window_sizes);
+                            let sized_windows = hud.sized_windows.clone();
+                            if let Ok(mut open) = sized_windows.lock() {
+                                *open = Arc::default();
+                            }
+                            let overrides = std::mem::take(&mut hud.host_overrides);
+                            let style = hud.bridge.borrow().style.clone();
+                            let style_next = hud.style_next.take();
                             let changes = hud.layout_changes.clone();
+                            let reply_places = hud.reply_places.clone();
                             let host_draws = hud.host_draws_windows;
+                            let preset_news = hud.preset_news.clone();
+                            let preset = hud.preset_in_use();
+                            let scale = hud.global_scale;
                             hud = next;
                             hud.layout_changes = changes;
+                            hud.reply_places = reply_places;
                             hud.host_draws_windows = host_draws;
+                            hud.window_sizes = window_sizes;
+                            hud.sized_windows = sized_windows;
                             hud.set_layout_overrides(overrides);
+                            hud.set_style(style);
+                            if let Some(style) = style_next {
+                                hud.set_style(style);
+                            }
                             root_count = count;
                             // Neither the old movie's readiness nor an
                             // earlier failure says anything of this one.
@@ -1511,12 +1598,9 @@ fn run(
                                 s.ready = false;
                                 s.failed = None;
                             }
-                            if let Some(scale) = global_scale {
-                                hud.set_global_scale(scale);
-                            }
-                            if root == crate::HUD_ROOT {
-                                hud.starting_profile = front_end_profile.take();
-                            }
+                            hud.preset_news = preset_news;
+                            hud.starting_preset = preset;
+                            hud.global_scale = scale;
                             pending_menubar = last_menubar.clone();
                             dialog_state = crate::dialog::DialogState::default();
                             if let Ok(mut d) = prefs_dock.lock() {
@@ -2030,7 +2114,10 @@ mod root_change_tests {
         assert!(hud.latest.lock().unwrap().is_some(), "a picture is waiting");
 
         hud.change_root(crate::HUD_ROOT);
-        assert!(hud.take_frame().is_none(), "the old picture was handed over");
+        assert!(
+            hud.take_frame().is_none(),
+            "the old picture was handed over"
+        );
         hud.set_paused(false);
         let new = wait_for_frame(&hud, 40).expect("the in-game HUD draws");
         assert_eq!(crate::front_end::chosen_root(), crate::HUD_ROOT);

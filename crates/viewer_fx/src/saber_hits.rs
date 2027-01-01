@@ -24,6 +24,9 @@ const GRACE: f32 = 0.1;
 const BEFORE: f32 = 0.25;
 /// How near a body a sound is that belongs to it, in metres.
 const NEAR: f32 = 1.5;
+/// The same for a sound of the attacker's own effect. Such an effect plays on the
+/// skin that the weapon touched, which is far from the chest of a large droid.
+const NEAR_OWN: f32 = 4.0;
 /// How high over its feet a body is hit, in metres.
 const CHEST: f32 = 1.1;
 /// The most contacts that wait at once.
@@ -118,7 +121,8 @@ pub fn sound_hits(
         }
         let chest = on.1.translation() + Vec3::Y * CHEST;
         let own = heard.iter().any(|(whose, at, when)| {
-            *when >= c.lands - BEFORE && (*whose == Some(c.on) || at.distance(chest) < NEAR)
+            let near = if *whose == Some(c.by) { NEAR_OWN } else { NEAR };
+            *when >= c.lands - BEFORE && (*whose == Some(c.on) || at.distance(chest) < near)
         });
         if !own && !made.iter().any(|(by, on, _)| *by == c.by && *on == c.on) {
             made.push((c.by, c.on, now));

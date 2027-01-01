@@ -1,7 +1,9 @@
 //! Names the display objects that make a movie redraw its picture.
 //!
-//! This is a diagnostic. It runs only with `OPENHERO_HUD_REDRAW_CAUSE=1`,
-//! because it has to visit every visible object of the movie. It then checks
+//! This is a diagnostic. It runs all the time with
+//! `OPENHERO_HUD_REDRAW_CAUSE=1`. Without it, it runs for one log line now and
+//! then while the redraws are costly (see [`RedrawCause::look_into`]), because
+//! it has to visit every visible object of the movie. It then checks
 //! one redraw about twice a second. A check has two halves. After one redraw
 //! it notes the state of every visible object. After the very next redraw it
 //! looks at the same objects again. Nothing was drawn in between, so an object
@@ -485,9 +487,14 @@ impl Causes {
 }
 
 /// Watches the redraws of one movie. It does nothing unless
-/// `OPENHERO_HUD_REDRAW_CAUSE=1` was set when the movie was made.
+/// `OPENHERO_HUD_REDRAW_CAUSE=1` was set when the movie was made, or the
+/// redraws are so costly that their cause belongs in the log.
 pub(crate) struct RedrawCause {
     enabled: bool,
+    /// Whether it runs until the next log line.
+    looking: bool,
+    /// When it last ran for that reason.
+    looked: Option<Instant>,
     /// The objects right after the redraw before this one, while a check runs.
     before: Option<Snapshot>,
     /// When the last check ended.
@@ -500,20 +507,37 @@ impl RedrawCause {
     const EVERY: Duration = Duration::from_millis(500);
     /// How many changes of one check are named, the largest ones first.
     const NAMED_PER_CHECK: usize = 12;
+    /// The shortest time from one costly stretch that is looked into to the
+    /// next.
+    const LOOK_EVERY: Duration = Duration::from_secs(60);
 
     pub fn from_env() -> Self {
         Self {
             enabled: std::env::var("OPENHERO_HUD_REDRAW_CAUSE").is_ok_and(|v| v == "1"),
+            looking: false,
+            looked: None,
             before: None,
             checked: None,
             causes: Causes::default(),
         }
     }
 
+    /// The redraws since the last log line were costly. The next line names what
+    /// they are for, unless one did so lately.
+    pub fn look_into(&mut self, now: Instant) {
+        let lately = self
+            .looked
+            .is_some_and(|looked| now.duration_since(looked) < Self::LOOK_EVERY);
+        if !self.enabled && !lately {
+            self.looking = true;
+            self.looked = Some(now);
+        }
+    }
+
     /// After each redraw, before anything else changes the movie. `screen` is
     /// the size of the picture in physical pixels.
     pub fn drawn(&mut self, player: &mut Player, frame: DrawnFrame, screen: [u32; 2]) {
-        if !self.enabled {
+        if !self.enabled && !self.looking {
             return;
         }
         let now = Instant::now();
@@ -600,8 +624,11 @@ impl RedrawCause {
     /// The log line for the time since the last one, after which counting
     /// starts over. It is `None` while the diagnostic is off.
     pub fn report(&mut self, movie: &str) -> Option<String> {
-        self.enabled
-            .then(|| std::mem::take(&mut self.causes).report(movie))
+        let was_looking = std::mem::take(&mut self.looking);
+        if !self.enabled {
+            self.before = None;
+        }
+        (self.enabled || was_looking).then(|| std::mem::take(&mut self.causes).report(movie))
     }
 }
 
@@ -782,6 +809,24 @@ mod tests {
         // The other change lies outside what was drawn.
         let drawn = Some([96.0, 126.0, 164.0, 154.0]);
         assert_eq!(found(&old, &new, drawn), [(3, What::Text)]);
+    }
+
+    #[test]
+    fn costly_redraws_are_looked_into_once_a_minute() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut cause = RedrawCause {
+            enabled: false,
+            ..RedrawCause::from_env()
+        };
+        assert!(cause.report("The movie").is_none());
+        cause.look_into(start);
+        assert!(cause.report("The movie").is_some());
+        assert!(cause.report("The movie").is_none(), "only for one line");
+        for (seconds, looks) in [(15, false), (45, false), (61, true), (76, false)] {
+            cause.look_into(after(seconds));
+            assert_eq!(cause.report("The movie").is_some(), looks, "{seconds} s");
+        }
     }
 
     #[test]

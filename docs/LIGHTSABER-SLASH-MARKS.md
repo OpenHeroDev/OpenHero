@@ -152,7 +152,7 @@ These six files are on the list too, but the second reading did not confirm thei
 
 ## What OpenHero draws today
 
-OpenHero has two lightsaber effects of its own, which were adapted from KJK. The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab turns both off. It is on by default.
+OpenHero has two lightsaber effects of its own, which were adapted from KJK. The Lightsaber Marks option on the Lightsabers & Blasters page of the Addons tab turns both off. It is on by default.
 
 | | SWTOR's critical hit mark | OpenHero's cuts on characters |
 |---|---|---|
@@ -180,7 +180,7 @@ OpenHero cannot draw SWTOR's own marks correctly. This comes from reading `crate
 
 ## OpenHero's blaster marks
 
-A blaster bolt that hits a character leaves a small burn on the body. A bolt that ends at a wall, the floor or an object leaves the same burn there. The Blaster Marks option on the Lightsaber Effects page of the Addons tab turns this off. It is on by default, and it does not depend on the Lightsaber Marks option.
+A blaster bolt that hits a character leaves a small burn on the body. A bolt that ends at a wall, the floor or an object leaves the same burn there. The Blaster Marks option on the Lightsabers & Blasters page of the Addons tab turns this off. It is on by default, and it does not depend on the Lightsaber Marks option.
 The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code for surfaces is in `crates/viewer_fx/src/surface_marks.rs`. It has not been compared with anything in SWTOR, because SWTOR has no such mark. Nobody has looked at it in the running game yet.
 
 ### Which bolts leave a mark

@@ -2,8 +2,10 @@
 //! RAM, and GPU/VRAM usage. Toggled with `Ctrl+Shift+F` and saved in
 //! `gameplay.txt` (`show_perf_overlay`).
 
+use std::thread::JoinHandle;
+use std::time::Duration;
+
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
 use crate::{Game, config};
 
@@ -18,6 +20,9 @@ pub(crate) struct GpuSample {
     pub util_pct: u32,
     pub vram_used_mb: u64,
     pub vram_total_mb: u64,
+    /// What the graphics card has of the computer's own memory. A Steam Deck
+    /// sets only 1 GB aside for it, so most of what the game draws is here.
+    pub shared_mb: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +39,7 @@ pub(crate) struct PerfOverlayState {
     prev_cpu: Option<CpuTicks>,
     last_gpu_poll_secs: f64,
     gpu_sample: Option<GpuSample>,
-    gpu_task: Option<Task<Option<GpuSample>>>,
+    gpu_task: Option<JoinHandle<Option<GpuSample>>>,
     last_text: String,
 }
 
@@ -111,13 +116,11 @@ pub(crate) fn update_perf_overlay(
         *root_vis = Visibility::Visible;
     }
 
-    if let Some(task) = state.gpu_task.as_mut()
-        && let Some(sample) = block_on(poll_once(task))
+    if state.gpu_task.as_ref().is_some_and(JoinHandle::is_finished)
+        && let Some(task) = state.gpu_task.take()
+        && let Ok(Some(sample)) = task.join()
     {
-        if sample.is_some() {
-            state.gpu_sample = sample;
-        }
-        state.gpu_task = None;
+        state.gpu_sample = Some(sample);
     }
 
     let now = time.elapsed_secs_f64();
@@ -125,7 +128,11 @@ pub(crate) fn update_perf_overlay(
         && (state.last_gpu_poll_secs == 0.0 || now - state.last_gpu_poll_secs >= 1.0)
     {
         state.last_gpu_poll_secs = now;
-        state.gpu_task = Some(AsyncComputeTaskPool::get().spawn(async { sample_gpu() }));
+        // A thread of its own: a sample takes a while.
+        state.gpu_task = std::thread::Builder::new()
+            .name("gpu load".into())
+            .spawn(sample_gpu)
+            .ok();
     }
 
     state.accum_secs += time.delta_secs_f64();
@@ -151,16 +158,9 @@ pub(crate) fn update_perf_overlay(
         (Some(p), _, _) => format!("RAM: {p:.2} GB"),
         _ => "RAM: --".to_string(),
     };
-    let gpu_str = match state.gpu_sample {
-        Some(g) if g.vram_total_mb > 0 => format!(
-            "GPU: {}%  VRAM: {:.2}/{:.1} GB",
-            g.util_pct,
-            g.vram_used_mb as f64 / 1024.0,
-            g.vram_total_mb as f64 / 1024.0
-        ),
-        Some(g) => format!("GPU: {}%", g.util_pct),
-        None => "GPU: --".to_string(),
-    };
+    let gpu_str = state
+        .gpu_sample
+        .map_or("GPU: --".to_string(), |g| gpu_line(&g));
 
     let formatted = format!("FPS: {fps:.1} ({avg_ms:.1} ms)\n{cpu_str}  {ram_str}\n{gpu_str}");
     if formatted != state.last_text {
@@ -169,6 +169,21 @@ pub(crate) fn update_perf_overlay(
             text.0 = formatted;
         }
     }
+}
+
+fn gpu_line(g: &GpuSample) -> String {
+    let mut line = format!("GPU: {}%", g.util_pct);
+    if g.vram_total_mb > 0 {
+        line += &format!(
+            "  VRAM: {:.2}/{:.1} GB",
+            g.vram_used_mb as f64 / 1024.0,
+            g.vram_total_mb as f64 / 1024.0
+        );
+    }
+    if g.shared_mb > 0 {
+        line += &format!(" (+{:.2} GB shared)", g.shared_mb as f64 / 1024.0);
+    }
+    line
 }
 
 fn sample_cpu(prev: &mut Option<CpuTicks>) -> (Option<f64>, Option<f64>) {
@@ -241,34 +256,42 @@ fn sample_gpu() -> Option<GpuSample> {
         return Some(sample);
     }
 
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return None;
+    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
+    entries
+        .flatten()
+        .find_map(|entry| sample_amd(&entry.path().join("device"), READING_GAP))
+}
+
+/// How often the load is read for one sample, and how far apart. The number is
+/// the load of that very moment. Read once on a Steam Deck it is mostly 0 or
+/// 100, whatever the game is doing.
+const READINGS: u32 = 15;
+const READING_GAP: Duration = Duration::from_millis(40);
+
+fn sample_amd(dev: &std::path::Path, gap: Duration) -> Option<GpuSample> {
+    let number = |file: &str| -> Option<u64> {
+        std::fs::read_to_string(dev.join(file))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     };
-    for entry in entries.flatten() {
-        let dev = entry.path().join("device");
-        let Ok(busy_str) = std::fs::read_to_string(dev.join("gpu_busy_percent")) else {
-            continue;
-        };
-        let Ok(util_pct) = busy_str.trim().parse::<u32>() else {
-            continue;
-        };
-        let used_mb = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / (1024 * 1024))
-            .unwrap_or(0);
-        let total_mb = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| b / (1024 * 1024))
-            .unwrap_or(0);
-        return Some(GpuSample {
-            util_pct,
-            vram_used_mb: used_mb,
-            vram_total_mb: total_mb,
-        });
+    let mut sum = number("gpu_busy_percent")?;
+    let mut read = 1;
+    for _ in 1..READINGS {
+        std::thread::sleep(gap);
+        if let Some(busy) = number("gpu_busy_percent") {
+            sum += busy;
+            read += 1;
+        }
     }
-    None
+    let mb = |file| number(file).unwrap_or(0) / (1024 * 1024);
+    Some(GpuSample {
+        util_pct: (sum / read) as u32,
+        vram_used_mb: mb("mem_info_vram_used"),
+        vram_total_mb: mb("mem_info_vram_total"),
+        shared_mb: mb("mem_info_gtt_used"),
+    })
 }
 
 pub(crate) fn parse_nvidia_smi_csv(text: &str) -> Option<GpuSample> {
@@ -281,6 +304,7 @@ pub(crate) fn parse_nvidia_smi_csv(text: &str) -> Option<GpuSample> {
         util_pct,
         vram_used_mb,
         vram_total_mb,
+        shared_mb: 0,
     })
 }
 
@@ -344,6 +368,7 @@ mod tests {
                 util_pct: 47,
                 vram_used_mb: 2310,
                 vram_total_mb: 12288,
+                shared_mb: 0,
             }
         );
         assert_eq!(parse_nvidia_smi_csv("invalid"), None);
@@ -367,5 +392,27 @@ mod tests {
         assert_eq!(parse_vm_rss_kb(status), Some(2_097_152));
         let meminfo = "MemTotal:       32768000 kB\nMemFree:         4000000 kB\nMemAvailable:   24000000 kB\n";
         assert_eq!(parse_meminfo_kb(meminfo), Some((32_768_000, 24_000_000)));
+    }
+
+    #[test]
+    fn a_steam_decks_memory_is_read_and_shown() {
+        let dev = std::env::temp_dir().join(format!("openhero_gpu_{}", std::process::id()));
+        std::fs::create_dir_all(&dev).unwrap();
+        assert_eq!(sample_amd(&dev, Duration::ZERO), None);
+        let mb: u64 = 1024 * 1024;
+        for (file, value) in [
+            ("gpu_busy_percent", 40),
+            ("mem_info_vram_used", 963 * mb),
+            ("mem_info_vram_total", 1024 * mb),
+            ("mem_info_gtt_used", 3584 * mb),
+        ] {
+            std::fs::write(dev.join(file), format!("{value}\n")).unwrap();
+        }
+        let sample = sample_amd(&dev, Duration::ZERO).unwrap();
+        std::fs::remove_dir_all(&dev).unwrap();
+        assert_eq!(
+            gpu_line(&sample),
+            "GPU: 40%  VRAM: 0.94/1.0 GB (+3.50 GB shared)"
+        );
     }
 }

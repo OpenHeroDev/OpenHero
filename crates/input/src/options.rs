@@ -4,7 +4,7 @@
 //!
 //! Profiles: index 0 is keyboard and mouse, index 1 the gamepad.
 
-use crate::{Action, Modifiers, Profile, Source};
+use crate::{Action, Binding, Modifiers, Profile, Source};
 
 pub use crate::graphics::*;
 
@@ -82,10 +82,6 @@ pub enum Row {
     SubtitleBackground,
     /// One of [`SPEAKER_COLOURS`].
     SpeakerColour,
-    /// Opt-in Contrast Adaptive Sharpening on characters during conversations.
-    ConversationSharpen,
-    /// Opt-in CPU-side 2x deposterize + bicubic upscaling on character textures.
-    CharacterUpscale2x,
     /// Skin normal map strength multiplier (`Off`, `2x`, `4x`).
     SkinNormalStrength,
     /// Whether the ability wheel's key opens the wheel.
@@ -118,8 +114,12 @@ pub enum Row {
     QuickCastGround,
     /// Whether double-tapping WASD performs Roll Dodge in Action Mode.
     ActionDoubleTapDodge,
-    /// Whether holding Attack repeats Light Attacks instead of charging Heavy Attacks.
-    ActionHoldRepeatLight,
+    /// Whether the movement keys choose which way a melee swing goes.
+    ActionDirectionalSwings,
+    /// Whether one press of Attack makes one swing of a melee attack.
+    ActionOneSwingPerPress,
+    /// Whether a melee swing hurts every enemy it touches.
+    ActionBladeSweep,
     /// Action bar layout (`Full SWTOR Bars` or `ESO Dual 5+1 Bars`).
     ActionBarStyle,
     /// Action Mode center reticle opacity (`10%` to `100%`).
@@ -173,8 +173,6 @@ pub const ROWS: &[Row] = &[
     Row::SubtitleSize,
     Row::SubtitleBackground,
     Row::SpeakerColour,
-    Row::ConversationSharpen,
-    Row::CharacterUpscale2x,
     Row::SkinNormalStrength,
     Row::AbilityWheel,
     Row::AbilityWheelSlow,
@@ -199,7 +197,9 @@ pub const ROWS: &[Row] = &[
     Row::ActionFreeOrbitOoc,
     Row::QuickCastGround,
     Row::ActionDoubleTapDodge,
-    Row::ActionHoldRepeatLight,
+    Row::ActionOneSwingPerPress,
+    Row::ActionDirectionalSwings,
+    Row::ActionBladeSweep,
     Row::ActionBarStyle,
     Row::ActionReticleOpacity,
     Row::ActionInteractPrompt,
@@ -1008,7 +1008,7 @@ pub enum LookPreset {
 }
 
 /// The damage sliders' range, step and default, in percent.
-pub const DAMAGE_SHARE_MIN: u32 = 50;
+pub const DAMAGE_SHARE_MIN: u32 = 20;
 pub const DAMAGE_SHARE_MAX: u32 = 500;
 pub const DAMAGE_SHARE_STEP: u32 = 5;
 pub const DEFAULT_DAMAGE_SHARE: u32 = 100;
@@ -1017,6 +1017,128 @@ pub const DEFAULT_DAMAGE_SHARE: u32 = 100;
 pub fn damage_share(percent: f32) -> u32 {
     let step = DAMAGE_SHARE_STEP as f32;
     ((percent / step).round() * step).clamp(DAMAGE_SHARE_MIN as f32, DAMAGE_SHARE_MAX as f32) as u32
+}
+
+/// How hard fights are: a ready-made set of the damage sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Story,
+    /// SWTOR's own numbers. This is the default.
+    Normal,
+    Hard,
+    Veteran,
+    Master,
+    /// Any other choice of the sliders.
+    Custom,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 6] = [
+        Self::Story,
+        Self::Normal,
+        Self::Hard,
+        Self::Veteran,
+        Self::Master,
+        Self::Custom,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Story => "Story",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+            Self::Veteran => "Veteran",
+            Self::Master => "Master",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// What it sets the damage of the player's side (the player and their
+    /// companions) and of the enemies to, in percent, or `None` for `Custom`.
+    /// Less damage from the player's side is the same as more health for the
+    /// enemies.
+    fn shares(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Story => Some((150, 50)),
+            Self::Normal => Some((DEFAULT_DAMAGE_SHARE, DEFAULT_DAMAGE_SHARE)),
+            Self::Hard => Some((75, 200)),
+            Self::Veteran => Some((50, 350)),
+            Self::Master => Some((35, 500)),
+            Self::Custom => None,
+        }
+    }
+
+    /// What it means in a fight, for the one who has to choose.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Story => "You hit half again as hard, and enemies hit half as hard.",
+            Self::Normal => "SWTOR's own numbers. Most early enemies fall quickly.",
+            Self::Hard => "Enemies last a third longer and hit twice as hard.",
+            Self::Veteran => "Enemies last twice as long and hit three and a half times as hard.",
+            Self::Master => "Enemies last almost three times as long and hit five times as hard.",
+            Self::Custom => "Your own choice of the damage sliders.",
+        }
+    }
+}
+
+/// The settings that belong to a character and not to the player: how hard
+/// their fights are, and how they come by their abilities. They are chosen as
+/// the character is made, and the options change them for the one being played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    pub weapon_damage: u32,
+    pub power_damage: u32,
+    pub companion_damage: u32,
+    pub enemy_damage: u32,
+    pub abilities_by_level: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Gameplay::default().rules()
+    }
+}
+
+impl Rules {
+    pub fn new(difficulty: Difficulty, abilities_by_level: bool) -> Self {
+        let mut gameplay = Gameplay {
+            abilities_by_level,
+            ..Gameplay::default()
+        };
+        gameplay.set_difficulty(difficulty);
+        gameplay.rules()
+    }
+
+    /// The four shares of damage and the switch, for a character's file.
+    pub fn to_text(self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.weapon_damage,
+            self.power_damage,
+            self.companion_damage,
+            self.enemy_damage,
+            u8::from(self.abilities_by_level)
+        )
+    }
+
+    /// `None` for a line that is not whole.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let numbers: Vec<u32> = text
+            .split_whitespace()
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        let [weapon, power, companion, enemies, by_level] = numbers[..] else {
+            return None;
+        };
+        let share = |percent: u32| damage_share(percent as f32);
+        Some(Self {
+            weapon_damage: share(weapon),
+            power_damage: share(power),
+            companion_damage: share(companion),
+            enemy_damage: share(enemies),
+            abilities_by_level: by_level != 0,
+        })
+    }
 }
 
 /// The lowest and highest value of each number in [`GamepadMenus`].
@@ -1079,6 +1201,43 @@ impl PadSymbols {
     }
 }
 
+/// What the ring of windows does when its button is let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowRingStyle {
+    /// Without a choice the ring stays open, and A opens a window.
+    #[default]
+    StayOpen,
+    /// The ring always closes. It opens the window that the player points at,
+    /// and none if the player points at the middle.
+    HoldAndRelease,
+}
+
+impl WindowRingStyle {
+    pub const ALL: [Self; 2] = [Self::StayOpen, Self::HoldAndRelease];
+
+    /// The name in `gameplay.txt`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StayOpen => "stay_open",
+            Self::HoldAndRelease => "hold_and_release",
+        }
+    }
+
+    /// The name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StayOpen => "Stay Open",
+            Self::HoldAndRelease => "Hold and Release",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key().eq_ignore_ascii_case(key))
+    }
+}
+
 /// The player's choices for menus on a gamepad.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadMenus {
@@ -1097,6 +1256,7 @@ pub struct GamepadMenus {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    pub window_ring: WindowRingStyle,
 }
 
 impl Default for GamepadMenus {
@@ -1109,6 +1269,7 @@ impl Default for GamepadMenus {
             symbols: PadSymbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            window_ring: WindowRingStyle::StayOpen,
         }
     }
 }
@@ -1117,7 +1278,7 @@ impl GamepadMenus {
     /// One line per setting, for the `gameplay.txt` file.
     fn to_text(self) -> String {
         format!(
-            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\n",
+            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_ring {}\n",
             u8::from(self.enabled),
             menu_number(self.repeat_delay, MENU_REPEAT_DELAY),
             menu_number(self.repeat_speed, MENU_REPEAT_SPEED),
@@ -1125,6 +1286,7 @@ impl GamepadMenus {
             self.symbols.key(),
             u8::from(self.swap_a_and_b),
             u8::from(self.hint_bar),
+            self.window_ring.key(),
         )
     }
 
@@ -1155,6 +1317,9 @@ impl GamepadMenus {
             }
             "gamepad_menu_swap_a_b" => switch(&mut self.swap_a_and_b),
             "gamepad_menu_hints" => switch(&mut self.hint_bar),
+            "gamepad_menu_ring" => {
+                self.window_ring = WindowRingStyle::from_key(value).unwrap_or(self.window_ring);
+            }
             _ => return false,
         }
         true
@@ -1198,6 +1363,12 @@ pub struct Gameplay {
     pub bolt_jolts: bool,
     /// When true, a body or chest that holds loot shows a beam of light.
     pub loot_beams: bool,
+    /// When true, the words of the reply that the player points at in a
+    /// conversation are gold.
+    pub reply_highlight: bool,
+    /// When true, a reply that gives light or dark side points has the sign of
+    /// that side.
+    pub reply_signs: bool,
     /// When true, a blaster bolt is drawn round and not as a flat strip.
     pub round_bolts: bool,
     /// The damage of the player's weapon attacks, in percent.
@@ -1206,6 +1377,11 @@ pub struct Gameplay {
     pub power_damage: u32,
     /// The damage enemies deal to the player's side, in percent.
     pub enemy_damage: u32,
+    /// The damage companions and other allies deal to enemies, in percent.
+    pub companion_damage: u32,
+    /// When true, a character has the abilities of their level and learns the
+    /// rest by levelling, as in SWTOR. When false, they have them all at once.
+    pub abilities_by_level: bool,
     /// When true, the tactical style goes on with the basic attack while
     /// nothing is lined up.
     pub tactical_auto_attack: bool,
@@ -1262,10 +1438,21 @@ pub struct Gameplay {
     pub action_free_orbit_ooc: bool,
     /// Ground-targeted ability placement mode in Action Mode.
     pub quick_cast_ground: QuickCastGround,
+    /// Whether damage and healing show as floating combat text.
+    pub flytext: bool,
+    /// The size of that text, from 0.5 to 2.
+    pub flytext_scale: f32,
     /// When true, double-tapping WASD performs Roll Dodge in Action Mode.
     pub action_double_tap_dodge: bool,
-    /// When true, holding Attack repeats Light Attacks instead of charging Heavy Attacks.
-    pub action_hold_repeat_light: bool,
+    /// When true, one press of Attack makes one swing of a melee character's
+    /// basic attack, and holding Attack makes all of them.
+    pub action_one_swing_per_press: bool,
+    /// When true, the movement keys held as a melee swing starts choose which
+    /// way it goes.
+    pub action_directional_swings: bool,
+    /// When true, a melee swing in the action camera hurts every enemy that the
+    /// weapon touches, and not only the target.
+    pub action_blade_sweep: bool,
     /// Action bar layout preference.
     pub action_bar_style: ActionBarStyle,
     /// Action Mode center reticle opacity (`0.1` to `1.0`).
@@ -1298,6 +1485,12 @@ pub struct Gameplay {
     pub nameplate_health_only_damaged: bool,
     /// How menus work with a gamepad.
     pub gamepad_menus: GamepadMenus,
+    /// The size of the windows (the map, the bag, the mission log), in percent
+    /// of their normal size, or 0 to follow the HUD's scale.
+    pub menu_scale: u32,
+    /// When true, every window except the Options menu shows a size bar beside
+    /// its close button.
+    pub window_size_bars: bool,
     /// The last question about the look that the player answered, or 0. No
     /// Default button changes it. See [`LOOK_CHOICE`].
     pub look_choice: u32,
@@ -1324,10 +1517,14 @@ impl Default for Gameplay {
             random_flurry: false,
             bolt_jolts: false,
             loot_beams: true,
+            reply_highlight: false,
+            reply_signs: true,
             round_bolts: true,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
             enemy_damage: DEFAULT_DAMAGE_SHARE,
+            companion_damage: DEFAULT_DAMAGE_SHARE,
+            abilities_by_level: true,
             tactical_auto_attack: true,
             tactical_quickbars: false,
             tactical_swap_corners: false,
@@ -1356,8 +1553,12 @@ impl Default for Gameplay {
             action_dynamic_fov: true,
             action_free_orbit_ooc: false,
             quick_cast_ground: QuickCastGround::Off,
+            flytext: true,
+            flytext_scale: 1.0,
             action_double_tap_dodge: true,
-            action_hold_repeat_light: false,
+            action_one_swing_per_press: false,
+            action_directional_swings: false,
+            action_blade_sweep: false,
             action_bar_style: ActionBarStyle::FullSwtor,
             action_reticle_opacity: 0.9,
             action_interact_prompt: true,
@@ -1374,6 +1575,8 @@ impl Default for Gameplay {
             nameplate_enemy_health_bar: true,
             nameplate_health_only_damaged: false,
             gamepad_menus: GamepadMenus::default(),
+            menu_scale: 0,
+            window_size_bars: false,
             look_choice: 0,
             graphics: Graphics::default(),
         }
@@ -1412,6 +1615,57 @@ impl Gameplay {
             ActionRule::Headshots => &mut self.action_headshots,
         };
         *switch = on;
+    }
+
+    /// The difficulty the damage sliders are set to.
+    pub fn difficulty(&self) -> Difficulty {
+        Difficulty::ALL
+            .into_iter()
+            .find(|d| {
+                d.shares().is_some_and(|(own, enemies)| {
+                    self.weapon_damage == own
+                        && self.power_damage == own
+                        && self.companion_damage == own
+                        && self.enemy_damage == enemies
+                })
+            })
+            .unwrap_or(Difficulty::Custom)
+    }
+
+    /// Sets the damage sliders to `difficulty`. `Custom` leaves them alone.
+    pub fn set_difficulty(&mut self, difficulty: Difficulty) {
+        if let Some((own, enemies)) = difficulty.shares() {
+            self.weapon_damage = own;
+            self.power_damage = own;
+            self.companion_damage = own;
+            self.enemy_damage = enemies;
+        }
+    }
+
+    /// The settings here that belong to the character being played.
+    pub fn rules(&self) -> Rules {
+        Rules {
+            weapon_damage: self.weapon_damage,
+            power_damage: self.power_damage,
+            companion_damage: self.companion_damage,
+            enemy_damage: self.enemy_damage,
+            abilities_by_level: self.abilities_by_level,
+        }
+    }
+
+    pub fn set_rules(&mut self, rules: Rules) {
+        let Rules {
+            weapon_damage,
+            power_damage,
+            companion_damage,
+            enemy_damage,
+            abilities_by_level,
+        } = rules;
+        self.weapon_damage = weapon_damage;
+        self.power_damage = power_damage;
+        self.companion_damage = companion_damage;
+        self.enemy_damage = enemy_damage;
+        self.abilities_by_level = abilities_by_level;
     }
 
     /// The preset whose rules are exactly the ones switched on now.
@@ -1697,23 +1951,42 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nreply_highlight {}\nreply_signs {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\ncompanion_damage {}\nabilities_by_level {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
             u8::from(self.bolt_jolts),
             u8::from(self.loot_beams),
+            u8::from(self.reply_highlight),
+            u8::from(self.reply_signs),
             u8::from(self.round_bolts),
             damage_share(self.weapon_damage as f32),
             damage_share(self.power_damage as f32),
             damage_share(self.enemy_damage as f32),
+            damage_share(self.companion_damage as f32),
+            u8::from(self.abilities_by_level),
             u8::from(self.action_ground_on_target),
             u8::from(self.ability_wheel),
             u8::from(self.ability_wheel_slow),
             u8::from(self.action_interact_covers),
         ));
+        if self.menu_scale > 0 {
+            rules.push_str(&format!(
+                "menu_scale {}\n",
+                menu_scale(self.menu_scale as f32)
+            ));
+        }
+        rules.push_str(&format!(
+            "flytext {}\nflytext_scale {:.2}\n",
+            u8::from(self.flytext),
+            self.flytext_scale.clamp(0.5, 2.0)
+        ));
+        rules.push_str(&format!(
+            "window_size_bars {}\n",
+            u8::from(self.window_size_bars)
+        ));
         if self.look_choice > 0 {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_one_swing_per_press {}\naction_directional_swings {}\naction_blade_sweep {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -1745,7 +2018,9 @@ impl Gameplay {
             u8::from(self.action_free_orbit_ooc),
             self.quick_cast_ground.key(),
             u8::from(self.action_double_tap_dodge),
-            u8::from(self.action_hold_repeat_light),
+            u8::from(self.action_one_swing_per_press),
+            u8::from(self.action_directional_swings),
+            u8::from(self.action_blade_sweep),
             self.action_bar_style.key(),
             self.action_reticle_opacity.clamp(0.1, 1.0),
             u8::from(self.action_interact_prompt),
@@ -1773,6 +2048,7 @@ impl Gameplay {
         let mut shadow_maps_saved = false;
         let mut preset_saved = false;
         let mut occlusion_saved = false;
+        let mut light_heavy_off = false;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(key), Some(value)) = (words.next(), words.next()) else {
@@ -1792,6 +2068,16 @@ impl Gameplay {
                 continue;
             }
             match key {
+                "menu_scale" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.menu_scale = menu_scale(v);
+                    }
+                }
+                "window_size_bars" => {
+                    out.window_size_bars = value == "1" || value == "true";
+                }
                 LOOK_CHOICE_KEY => {
                     if let Ok(v) = value.parse::<u32>() {
                         out.look_choice = v;
@@ -1799,8 +2085,10 @@ impl Gameplay {
                 }
                 "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
                 "loot_beams" => out.loot_beams = value == "1" || value == "true",
+                "reply_highlight" => out.reply_highlight = value == "1" || value == "true",
+                "reply_signs" => out.reply_signs = value == "1" || value == "true",
                 "round_bolts" => out.round_bolts = value == "1" || value == "true",
-                "weapon_damage" | "power_damage" | "enemy_damage" => {
+                "weapon_damage" | "power_damage" | "enemy_damage" | "companion_damage" => {
                     if let Ok(v) = value.parse::<f32>()
                         && v.is_finite()
                     {
@@ -1808,9 +2096,13 @@ impl Gameplay {
                         match key {
                             "weapon_damage" => out.weapon_damage = share,
                             "power_damage" => out.power_damage = share,
+                            "companion_damage" => out.companion_damage = share,
                             _ => out.enemy_damage = share,
                         }
                     }
+                }
+                "abilities_by_level" => {
+                    out.abilities_by_level = value == "1" || value == "true";
                 }
                 "ability_wheel" => out.ability_wheel = value == "1" || value == "true",
                 "ability_wheel_slow" => {
@@ -1945,8 +2237,25 @@ impl Gameplay {
                 "action_double_tap_dodge" => {
                     out.action_double_tap_dodge = value == "1" || value == "true";
                 }
-                "action_hold_repeat_light" => {
-                    out.action_hold_repeat_light = value == "1" || value == "true";
+                "action_directional_swings" => {
+                    out.action_directional_swings = value == "1" || value == "true";
+                }
+                "action_blade_sweep" => {
+                    out.action_blade_sweep = value == "1" || value == "true";
+                }
+                "action_one_swing_per_press" => {
+                    out.action_one_swing_per_press = value == "1" || value == "true";
+                }
+                // An option of older versions. It made Light and heavy attacks do
+                // nothing.
+                "action_hold_repeat_light" => light_heavy_off = value == "1" || value == "true",
+                "flytext" => out.flytext = value == "1" || value == "true",
+                "flytext_scale" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.flytext_scale = v.clamp(0.5, 2.0);
+                    }
                 }
                 "action_bar_style" => {
                     if let Some(s) = ActionBarStyle::from_key(value) {
@@ -2001,6 +2310,9 @@ impl Gameplay {
                 }
                 _ => {}
             }
+        }
+        if light_heavy_off {
+            out.action_light_heavy = false;
         }
         // A file from before the shadow map options keeps the map size and
         // cascades its shadow quality preset gave.
@@ -2067,10 +2379,6 @@ pub struct SubtitleStyle {
     pub background: f32,
     /// Index into [`SPEAKER_COLOURS`].
     pub speaker: usize,
-    /// Opt-in shader-side character sharpening during conversations.
-    pub conversation_sharpen: bool,
-    /// Opt-in CPU-side 2x character texture upscaling.
-    pub character_upscale_2x: bool,
     /// Index into [`SKIN_NORMAL_STRENGTH`].
     pub skin_normal_strength: usize,
 }
@@ -2085,8 +2393,6 @@ impl Default for SubtitleStyle {
             scale: 1.0,
             background: 0.0,
             speaker: 0,
-            conversation_sharpen: false,
-            character_upscale_2x: false,
             skin_normal_strength: 0,
         }
     }
@@ -2118,13 +2424,11 @@ impl SubtitleStyle {
     /// One line per setting, for the `subtitles.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "above {}\nscale {:.2}\nbackground {:.2}\nspeaker {}\nconversation_sharpen {}\ncharacter_upscale_2x {}\nskin_normal_strength {}\n",
+            "above {}\nscale {:.2}\nbackground {:.2}\nspeaker {}\nskin_normal_strength {}\n",
             u8::from(self.above),
             self.scale,
             self.background,
             self.speaker,
-            u8::from(self.conversation_sharpen),
-            u8::from(self.character_upscale_2x),
             self.skin_normal_strength,
         )
     }
@@ -2154,12 +2458,6 @@ impl SubtitleStyle {
                     if let Ok(v) = value.parse::<usize>() {
                         out.speaker = v.min(SPEAKER_COLOURS.len() - 1);
                     }
-                }
-                "conversation_sharpen" => {
-                    out.conversation_sharpen = value == "1" || value == "true";
-                }
-                "character_upscale_2x" => {
-                    out.character_upscale_2x = value == "1" || value == "true";
                 }
                 "skin_normal_strength" => {
                     if let Ok(v) = value.parse::<usize>() {
@@ -2197,6 +2495,11 @@ impl CombatStyle {
         }
     }
 
+    /// The word for the style in the file of the interface presets.
+    pub fn key(self) -> String {
+        self.name().to_ascii_lowercase()
+    }
+
     /// The style of that name in any case, as `style.txt` and the options
     /// keep it; SWTOR's own for anything else.
     pub fn from_name(name: &str) -> Self {
@@ -2221,6 +2524,36 @@ impl CombatStyle {
             Self::Action => ["keyboard_action.txt", "gamepad_action.txt"],
             Self::Tactical => ["keyboard_tactical.txt", "gamepad_tactical.txt"],
         }
+    }
+}
+
+/// The window scale's range, in percent.
+pub const MENU_SCALE_MIN: u32 = 50;
+pub const MENU_SCALE_MAX: u32 = 200;
+
+/// `percent` as the window scale allows it. 0 follows the HUD's scale.
+pub fn menu_scale(percent: f32) -> u32 {
+    if percent < 1.0 {
+        return 0;
+    }
+    percent
+        .round()
+        .clamp(MENU_SCALE_MIN as f32, MENU_SCALE_MAX as f32) as u32
+}
+
+/// The size the player wants for a window, `1.0` for its normal one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WantedSize {
+    pub now: f32,
+    /// The size all windows have. The window has it too, unless the player gave
+    /// it one of its own.
+    pub usual: f32,
+}
+
+impl From<f32> for WantedSize {
+    /// The size all windows have, for a window without one of its own.
+    fn from(usual: f32) -> Self {
+        Self { now: usual, usual }
     }
 }
 
@@ -2249,8 +2582,17 @@ pub struct Menu {
     pub hud_profiles: Vec<String>,
     /// Index into [`Menu::hud_profiles`].
     pub hud_profile: usize,
+    /// The one that the combat styles without a layout of their own use. It is
+    /// an index into [`Menu::hud_profiles`] too.
+    pub hud_shared_profile: usize,
+    /// The layouts that the player chose for single combat styles, by
+    /// [`CombatStyle::key`]. One of them can be missing from
+    /// [`Menu::hud_profiles`].
+    pub hud_style_profiles: std::collections::BTreeMap<String, String>,
     /// GlobalScale for the SWTOR HUD (`0.0` means `1.0` default).
     pub hud_scale: f32,
+    /// The windows that have a size of their own.
+    pub window_sizes: crate::window_sizes::WindowSizes,
 }
 
 /// What a navigation did, for the viewer.
@@ -2316,6 +2658,25 @@ impl Menu {
             self.hud_scale
         }
     }
+
+    /// The size the player wants for `window`, `1.0` for its normal one: its
+    /// own, or the one all windows have.
+    pub fn window_size(&self, window: &str) -> WantedSize {
+        let usual = self.menu_scale_value();
+        WantedSize {
+            now: self.window_sizes.get(window).unwrap_or(usual),
+            usual,
+        }
+    }
+
+    /// The scale of the windows, `1.0` for their normal size.
+    pub fn menu_scale_value(&self) -> f32 {
+        match self.gameplay.menu_scale {
+            0 => self.hud_scale_value(),
+            percent => menu_scale(percent as f32) as f32 / 100.0,
+        }
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.awaiting = None;
@@ -2631,22 +2992,6 @@ impl Menu {
                             .rem_euclid(n as isize)
                             as usize;
                     }
-                    Row::ConversationSharpen => {
-                        self.subtitle.conversation_sharpen = !self.subtitle.conversation_sharpen;
-                        self.note = if self.subtitle.conversation_sharpen {
-                            "Conversation character sharpen on.".into()
-                        } else {
-                            "Conversation character sharpen off.".into()
-                        };
-                    }
-                    Row::CharacterUpscale2x => {
-                        self.subtitle.character_upscale_2x = !self.subtitle.character_upscale_2x;
-                        self.note = if self.subtitle.character_upscale_2x {
-                            "Character 2x texture upscale on (conversations and creator).".into()
-                        } else {
-                            "Character 2x texture upscale off.".into()
-                        };
-                    }
                     Row::SkinNormalStrength => {
                         let n = SKIN_NORMAL_STRENGTH.len();
                         self.subtitle.skin_normal_strength =
@@ -2800,17 +3145,34 @@ impl Menu {
                             }
                         );
                     }
-                    Row::ActionHoldRepeatLight => {
-                        self.gameplay.action_hold_repeat_light =
-                            !self.gameplay.action_hold_repeat_light;
-                        self.note = format!(
-                            "Hold to repeat light attack: {}.",
-                            if self.gameplay.action_hold_repeat_light {
-                                "On"
-                            } else {
-                                "Off"
-                            }
-                        );
+                    Row::ActionDirectionalSwings => {
+                        self.gameplay.action_directional_swings =
+                            !self.gameplay.action_directional_swings;
+                        self.note = if self.gameplay.action_directional_swings {
+                            "The movement keys choose which way a melee swing goes."
+                        } else {
+                            "Melee swings come in SWTOR's own order."
+                        }
+                        .into();
+                    }
+                    Row::ActionBladeSweep => {
+                        self.gameplay.action_blade_sweep = !self.gameplay.action_blade_sweep;
+                        self.note = if self.gameplay.action_blade_sweep {
+                            "A melee swing hurts every enemy that the weapon touches."
+                        } else {
+                            "A melee swing hurts its target."
+                        }
+                        .into();
+                    }
+                    Row::ActionOneSwingPerPress => {
+                        self.gameplay.action_one_swing_per_press =
+                            !self.gameplay.action_one_swing_per_press;
+                        self.note = if self.gameplay.action_one_swing_per_press {
+                            "Each click makes one melee swing. Hold the button for all of them."
+                        } else {
+                            "Each click makes every swing of a melee attack."
+                        }
+                        .into();
                     }
                     Row::ActionBarStyle => {
                         self.gameplay.action_bar_style = self.gameplay.action_bar_style.toggle();
@@ -2907,8 +3269,6 @@ impl Menu {
                 | Row::AutoTargetClosest
                 | Row::GodMode
                 | Row::Autoplay
-                | Row::ConversationSharpen
-                | Row::CharacterUpscale2x
                 | Row::SkinNormalStrength
                 | Row::AbilityWheel
                 | Row::AbilityWheelSlow
@@ -2920,7 +3280,9 @@ impl Menu {
                 | Row::ActionFreeOrbitOoc
                 | Row::QuickCastGround
                 | Row::ActionDoubleTapDodge
-                | Row::ActionHoldRepeatLight
+                | Row::ActionOneSwingPerPress
+                | Row::ActionDirectionalSwings
+                | Row::ActionBladeSweep
                 | Row::ActionBarStyle
                 | Row::ActionInteractPrompt
                 | Row::ActionInteractCovers
@@ -2971,7 +3333,7 @@ impl Menu {
             return false;
         };
         let (i, when, action) = match source {
-            Source::Pad(_) => (
+            Source::Pad(_) | Source::PadHold(_) => (
                 PAD,
                 profiles[PAD].chord_for(&source, held),
                 self.pad_action(keys, pad),
@@ -3134,14 +3496,6 @@ impl Menu {
                 format!("{:.0}%", self.subtitle.background * 100.0),
             ),
             Row::SpeakerColour => ("Speaker colour".into(), self.subtitle.speaker_name().into()),
-            Row::ConversationSharpen => (
-                "Conversation sharpen".into(),
-                on_off(self.subtitle.conversation_sharpen).into(),
-            ),
-            Row::CharacterUpscale2x => (
-                "Character 2x upscale".into(),
-                on_off(self.subtitle.character_upscale_2x).into(),
-            ),
             Row::SkinNormalStrength => (
                 "Skin normal strength".into(),
                 self.subtitle.skin_normal_strength_name().into(),
@@ -3207,9 +3561,17 @@ impl Menu {
                 "Double-tap to dodge".into(),
                 on_off(self.gameplay.action_double_tap_dodge).into(),
             ),
-            Row::ActionHoldRepeatLight => (
-                "Hold to repeat light".into(),
-                on_off(self.gameplay.action_hold_repeat_light).into(),
+            Row::ActionDirectionalSwings => (
+                "Directional melee swings".into(),
+                on_off(self.gameplay.action_directional_swings).into(),
+            ),
+            Row::ActionBladeSweep => (
+                "Swings hit every enemy".into(),
+                on_off(self.gameplay.action_blade_sweep).into(),
+            ),
+            Row::ActionOneSwingPerPress => (
+                "One melee swing per click".into(),
+                on_off(self.gameplay.action_one_swing_per_press).into(),
             ),
             Row::ActionBarStyle => (
                 "Action bar style".into(),
@@ -3330,37 +3692,48 @@ pub fn source_name(s: &Source) -> String {
             P::DPadRight => "D-pad right",
         }
         .into(),
+        Source::PadHold(b) => format!("{} held", source_name(&Source::Pad(*b))),
     }
 }
 
 /// What an action is bound to in a profile, short.
 pub fn bound(p: &Profile, a: Action) -> String {
-    let mut v: Vec<String> = p
+    let names = bound_as(p, a, source_name);
+    if names.is_empty() {
+        "-".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The keys and buttons of an action, as `name` calls them. Their order is the
+/// one of [`bound`] whatever the names are.
+pub fn bound_as(p: &Profile, a: Action, name: impl Fn(&Source) -> String) -> Vec<String> {
+    let mut binds: Vec<&Binding> = p
         .binds
         .iter()
         .filter(|(_, x)| **x == a)
-        .map(|(b, _)| {
-            let src = source_name(&b.source);
-            let mut name = String::new();
-            for (held, modifier) in [
-                (b.when.lt, "LT+"),
-                (b.when.rt, "RT+"),
-                (b.when.lb, "LB+"),
-                (b.when.rb, "RB+"),
-            ] {
-                if held {
-                    name.push_str(modifier);
-                }
-            }
-            name + &src
-        })
+        .map(|(b, _)| b)
         .collect();
-    v.sort();
-    if v.is_empty() {
-        "-".into()
-    } else {
-        v.join(", ")
+    binds.sort_by_cached_key(|b| binding_name(b, source_name));
+    binds.iter().map(|b| binding_name(b, &name)).collect()
+}
+
+/// A key or button with the ones that have to be held for it, such as `LT+A`.
+fn binding_name(b: &Binding, name: impl Fn(&Source) -> String) -> String {
+    use crate::PadButton as P;
+    let held = [
+        (b.when.lt, P::LeftTrigger),
+        (b.when.rt, P::RightTrigger),
+        (b.when.lb, P::LeftBumper),
+        (b.when.rb, P::RightBumper),
+    ];
+    let mut out = String::new();
+    for (_, button) in held.into_iter().filter(|(held, _)| *held) {
+        out += &name(&Source::Pad(button));
+        out.push('+');
     }
+    out + &name(&b.source)
 }
 
 #[cfg(test)]
@@ -3401,6 +3774,32 @@ mod tests {
     }
 
     #[test]
+    fn a_difficulty_sets_the_damage_sliders_and_is_read_back_from_them() {
+        let mut g = Gameplay::default();
+        assert_eq!(g.difficulty(), Difficulty::Normal);
+        for d in Difficulty::ALL {
+            g.set_difficulty(d);
+            let now = if d == Difficulty::Custom {
+                Difficulty::Master
+            } else {
+                d
+            };
+            assert_eq!(g.difficulty(), now, "{}", d.name());
+            // The sliders allow every one of them, and the file keeps it.
+            assert_eq!(Gameplay::from_text(&g.to_text()).difficulty(), now);
+        }
+        g.enemy_damage = 180;
+        assert_eq!(g.difficulty(), Difficulty::Custom);
+        // Each one is harder than the one before.
+        let shares: Vec<_> = Difficulty::ALL.iter().filter_map(|d| d.shares()).collect();
+        assert!(
+            shares
+                .windows(2)
+                .all(|w| w[0].0 > w[1].0 && w[0].1 < w[1].1)
+        );
+    }
+
+    #[test]
     fn the_play_settings_round_trip_and_the_rows_change_them() {
         let saved = Gameplay {
             loadout: 1,
@@ -3415,10 +3814,14 @@ mod tests {
             random_flurry: true,
             bolt_jolts: true,
             loot_beams: false,
+            reply_highlight: true,
+            reply_signs: false,
             round_bolts: false,
             weapon_damage: 500,
             power_damage: 50,
             enemy_damage: 155,
+            companion_damage: 70,
+            abilities_by_level: false,
             tactical_auto_attack: false,
             tactical_quickbars: true,
             tactical_swap_corners: true,
@@ -3432,7 +3835,7 @@ mod tests {
         let odd = Gameplay::from_text("weapon_damage 9000\npower_damage 1\nenemy_damage NaN\n");
         assert_eq!(
             (odd.weapon_damage, odd.power_damage, odd.enemy_damage),
-            (500, 50, 100)
+            (500, DAMAGE_SHARE_MIN, 100)
         );
         assert_eq!(
             Gameplay::from_text("loadout trooper\ndiscipline tactics\n").discipline_key(),
@@ -3561,6 +3964,33 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_follow_the_hud_until_they_have_a_scale_of_their_own() {
+        let mut menu = Menu {
+            hud_scale: 1.25,
+            ..Menu::default()
+        };
+        assert_eq!(menu.menu_scale_value(), 1.25);
+        menu.gameplay.menu_scale = 90;
+        assert_eq!(menu.menu_scale_value(), 0.9);
+        assert_eq!(menu.hud_scale_value(), 1.25);
+        assert_eq!(Gameplay::from_text(&menu.gameplay.to_text()), menu.gameplay);
+        for (written, kept) in [("0", 0), ("20", 50), ("900", 200), ("NaN", 0), ("85", 85)] {
+            let g = Gameplay::from_text(&format!("menu_scale {written}\n"));
+            assert_eq!(g.menu_scale, kept, "{written}");
+        }
+    }
+
+    #[test]
+    fn the_per_window_size_bars_are_off_by_default() {
+        let mut g = Gameplay::default();
+        assert!(!g.window_size_bars);
+        g.window_size_bars = true;
+        assert_eq!(Gameplay::from_text(&g.to_text()), g);
+        assert!(Gameplay::from_text("window_size_bars true\n").window_size_bars);
+        assert!(!Gameplay::from_text("window_size_bars 0\n").window_size_bars);
+    }
+
+    #[test]
     fn the_look_is_asked_for_until_it_is_answered() {
         // A new player has no file, and a tester's file has no line.
         assert!(Gameplay::load(None, false).asks_for_look());
@@ -3605,6 +4035,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: WindowRingStyle::HoldAndRelease,
             };
             assert_eq!(Gameplay::load(Some(&g.to_text()), false), g);
         }
@@ -3626,7 +4057,7 @@ mod tests {
         assert_eq!(numbers(low), (0.1, 2.0, 0.2));
         assert_eq!(numbers(high), (1.0, 30.0, 2.0));
         let nonsense = read(
-            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_hints\n",
+            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_ring round\ngamepad_menu_hints\n",
         );
         assert_eq!(nonsense, GamepadMenus::default());
         assert_eq!(
@@ -3764,14 +4195,29 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_takes_the_names_of_another_gamepad() {
+        let mut pad = defaults(CombatStyle::Classic).1;
+        let slot = Action::Slot { bar: 1, slot: 0 };
+        let name = |source: &Source| match source {
+            Source::Pad(PadButton::South) => "Cross".into(),
+            Source::Pad(PadButton::LeftTrigger) => "L2".into(),
+            other => source_name(other),
+        };
+        assert_eq!(bound_as(&pad, slot, name), ["L2+Cross"]);
+        // The first one stays the first one.
+        pad.bind(Source::Pad(PadButton::North), Modifiers::NONE, slot);
+        assert_eq!(bound(&pad, slot), "LT+A, Y");
+        assert_eq!(bound_as(&pad, slot, name), ["L2+Cross", "Y"]);
+        assert!(bound_as(&pad, Action::AbilityWheel, name).is_empty());
+    }
+
+    #[test]
     fn subtitle_settings_round_trip_and_change() {
         let style = SubtitleStyle {
             above: false,
             scale: 1.3,
             background: 0.25,
             speaker: 2,
-            conversation_sharpen: true,
-            character_upscale_2x: true,
             skin_normal_strength: 2,
         };
         assert_eq!(SubtitleStyle::from_text(&style.to_text()), style);
@@ -4097,8 +4543,12 @@ mod tests {
             action_dynamic_fov: false,
             action_free_orbit_ooc: true,
             quick_cast_ground: QuickCastGround::Automatic,
+            flytext: false,
+            flytext_scale: 1.35,
             action_double_tap_dodge: false,
-            action_hold_repeat_light: true,
+            action_one_swing_per_press: true,
+            action_directional_swings: true,
+            action_blade_sweep: true,
             action_bar_style: ActionBarStyle::EsoDual5Plus1,
             action_reticle_opacity: 0.6,
             action_interact_prompt: false,
@@ -4108,6 +4558,12 @@ mod tests {
             ..Gameplay::default()
         };
         assert_eq!(Gameplay::from_text(&g.to_text()), g);
+
+        // The option that made light and heavy attacks do nothing is gone. Who had
+        // it on goes on without them.
+        let old = "action_hold_repeat_light 1\naction_light_heavy 1\n";
+        assert!(!Gameplay::from_text(old).action_light_heavy);
+        assert!(Gameplay::from_text("action_light_heavy 1\n").action_light_heavy);
 
         let mut p = profiles();
         let qc_idx = ROWS

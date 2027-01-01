@@ -1,3 +1,4 @@
+use crate::bitmap::bitmap_data::BitmapData;
 use crate::context::{RenderContext, UpdateContext};
 use crate::font::{DefaultFont, Font, FontType};
 use gc_arena::Mutation;
@@ -30,6 +31,11 @@ pub trait LayoutContext<'gc> {
         is_bold: bool,
         is_italic: bool,
     ) -> Vec<Font<'gc>>;
+
+    /// OpenHero patch: a picture from the host, for inside a line of text.
+    fn picture(&mut self, _address: &str) -> Option<BitmapData<'gc>> {
+        None
+    }
 
     /// Whether Scaleform load-order / leading behavior is enabled on this stage (FA-41).
     fn scaleform_load_order(&self) -> bool {
@@ -85,6 +91,11 @@ impl<'gc> LayoutContext<'gc> for UpdateContext<'gc> {
             self.renderer,
             self.gc_context,
         )
+    }
+
+    fn picture(&mut self, address: &str) -> Option<BitmapData<'gc>> {
+        let image = crate::external::host_image_with(self, address)?;
+        Some(BitmapData::from_host_image(self.gc_context, image))
     }
 
     fn scaleform_load_order(&self) -> bool {

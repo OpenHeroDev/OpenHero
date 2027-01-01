@@ -18,6 +18,8 @@ pub mod commands;
 pub mod conditions;
 #[path = "hydra/owner_wait.rs"]
 pub mod owner_wait;
+#[path = "hydra/owners.rs"]
+pub mod owners;
 #[path = "hydra/queues.rs"]
 pub mod queues;
 #[path = "hydra/scenes.rs"]
@@ -91,6 +93,24 @@ pub struct Thread {
     /// What asked for it ([`viewer::cause`]). It tells whether it belongs to
     /// the scene that is open.
     pub cause: u64,
+    /// Whether a condition before these actions could not be worked out. They
+    /// run all the same.
+    pub doubt: bool,
+}
+
+impl Thread {
+    /// Whether these actions belong to a character's own script, which goes on
+    /// beside everything else. One that fades the screen does not.
+    fn in_background(&self) -> bool {
+        self.ctx
+            .self_actor
+            .as_deref()
+            .is_some_and(actors::is_one_character)
+            && !self
+                .actions
+                .iter()
+                .any(|a| a.name.trim().to_ascii_lowercase().starts_with("fade "))
+    }
 }
 
 /// A fade under way: from one alpha/color to another over a time.
@@ -128,6 +148,8 @@ struct QueuedRun {
     /// and its events are the ones a callback timer calls.
     script: Option<String>,
     payload: QueuedPayload,
+    /// How long a list of actions waits before it starts, in seconds.
+    delay_s: f32,
     area: String,
     hold_player: bool,
     talk_object: Option<String>,
@@ -149,6 +171,17 @@ pub struct HydraRun {
     pub left: bool,
     pub hold_player: bool,
     pub timeout_override: Option<f32>,
+    /// The clock when the sequence under way began. The characters' own
+    /// scripts can keep the clock running for a long time before that.
+    pub began: f32,
+}
+
+impl HydraRun {
+    /// Whether a sequence of the player's is under way, such as an elevator
+    /// ride. The characters' own scripts run beside it and do not count.
+    pub fn busy(&self) -> bool {
+        self.threads.iter().any(|thread| !thread.in_background())
+    }
 }
 
 static PENDING: OnceLock<Mutex<Vec<QueuedRun>>> = OnceLock::new();
@@ -156,7 +189,19 @@ static MARKERS: OnceLock<Mutex<HashMap<String, Marker>>> = OnceLock::new();
 static FADE_ALPHA: AtomicU32 = AtomicU32::new(0);
 static PLACEABLE_STATE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_MESSAGES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-static ABILITY_QUEUE: OnceLock<Mutex<Vec<(String, Option<String>)>>> = OnceLock::new();
+static ABILITY_QUEUE: OnceLock<Mutex<Vec<AbilityRequest>>> = OnceLock::new();
+
+/// An ability that a script has somebody use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbilityRequest {
+    /// The ability's record.
+    pub ability: String,
+    /// The placed character who uses it ([`owners`]). `None` when the script
+    /// belongs to nobody who could.
+    pub caster: Option<String>,
+    /// Whom it is used on.
+    pub target: Option<String>,
+}
 
 fn pending() -> &'static Mutex<Vec<QueuedRun>> {
     PENDING.get_or_init(|| Mutex::new(Vec::new()))
@@ -170,7 +215,7 @@ fn system_messages() -> &'static Mutex<Vec<String>> {
     SYSTEM_MESSAGES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn ability_queue() -> &'static Mutex<Vec<(String, Option<String>)>> {
+fn ability_queue() -> &'static Mutex<Vec<AbilityRequest>> {
     ABILITY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -200,6 +245,7 @@ pub fn push_system_message(msg: String) {
 pub fn clear_area_state() {
     conditions::clear_condition_vars();
     actors::clear_area_registries();
+    owners::clear();
     timers::clear_all_timers();
     queues::clear_all_queues();
     if let Ok(mut msgs) = system_messages().lock() {
@@ -275,8 +321,8 @@ pub fn take_system_messages() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Drains queued `Use Ability` / `Execute Ability` requests `(ability_fqn, target_or_subject)`.
-pub fn take_ability_requests() -> Vec<(String, Option<String>)> {
+/// Drains the queued `Use Ability`, `Execute Ability` and `Area Cast` requests.
+pub fn take_ability_requests() -> Vec<AbilityRequest> {
     ability_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
@@ -329,18 +375,37 @@ pub fn enqueue_script_actions(
     talk_object: Option<String>,
     ctx: ActorContext,
 ) {
-    if actions.is_empty() {
+    let blocks = vec![(0.0, actions)];
+    enqueue_blocks(title, script, blocks, area, hold_player, talk_object, ctx);
+}
+
+/// Enqueues the action blocks of a script's group ([`group_action_slices`]).
+/// Each block starts at its own time, in seconds from now.
+pub fn enqueue_blocks(
+    title: &str,
+    script: Option<&str>,
+    blocks: Vec<(f32, Vec<Action>)>,
+    area: &str,
+    hold_player: bool,
+    talk_object: Option<String>,
+    ctx: ActorContext,
+) {
+    let Ok(mut q) = pending().lock() else {
         return;
-    }
-    if let Ok(mut q) = pending().lock() {
+    };
+    for (delay_s, actions) in blocks {
+        if actions.is_empty() {
+            continue;
+        }
         q.push(QueuedRun {
             title: title.to_string(),
             script: script.map(str::to_string),
             payload: QueuedPayload::Actions(actions),
+            delay_s,
             area: area.to_string(),
             hold_player,
-            talk_object,
-            ctx,
+            talk_object: talk_object.clone(),
+            ctx: ctx.clone(),
             depth: 0,
             cause: viewer::cause(),
         });
@@ -381,6 +446,7 @@ pub fn enqueue_event(
                 script: script.to_string(),
                 event: event.to_string(),
             },
+            delay_s: 0.0,
             area: area.to_string(),
             hold_player,
             talk_object: ctx.object_self.clone(),
@@ -472,6 +538,7 @@ pub fn select_group_with_ctx<'a>(
 
 /// Selects one or more groups of `event` according to three-valued condition
 /// logic, `hydFireAllPassingBlocks`, and `hydConditionWeight` weighted random draw.
+/// A condition that cannot be worked out does not keep a script from running.
 pub fn select_groups_with_ctx<'a>(
     script: &Script,
     event: &'a hydra::Event,
@@ -481,7 +548,7 @@ pub fn select_groups_with_ctx<'a>(
         return event
             .groups
             .iter()
-            .filter(|g| conditions::eval_group_in_script(script, g, ctx) == Some(true))
+            .filter(|g| conditions::eval_group_in_script(script, g, ctx) != Some(false))
             .collect();
     }
 
@@ -516,6 +583,80 @@ pub fn select_groups_with_ctx<'a>(
             .collect();
     }
     fallback.into_iter().collect()
+}
+
+/// Whether one of the `groups` runs although a condition of it could not be
+/// worked out.
+fn in_doubt(script: &Script, groups: &[&hydra::Group], ctx: &EvalContext) -> bool {
+    groups
+        .iter()
+        .any(|g| conditions::eval_group_in_script(script, g, ctx).is_none())
+}
+
+/// How long the log keeps quiet about a change that a script makes again.
+const TOLD_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most changes the log remembers, after which it forgets them all.
+const MOST_TOLD: usize = 4096;
+
+/// Writes a line for an action that shows, hides or moves somebody, puts them
+/// on another side, or changes a mission. A script that does the same thing
+/// again and again, such as one with a timer, gets one line a minute.
+fn tell_change(thread: &Thread, action: &Action, name: &str, subject: Option<&str>) {
+    const CHANGES: [&str; 20] = [
+        "set active",
+        "activate",
+        "spawn",
+        "deactivate",
+        "despawn",
+        "set active and owned",
+        "deactivate dispensed encounter",
+        "set faction",
+        "force leash",
+        "reset encounter",
+        "teleport to",
+        "use move point",
+        "use walk path",
+        "walk to",
+        "run to",
+        "set quest state",
+        "set quest granted",
+        "set quest failed",
+        "set quest removed",
+        "set attack wave",
+    ];
+    if !CHANGES.contains(&name) {
+        return;
+    }
+    static TOLD: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+    let line = format!(
+        "scripts: {} ({}) on {}: {} {} {}{}",
+        thread.script_name.as_deref().unwrap_or("no script"),
+        thread.event.as_deref().unwrap_or("no event"),
+        thread.ctx.self_actor.as_deref().unwrap_or("nobody"),
+        action.name.trim(),
+        action.arg.trim(),
+        subject.unwrap_or(""),
+        if thread.doubt {
+            ", although a condition before it could not be worked out"
+        } else {
+            ""
+        },
+    );
+    let Ok(mut told) = TOLD.lock() else {
+        return;
+    };
+    let told = told.get_or_insert_default();
+    if told
+        .get(&line)
+        .is_some_and(|at| at.elapsed() < TOLD_AGAIN_AFTER)
+    {
+        return;
+    }
+    if told.len() >= MOST_TOLD {
+        told.clear();
+    }
+    info!("{line}");
+    told.insert(line, std::time::Instant::now());
 }
 
 /// Expands a selected [`hydra::Group`] into `(delay_offset_s, actions)` slices,
@@ -604,13 +745,17 @@ fn normalize_target(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn queue_ability_request(ability: &str, target: Option<String>) {
+fn queue_ability_request(ability: &str, caster: Option<String>, target: Option<String>) {
     let abl = ability.trim();
     if abl.is_empty() || abl.eq_ignore_ascii_case("<none>") {
         return;
     }
     if let Ok(mut q) = ability_queue().lock() {
-        q.push((abl.to_string(), target));
+        q.push(AbilityRequest {
+            ability: abl.to_string(),
+            caster,
+            target,
+        });
     }
 }
 
@@ -712,9 +857,12 @@ pub fn set_quest_state(world: &mut World, arg: &str) {
     });
 }
 
+/// `copy` is the one placed object of `target` that is meant, by its
+/// interactable id ([`object_use::named_copy`]). `None` means all of them.
 fn apply_placeable_state(
     world: &mut World,
     target: &str,
+    copy: Option<u64>,
     state: &str,
     script_name: Option<&str>,
     area: &str,
@@ -726,8 +874,16 @@ fn apply_placeable_state(
     }
     // An object's own transition script changes that one object only.
     let own = object_use::own_object_key(world, target, script_name, ctx);
-    let mut keys: Vec<String> = own.iter().cloned().collect();
-    if own.is_none()
+    let one = own.clone().or_else(|| {
+        let item = world
+            .get_resource::<Game>()?
+            .interactables
+            .iter()
+            .find(|item| Some(item.id) == copy)?;
+        Some(object_key(&item.record, item.id))
+    });
+    let mut keys: Vec<String> = one.iter().cloned().collect();
+    if one.is_none()
         && let Some(game) = world.get_resource::<Game>()
     {
         for item in &game.interactables {
@@ -757,7 +913,7 @@ fn apply_placeable_state(
     if let Some(mut pp) = world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>() {
         let lower = state_trimmed.to_ascii_lowercase();
         for entry in &mut pp.entries {
-            let meant = match &own {
+            let meant = match &one {
                 Some(key) => entry
                     .interactable_id
                     .is_some_and(|id| *key == object_key(&entry.record, id)),
@@ -787,7 +943,7 @@ fn apply_placeable_state(
             }
         }
     }
-    if own.is_some() {
+    if one.is_some() {
         // Other objects of the record may be in another state.
         object_use::tell_state_after_script(world, target);
     } else {
@@ -915,6 +1071,9 @@ pub fn run(world: &mut World) {
 
     let mut state = world.remove_resource::<HydraRun>();
     let mut deferred = Vec::new();
+    // No action runs between the events below, so they share one look at the
+    // area.
+    let mut around: Option<EvalContext> = None;
     for q in queued {
         if !q.area.is_empty() && q.area != here {
             continue;
@@ -926,13 +1085,14 @@ pub fn run(world: &mut World) {
         let depth = q.depth;
         let cause = q.cause;
         let mut event_name: Option<String> = None;
+        let mut doubt = false;
         let resolved_threads: Vec<(f32, Vec<Action>, Option<String>)> = match q.payload {
             QueuedPayload::Actions(actions) => {
                 let kept: Vec<Action> = actions.into_iter().filter(|a| !a.ignored).collect();
                 if kept.is_empty() {
                     Vec::new()
                 } else {
-                    vec![(0.0, kept, q.script.clone())]
+                    vec![(q.delay_s, kept, q.script.clone())]
                 }
             }
             QueuedPayload::ScriptEvent {
@@ -954,9 +1114,32 @@ pub fn run(world: &mut World) {
                     continue;
                 }
                 event_name = Some(ev.name.clone());
-                let eval_ctx = EvalContext::from_world(world, ctx.clone());
+                // Most events of characters ask at most who fights. Reading
+                // the whole area for each of them would cost too much.
+                let asks = ev.groups.iter().any(|g| {
+                    g.conditions
+                        .iter()
+                        .any(|c| !c.ignored && !c.op.trim().eq_ignore_ascii_case("Is In Combat"))
+                });
+                let mut nothing = EvalContext {
+                    in_combat: world
+                        .get_resource::<Game>()
+                        .and_then(|g| g.world.unit(sim::demo::PLAYER))
+                        .is_some_and(|player| player.in_combat),
+                    ..Default::default()
+                };
+                let eval_ctx = if asks {
+                    around.get_or_insert_with(|| {
+                        EvalContext::from_world(world, ActorContext::default())
+                    })
+                } else {
+                    &mut nothing
+                };
+                eval_ctx.actor_ctx = ctx.clone();
                 let shared = object_use::tell_own_state(world, &ctx);
-                let groups = select_groups_with_ctx(&loaded, ev, &eval_ctx);
+                let groups = select_groups_with_ctx(&loaded, ev, eval_ctx);
+                doubt = in_doubt(&loaded, &groups, eval_ctx);
+                let groups = owners::without_scenes(ctx.self_actor.as_deref(), &ev.name, groups);
                 if let Some((record, state)) = shared {
                     actors::set_actor_state(&record, &state);
                 }
@@ -973,8 +1156,7 @@ pub fn run(world: &mut World) {
             let initial_target = ctx.current.clone();
             match &mut state {
                 Some(active) if active.area == here && !active.left => {
-                    active.hold_player |= hold_player;
-                    active.threads.push(Thread {
+                    let thread = Thread {
                         actions,
                         next: 0,
                         wait_until: active.clock + delay_s,
@@ -985,7 +1167,14 @@ pub fn run(world: &mut World) {
                         ctx: ctx.clone(),
                         depth,
                         cause,
-                    });
+                        doubt,
+                    };
+                    if !thread.in_background() && !active.busy() {
+                        active.began = active.clock;
+                        active.title = title.clone();
+                    }
+                    active.hold_player |= hold_player;
+                    active.threads.push(thread);
                 }
                 _ => {
                     state = Some(HydraRun {
@@ -1001,6 +1190,7 @@ pub fn run(world: &mut World) {
                             ctx: ctx.clone(),
                             depth,
                             cause,
+                            doubt,
                         }],
                         clock: 0.0,
                         fade: Fade {
@@ -1015,6 +1205,7 @@ pub fn run(world: &mut World) {
                         left: false,
                         hold_player,
                         timeout_override: None,
+                        began: 0.0,
                     });
                 }
             }
@@ -1108,6 +1299,12 @@ pub fn run(world: &mut World) {
                 thread.script_name.as_deref(),
             );
 
+            tell_change(
+                thread,
+                &action,
+                &name,
+                resolved_subj.as_deref().or(raw_subj),
+            );
             match name.as_str() {
                 "wait" => thread.wait_until = now + seconds(),
                 "fade to black" | "fade from black" => {
@@ -1276,13 +1473,15 @@ pub fn run(world: &mut World) {
                     // Propagate instigator, phase_owner, effect_target, current; target becomes new self.
                     let mut child_ctx = thread.ctx.clone();
                     if let Some(new_self) = resolved_subj.clone() {
-                        child_ctx.self_actor = Some(new_self);
+                        let one = owners::only_one(&new_self, &script.name);
+                        child_ctx.self_actor = Some(one.unwrap_or(new_self));
                     }
                     child_ctx.current = thread.target.clone().or(child_ctx.current);
                     let eval_ctx = EvalContext::from_world(world, child_ctx.clone());
                     if let Some(ev) = find_script_event(&script, &event) {
                         let shared = object_use::tell_own_state(world, &child_ctx);
                         let groups = select_groups_with_ctx(&script, ev, &eval_ctx);
+                        let doubt = thread.doubt || in_doubt(&script, &groups, &eval_ctx);
                         if let Some((record, state)) = shared {
                             actors::set_actor_state(&record, &state);
                         }
@@ -1303,12 +1502,13 @@ pub fn run(world: &mut World) {
                                     ctx: child_ctx.clone(),
                                     depth: thread.depth + 1,
                                     cause: thread.cause,
+                                    doubt,
                                 });
                             }
                         }
                     }
                 }
-                "play conversation" | "play ambush conversation" | "play transmission" => {
+                "play conversation" | "play ambush conversation" => {
                     let subj = resolved_subj.as_deref().or(raw_subj);
                     play_conversation_action(
                         world,
@@ -1317,6 +1517,12 @@ pub fn run(world: &mut World) {
                         thread.talk_object.as_deref(),
                     );
                 }
+                // A transmission names one line of a conversation. It is heard
+                // over the comlink, and the player goes on playing.
+                "play transmission" => queues::push_audio(queues::AudioCommand::PlayTransmission {
+                    line: action.arg.trim().to_string(),
+                    speaker: resolved_subj,
+                }),
                 "set active" | "activate" | "spawn" => {
                     let target = resolved_subj
                         .as_deref()
@@ -1342,6 +1548,7 @@ pub fn run(world: &mut World) {
                     if object_use::request_transition(
                         world,
                         resolved_subj.as_deref().or(raw_subj).unwrap_or(""),
+                        object_use::named_copy(world, action.subject.as_ref()),
                         &action.arg,
                         (thread.script_name.as_deref(), thread.event.as_deref()),
                         &here,
@@ -1349,9 +1556,11 @@ pub fn run(world: &mut World) {
                     ) => {}
                 "set state" | "set dynamic placeable state" | "transition to state" => {
                     let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
+                    let copy = object_use::named_copy(world, action.subject.as_ref());
                     apply_placeable_state(
                         world,
                         target,
+                        copy,
                         &action.arg,
                         thread.script_name.as_deref(),
                         &here,
@@ -1370,8 +1579,13 @@ pub fn run(world: &mut World) {
                     thread.ctx.current = resolved;
                 }
                 "use ability" | "execute ability" | "area cast" => {
-                    let target = resolved_subj.or_else(|| thread.target.clone());
-                    queue_ability_request(&action.arg, target);
+                    // A placed character uses its ability itself, on its target.
+                    let (caster, subject): (Option<String>, Option<String>) = match resolved_subj {
+                        Some(who) if actors::is_one_character(&who) => (Some(who), None),
+                        other => (None, other),
+                    };
+                    let target = subject.or_else(|| thread.target.clone());
+                    queue_ability_request(&action.arg, caster, target);
                 }
                 "broadcast string" => {
                     let raw = action.arg.trim();
@@ -1446,9 +1660,13 @@ pub fn run(world: &mut World) {
         return;
     }
     let max_run = state.timeout_override.unwrap_or(LONGEST_RUN_S);
-    let done = threads.is_empty() || (state.hold_player && now > max_run);
+    let ran = now - state.began;
+    let (background, sequence): (Vec<Thread>, Vec<Thread>) =
+        threads.into_iter().partition(Thread::in_background);
+    let done = sequence.is_empty() || (state.hold_player && ran > max_run);
+    let mut threads = background;
     if done {
-        if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 {
+        if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 && ran <= max_run + 1.0 {
             state.fade = Fade {
                 from: state.fade.alpha(now),
                 to: 0.0,
@@ -1456,7 +1674,7 @@ pub fn run(world: &mut World) {
                 seconds: RECOVER_FADE_S,
                 color: state.fade.color,
             };
-            state.threads = vec![Thread {
+            threads.push(Thread {
                 actions: vec![Action {
                     name: "Wait".into(),
                     arg: RECOVER_FADE_S.to_string(),
@@ -1471,20 +1689,35 @@ pub fn run(world: &mut World) {
                 ctx: ActorContext::default(),
                 depth: 0,
                 cause: viewer::next_cause(),
-            }];
-            if now <= max_run + 1.0 {
+                doubt: false,
+            });
+            state.threads = threads;
+            world.insert_resource(state);
+            return;
+        }
+        if state.fade.alpha(now) <= 0.0 || ran > max_run + 1.0 {
+            set_fade_alpha(0.0);
+            if state.hold_player {
+                info!("hydra_runner: {} done after {ran:.1} s", state.title);
+            }
+            if !threads.is_empty() {
+                // The characters' scripts go on without the sequence.
+                state.hold_player = false;
+                state.timeout_override = None;
+                state.fade = Fade {
+                    from: 0.0,
+                    to: 0.0,
+                    start: now,
+                    seconds: 0.0,
+                    color: state.fade.color,
+                };
+                state.threads = threads;
                 world.insert_resource(state);
-            } else {
-                set_fade_alpha(0.0);
             }
             return;
         }
-        if state.fade.alpha(now) <= 0.0 || now > max_run + 1.0 {
-            set_fade_alpha(0.0);
-            info!("hydra_runner: {} done after {now:.1} s", state.title);
-            return;
-        }
     }
+    threads.extend(sequence);
     if state.hold_player {
         let coming = threads
             .iter()
@@ -2064,6 +2297,7 @@ mod tests {
         apply_placeable_state(
             &mut world,
             "plc.generic.door.impship_largedoor_basic",
+            None,
             "Open",
             None,
             "area1",
@@ -2125,7 +2359,15 @@ mod tests {
 
         let e0 = placeable_state_epoch();
         let ctx = ActorContext::default();
-        apply_placeable_state(&mut world, record, "Off", None, "4611686033507370314", &ctx);
+        apply_placeable_state(
+            &mut world,
+            record,
+            None,
+            "Off",
+            None,
+            "4611686033507370314",
+            &ctx,
+        );
         assert!(placeable_state_epoch() > e0);
         assert_eq!(
             world

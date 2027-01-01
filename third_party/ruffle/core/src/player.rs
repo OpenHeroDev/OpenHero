@@ -1146,6 +1146,14 @@ impl Player {
         self.renderer.invalidate_frame();
     }
 
+    /// OpenHero patch: looks for what is below the mouse, as after a move.
+    /// Something can come up below a mouse that lies still.
+    pub fn look_below_mouse(&mut self) {
+        if self.update_mouse_state(EnumSet::empty(), true, &mut false) {
+            self.needs_render = true;
+        }
+    }
+
     /// OpenHero patch: has the next `render` compare the stage with what was
     /// drawn last. Unlike `request_render`, it draws only what changed.
     pub fn ask_for_frame(&mut self) {
@@ -2283,6 +2291,11 @@ impl Player {
             };
 
             stage.render_viewport(&mut render_context);
+            // The letters drawn for the first time. (OpenHero patch.)
+            render_context
+                .library
+                .small_text()
+                .upload(render_context.renderer);
 
             #[cfg(feature = "egui")]
             {

@@ -142,7 +142,9 @@ fn next_id() -> TargetId {
 /// buttons lie too far to the side for the search to find them.
 fn above_bar(snap: &CcsSnapshot) -> Neighbour {
     match snap.step {
-        CcsStep::GameMode => Neighbour::To(mode_id(ccs::CAMPAIGN)),
+        CcsStep::GameMode => {
+            Neighbour::To(game_mode::Choice::AbilitiesByLevel(snap.abilities_by_level).id())
+        }
         CcsStep::Allegiance => Neighbour::To(faction_id(snap.faction)),
         CcsStep::Origin => Neighbour::To(style_id(snap.style)),
         CcsStep::Customize => Neighbour::Auto,
@@ -226,7 +228,7 @@ impl CreatorWindow<'_, '_> {
                 page: Some(page_name(step).into()),
                 own_stick: matches!(step, CcsStep::Origin | CcsStep::Customize),
                 has_tabs: true,
-                has_pages: false,
+                ..default()
             };
             targets.set_traits(ids::CHARACTER_CREATOR, traits);
         }
@@ -684,6 +686,7 @@ pub(crate) fn handle_input(
     mut ui_state: ResMut<CcsUiState>,
     nav_buttons: Query<(&Interaction, &NavButton), Changed<Interaction>>,
     mode_cards: Query<(&Interaction, &game_mode::GameModeCard), Changed<Interaction>>,
+    choices: Query<(&Interaction, &game_mode::Choice), Changed<Interaction>>,
     faction_cards: Query<(&Interaction, &allegiance::FactionButton), Changed<Interaction>>,
     origin_tiles: Query<(&Interaction, &origin::OriginTileButton), Changed<Interaction>>,
     style_tiles: Query<(&Interaction, &origin::StyleTileButton), Changed<Interaction>>,
@@ -720,6 +723,7 @@ pub(crate) fn handle_input(
     }
 
     game_mode::handle_game_mode_clicks(mode_cards);
+    game_mode::handle_choices(choices);
     allegiance::handle_allegiance_clicks(&time, &mut ui_state, faction_cards);
     origin::handle_origin_clicks(origin_tiles, style_tiles);
 

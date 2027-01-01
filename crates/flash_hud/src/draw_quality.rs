@@ -182,6 +182,14 @@ impl RedrawStats {
         now.duration_since(self.since) >= Self::EVERY
     }
 
+    /// Whether the redraws up to `now` cover so much that their cause is worth
+    /// finding: as much as the whole screen this many times a second.
+    fn are_costly(&self, now: Instant) -> bool {
+        const SCREENS_PER_SECOND: f64 = 5.0;
+        let seconds = now.duration_since(self.since).as_secs_f64().max(0.001);
+        self.covered / seconds >= SCREENS_PER_SECOND
+    }
+
     /// The log line for the time up to `now`, after which counting starts
     /// over.
     pub fn report(&mut self, name: &str, quality: StageQuality, now: Instant) -> String {
@@ -466,9 +474,13 @@ impl DrawQuality {
         }
         let now = Instant::now();
         if self.stats.is_due(now) {
+            let costly = self.stats.are_costly(now);
             eprintln!("{}", self.stats.report(self.name, self.current, now));
             if let Some(line) = self.cause.report(self.name) {
                 eprintln!("{line}");
+            }
+            if costly {
+                self.cause.look_into(now);
             }
         }
     }

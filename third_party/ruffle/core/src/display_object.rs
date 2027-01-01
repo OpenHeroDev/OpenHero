@@ -1176,7 +1176,8 @@ pub fn render_base<'gc>(
                     true,
                     PixelSnapping::Always, // cacheAsBitmap forces pixel snapping
                     region,
-                )
+                );
+                render_text_pictures(this, context);
             },
             &options,
         );
@@ -1196,7 +1197,10 @@ pub fn render_base<'gc>(
         apply_standard_mask_and_scroll(
             this,
             context,
-            |context| render_self_with_scaling_grid(this, context),
+            |context| {
+                render_self_with_scaling_grid(this, context);
+                render_text_pictures(this, context);
+            },
             &options,
         );
     }
@@ -1223,6 +1227,13 @@ pub fn render_base<'gc>(
 
     if options.apply_transform {
         context.transform_stack.pop();
+    }
+}
+
+/// OpenHero patch: draws the pictures inside a text field's text.
+fn render_text_pictures<'gc>(this: DisplayObject<'gc>, context: &mut RenderContext<'_, 'gc>) {
+    if let Some(field) = this.as_edit_text() {
+        field.render_pictures(context);
     }
 }
 

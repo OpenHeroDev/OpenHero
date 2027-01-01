@@ -277,23 +277,7 @@ pub(super) fn covers(o: &Overlay, x: f32, y: f32) -> bool {
 
 /// The key or button that ends the pause, for the device last used.
 fn resume_key(g: &crate::Game) -> String {
-    let pad = g.frame.last_device == input::Device::Gamepad;
-    let at = if pad {
-        input::options::PAD
-    } else {
-        input::options::KEYBOARD
-    };
-    g.mapper
-        .profiles
-        .get(at)
-        .and_then(|p| {
-            p.binds
-                .iter()
-                .filter(|(_, a)| **a == input::Action::TacticalPause)
-                .map(|(b, _)| input::options::source_name(&b.source))
-                .min()
-        })
-        .unwrap_or_default()
+    crate::action_hud::key_name(g, input::Action::TacticalPause).unwrap_or_default()
 }
 
 fn border_of(click: Click, hovered: bool) -> Color {

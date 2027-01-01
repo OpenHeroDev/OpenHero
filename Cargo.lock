@@ -5131,6 +5131,7 @@ dependencies = [
  "fmt_swtor",
  "image",
  "input",
+ "libc",
  "mimalloc",
  "miniz_oxide 0.9.1",
  "movie",

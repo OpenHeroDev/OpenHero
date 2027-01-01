@@ -121,6 +121,12 @@ pub enum Intent {
     },
     /// Cancel an active Heavy Attack charge (for example on defensive cancel).
     HeavyChargeCancel,
+    /// Land the next swing of a melee attack that waits for one. Sent only
+    /// for a player whose melee attacks land one swing at a time.
+    NextSwing,
+    /// The weapon of the attack that is playing passes through this unit. Sent
+    /// only for a player whose swings hurt everyone they touch.
+    SweepHit(EntityId),
     Jump,
     Interact(EntityId),
 }

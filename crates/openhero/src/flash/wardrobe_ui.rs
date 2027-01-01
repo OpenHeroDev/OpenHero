@@ -761,10 +761,10 @@ pub(super) fn update(
     overlay.wardrobe_typing = state.typing != Typing::Nothing;
 
     let traits = WindowTraits {
-        page: None,
         own_stick: true,
         has_tabs: true,
         has_pages: true,
+        ..default()
     };
     hands.menus.set_traits(WARDROBE_ID, traits);
 
