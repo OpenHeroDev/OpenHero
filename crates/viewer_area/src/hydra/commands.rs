@@ -383,12 +383,13 @@ pub fn nearest_to(action: &Action, ctx: &ActorContext) -> Option<[f32; 3]> {
         .then_some(ctx.self_pos)?
 }
 
-/// The key of the placed copy of `target` nearest to `host`, when the area
-/// places `target` more than once. The distance is measured to where the area
-/// data puts each copy, so one that has walked away or is already hidden still
-/// belongs to its own object. Fighting characters are kept by their record
-/// alone, so `None` is the answer for them.
-fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
+/// The keys of the placed copy of `target` nearest to `host`, when the area
+/// places `target` more than once. A copy of an encounter is its whole group,
+/// so it has one key for each member. The distance is measured to where the
+/// area data puts each copy, so one that has walked away or is already hidden
+/// still belongs to its own object. Fighting characters are kept by their
+/// record alone, so they give no keys.
+fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Vec<String> {
     let host = Vec3::from(host);
     let fights = game.foe_spawners.iter().any(|(id, (spawner, enc))| {
         target_matches(spawner, target)
@@ -399,7 +400,7 @@ fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
                 .is_some_and(|record| target_matches(record, target))
     });
     if fights {
-        return None;
+        return Vec::new();
     }
     let npcs = game
         .npcs
@@ -407,7 +408,7 @@ fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
         .filter(|npc| target_matches(&npc.record, target) || target_matches(&npc.name, target))
         .map(|npc| {
             let away = crate::to_bevy(npc.position).distance_squared(host);
-            (&npc.record, away, copy_key(&npc.record, npc.position))
+            (&npc.record, npc.encounter, away, copy_key(&npc.record, npc.position))
         });
     let objects = game
         .interactables
@@ -415,9 +416,9 @@ fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
         .filter(|item| target_matches(&item.record, target) || target_matches(&item.name, target))
         .map(|item| {
             let away = Vec3::from(item.position).distance_squared(host);
-            (&item.record, away, object_key(&item.record, item.id))
+            (&item.record, None, away, object_key(&item.record, item.id))
         });
-    let mut copies: Vec<(&String, f32, String)> = npcs.chain(objects).collect();
+    let mut copies: Vec<(&String, Option<u64>, f32, String)> = npcs.chain(objects).collect();
     // A short name can belong to another record too.
     if copies
         .iter()
@@ -425,13 +426,17 @@ fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
     {
         copies.retain(|(record, ..)| record.eq_ignore_ascii_case(target));
     }
-    if copies.len() < 2 {
-        return None;
-    }
-    copies
+    let Some((_, group, _, key)) = copies.iter().min_by(|a, b| a.2.total_cmp(&b.2)) else {
+        return Vec::new();
+    };
+    let (group, key) = (*group, key.clone());
+    let (nearest, others): (Vec<_>, Vec<_>) = copies
         .into_iter()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(_, _, key)| key)
+        .partition(|(_, own, _, known)| *known == key || (group.is_some() && *own == group));
+    if others.is_empty() {
+        return Vec::new();
+    }
+    nearest.into_iter().map(|(.., key)| key).collect()
 }
 
 /// Like [`apply_active_state_owned`]. With `near`, only the copy of `target`
@@ -444,19 +449,22 @@ pub fn switch_active(
     near: Option<[f32; 3]>,
 ) {
     if let Some(host) = near
-        && let Some((key, object)) = world.get_resource::<Game>().and_then(|game| {
+        && let Some((keys, object)) = world.get_resource::<Game>().and_then(|game| {
             let object = game
                 .interactables
                 .iter()
                 .find(|item| Vec3::from(item.position).distance_squared(Vec3::from(host)) < 1e-4)
                 .map(|item| item.id);
-            Some((nearest_copy(game, target, host)?, object))
+            let keys = nearest_copy(game, target, host);
+            (!keys.is_empty()).then_some((keys, object))
         })
     {
-        info!("hydra_runner: set active={active} on {key}, the copy nearest to {host:.1?}");
-        world
-            .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
-            .set_hydra_copy_active(key, active, owner, object);
+        let mut phases =
+            world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+        for key in keys {
+            info!("hydra_runner: set active={active} on {key}, the copy nearest to {host:.1?}");
+            phases.set_hydra_copy_active(key, active, owner, object);
+        }
         return;
     }
     let mut records: Vec<String> = Vec::new();
@@ -2035,6 +2043,29 @@ mod tests {
         open(&mut world, cages[0]);
         open(&mut world, cages[1]);
         assert_eq!(freed(&world), [true, true, false]);
+    }
+
+    /// The members of one placed group are not copies of each other.
+    #[test]
+    fn the_nearest_group_comes_with_all_its_members() {
+        let mut world = World::new();
+        let cages = captives(&mut world);
+        let group = |world: &mut World, encounters: [u64; 3]| {
+            let mut game = world.resource_mut::<Game>();
+            for (npc, encounter) in game.npcs.iter_mut().zip(encounters) {
+                npc.encounter = Some(encounter);
+            }
+        };
+        group(&mut world, [1, 1, 2]);
+        switch_active(&mut world, "spn.test.captive", false, None, Some(cages[0]));
+        assert_eq!(freed(&world), [true, true, false]);
+
+        // A group that is placed once comes as a whole.
+        let mut world = World::new();
+        captives(&mut world);
+        group(&mut world, [7, 7, 7]);
+        switch_active(&mut world, "spn.test.captive", false, None, Some(cages[0]));
+        assert_eq!(freed(&world), [true, true, true]);
     }
 
     #[test]
