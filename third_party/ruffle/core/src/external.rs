@@ -392,21 +392,23 @@ pub struct NullExternalInterfaceProvider;
 #[derive(Collect, Clone)]
 #[collect(no_drop)]
 struct RttBitmapEntry<'gc> {
-    bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
+    /// The movie keeps the bitmap, and this list only finds it.
+    bitmap: crate::bitmap::bitmap_data::BitmapDataWeak<'gc>,
     owner: Option<crate::display_object::DisplayObject<'gc>>,
 }
 
 impl<'gc> RttBitmapEntry<'gc> {
-    fn is_alive(&self) -> bool {
-        if self.bitmap.disposed() {
-            return false;
-        }
+    /// The bitmap, if the movie still has it.
+    fn live_bitmap(
+        &self,
+        mc: &gc_arena::Mutation<'gc>,
+    ) -> Option<crate::bitmap::bitmap_data::BitmapData<'gc>> {
         if let Some(owner) = self.owner {
             if owner.avm1_removed() || owner.parent().is_none() {
-                return false;
+                return None;
             }
         }
-        true
+        self.bitmap.upgrade(mc).filter(|bitmap| !bitmap.disposed())
     }
 }
 
@@ -472,19 +474,21 @@ impl<'gc> ExternalInterface<'gc> {
 
     pub fn register_rtt_bitmap(
         &mut self,
+        mc: &gc_arena::Mutation<'gc>,
         base_address: String,
         bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
         owner: Option<crate::display_object::DisplayObject<'gc>>,
     ) {
         let entry = self.rtt_bitmaps.entry(base_address).or_default();
-        entry.retain(|e| e.is_alive());
+        entry.retain(|e| e.live_bitmap(mc).is_some());
+        let bitmap = bitmap.downgrade();
         entry.push(RttBitmapEntry { bitmap, owner });
     }
 
     /// Prune disposed or unloaded-owner `img://rtt_*` bitmap entries (FA-18).
-    pub fn prune_rtt_bitmaps(&mut self) {
+    pub fn prune_rtt_bitmaps(&mut self, mc: &gc_arena::Mutation<'gc>) {
         self.rtt_bitmaps.retain(|_, list| {
-            list.retain(|e| e.is_alive());
+            list.retain(|e| e.live_bitmap(mc).is_some());
             !list.is_empty()
         });
     }
@@ -515,10 +519,12 @@ impl<'gc> ExternalInterface<'gc> {
                 if let Some(owner) = e.owner
                     && is_descendant_or_self(owner, root_clip)
                 {
-                    e.bitmap.dispose(mc);
+                    if let Some(bitmap) = e.bitmap.upgrade(mc) {
+                        bitmap.dispose(mc);
+                    }
                     return false;
                 }
-                e.is_alive()
+                e.live_bitmap(mc).is_some()
             });
             !list.is_empty()
         });
@@ -578,13 +584,17 @@ impl<'gc> ExternalInterface<'gc> {
     /// host that writes their textures on the GPU itself.
     pub fn rtt_bitmap_list(
         &mut self,
+        mc: &gc_arena::Mutation<'gc>,
         base_address: &str,
     ) -> Vec<crate::bitmap::bitmap_data::BitmapData<'gc>> {
         let Some(list) = self.rtt_bitmaps.get_mut(&Self::rtt_key(base_address)) else {
             return Vec::new();
         };
-        list.retain(|e| e.is_alive());
-        list.iter().map(|e| e.bitmap).collect()
+        let bitmaps: Vec<_> = list.iter().filter_map(|e| e.live_bitmap(mc)).collect();
+        if bitmaps.len() < list.len() {
+            list.retain(|e| e.live_bitmap(mc).is_some());
+        }
+        bitmaps
     }
 
     pub fn update_rtt_bitmap(
@@ -595,16 +605,11 @@ impl<'gc> ExternalInterface<'gc> {
         height: u32,
         rgba: &[u8],
     ) -> bool {
-        let key = Self::rtt_key(base_address);
-        let Some(list) = self.rtt_bitmaps.get_mut(&key) else {
-            return false;
-        };
-        list.retain(|e| e.is_alive());
-        if list.is_empty() {
+        let bitmaps = self.rtt_bitmap_list(mc, base_address);
+        if bitmaps.is_empty() {
             return false;
         }
-        for entry in list.iter() {
-            let bmp = entry.bitmap;
+        for bmp in bitmaps {
             let dst_w = bmp.width();
             let dst_h = bmp.height();
             if dst_w == width && dst_h == height {

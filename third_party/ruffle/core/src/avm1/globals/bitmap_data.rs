@@ -1339,10 +1339,12 @@ fn load_bitmap<'gc>(
         let bitmap_data = BitmapData::from_host_image(activation.context.gc_context, image);
         if let Some((base, _)) = rtt_info {
             let owner = activation.target_clip();
-            activation
-                .context
-                .external_interface
-                .register_rtt_bitmap(base, bitmap_data, owner);
+            activation.context.external_interface.register_rtt_bitmap(
+                activation.context.gc_context,
+                base,
+                bitmap_data,
+                owner,
+            );
         }
         return Ok(new_bitmap_data(
             this.get_local_stored(istr!("prototype"), activation),
@@ -1378,10 +1380,12 @@ fn load_bitmap<'gc>(
         let bitmap_data =
             BitmapData::new_with_pixels(activation.context.gc_context, w, h, true, pixels);
         let owner = activation.target_clip();
-        activation
-            .context
-            .external_interface
-            .register_rtt_bitmap(base, bitmap_data, owner);
+        activation.context.external_interface.register_rtt_bitmap(
+            activation.context.gc_context,
+            base,
+            bitmap_data,
+            owner,
+        );
         return Ok(new_bitmap_data(
             this.get_local_stored(istr!("prototype"), activation),
             bitmap_data,
