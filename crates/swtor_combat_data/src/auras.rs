@@ -1098,6 +1098,43 @@ impl Build<'_> {
         }
     }
 
+    /// What the immediate sub-effects of `r` do as it lands on `whom`, each
+    /// behind `record_checks` and the sub-effect's own gate.
+    fn at_once(
+        &self,
+        r: &EffectRecord,
+        record_checks: &[Check],
+        whom: Whom,
+        depth: u32,
+        out: &mut Vec<(Whom, Deed)>,
+    ) {
+        let gates = gates_with(&r.subs, &self.a.known_abilities, Some(self.a));
+        for (inner, gate) in r.subs.iter().zip(gates) {
+            if matches!(gate, Gate::Never) || !immediate(&inner.triggers) {
+                continue;
+            }
+            let mut checks = record_checks.to_vec();
+            if let Gate::When(check) = gate {
+                checks.push(check);
+            }
+            let mut produced = Vec::new();
+            self.deeds(inner, whom_of(&inner.filters, whom), depth, &mut produced);
+            if checks.is_empty() {
+                out.extend(produced);
+            } else {
+                for (w, d) in produced {
+                    out.push((
+                        w,
+                        Deed::When {
+                            checks: checks.clone(),
+                            then: Box::new(d),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
     fn deeds_of(&self, s: &SubEffect, to: Whom, depth: u32, out: &mut Vec<(Whom, Deed)>) {
         let (key, level) = (
             self.keys.key(self.caster.attacker),
@@ -1128,39 +1165,15 @@ impl Build<'_> {
                             whom,
                             Deed::Apply(Box::new(self.aura(name, r, on_self, depth + 1))),
                         ));
+                        // The aura keeps only what the record does later on.
+                        // A script event it runs as it starts goes off here.
+                        let mut started = Vec::new();
+                        self.at_once(r, &record_checks, whom, depth + 1, &mut started);
+                        out.extend(started.into_iter().filter(|(_, d)| runs_script(d)));
                     } else {
                         // A record that does its work at once: its own
                         // immediate sub-effects, where it was sent.
-                        let gates = gates_with(&r.subs, &self.a.known_abilities, Some(self.a));
-                        for (inner, gate) in r.subs.iter().zip(gates) {
-                            if matches!(gate, Gate::Never) || !immediate(&inner.triggers) {
-                                continue;
-                            }
-                            let mut checks = record_checks.clone();
-                            if let Gate::When(check) = gate {
-                                checks.push(check);
-                            }
-                            let mut produced = Vec::new();
-                            self.deeds(
-                                inner,
-                                whom_of(&inner.filters, whom),
-                                depth + 1,
-                                &mut produced,
-                            );
-                            if checks.is_empty() {
-                                out.extend(produced);
-                            } else {
-                                for (w, d) in produced {
-                                    out.push((
-                                        w,
-                                        Deed::When {
-                                            checks: checks.clone(),
-                                            then: Box::new(d),
-                                        },
-                                    ));
-                                }
-                            }
-                        }
+                        self.at_once(r, &record_checks, whom, depth + 1, out);
                     }
                 }
                 effect::ACTION_REMOVE_EFFECT => out.push((to, Deed::RemoveSelf)),
@@ -2066,11 +2079,21 @@ pub fn texts(a: &Ability) -> Vec<AuraText> {
         .collect()
 }
 
+/// Whether a deed runs an event of a script.
+fn runs_script(d: &Deed) -> bool {
+    match d {
+        Deed::When { then, .. } => runs_script(then),
+        Deed::Hook { .. } => true,
+        _ => false,
+    }
+}
+
 /// What an ability does at once when it lands besides striking and its
 /// auras: the actions of its records that do not last (a cleanse, a
 /// cooldown finished or moved, charges on an aura), followed
 /// from the records nothing calls, gated as `plan` gates them. Strikes,
-/// heals and lasting records are the definition's and `uses`'.
+/// heals and lasting records are the definition's and `uses`'. Only a script
+/// event that a lasting record runs as it starts is found here.
 pub fn deeds_on_land(
     a: &Ability,
     tables: &Tables,
@@ -2095,37 +2118,18 @@ pub fn deeds_on_land(
     }
     let mut out = vec![];
     for (n, _, r) in records {
-        if *n < 1 || called.contains(n) || r.lasts() {
+        if *n < 1 || called.contains(n) {
             continue;
         }
         let Some(record_checks) = record_gate_checks(r, &a.known_abilities, Some(a)) else {
             continue;
         };
-        let gates = gates_with(&r.subs, &a.known_abilities, Some(a));
-        for (s, gate) in r.subs.iter().zip(gates) {
-            if matches!(gate, Gate::Never) || !immediate(&s.triggers) {
-                continue;
-            }
-            let mut checks = record_checks.clone();
-            if let Gate::When(check) = gate {
-                checks.push(check);
-            }
-            let mut produced = Vec::new();
-            cx.deeds(s, whom_of(&s.filters, Whom::Wearer), 0, &mut produced);
-            if checks.is_empty() {
-                out.extend(produced);
-            } else {
-                for (whom, deed) in produced {
-                    out.push((
-                        whom,
-                        Deed::When {
-                            checks: checks.clone(),
-                            then: Box::new(deed),
-                        },
-                    ));
-                }
-            }
+        let mut landed = Vec::new();
+        cx.at_once(r, &record_checks, Whom::Wearer, 0, &mut landed);
+        if r.lasts() {
+            landed.retain(|(_, d)| runs_script(d));
         }
+        out.extend(landed);
     }
     // Lasting records are `uses`'; strikes, heals and resource built are
     // the definition's.
@@ -2142,7 +2146,8 @@ pub fn deeds_on_land(
             | Deed::AbilityCharges(..)
             | Deed::Recharge(..)
             | Deed::Extend { .. }
-            | Deed::Execute(_) => true,
+            | Deed::Execute(_)
+            | Deed::Hook { .. } => true,
             _ => false,
         }
     }
@@ -3386,6 +3391,47 @@ mod tests {
                 (Whom::Source, Deed::Recharge(leap, -1_000)),
             ]
         );
+    }
+
+    /// Lieutenant Ironfist's call for helpers: the ability's first record calls
+    /// a second one that lasts a second and runs a script event as it starts.
+    /// The event was lost, because the aura keeps only what it does later on.
+    #[test]
+    fn a_lasting_record_runs_its_script_event_as_it_starts() {
+        let mut hook = action(
+            effect::ACTION_EXECUTE_HYDRA_HOOK,
+            vec![(effect::P_HOOK_OWNER, effect::HOOK_ON_SCRIPT)],
+            vec![],
+        );
+        hook.strings = vec![(effect::P_HOOK_EVENT, "spawn_adds".into())];
+        let mut runs = sub(vec![], vec![hook]);
+        runs.hydra = Some(77);
+        let lasting = EffectRecord {
+            duration_ms: Some(1_000),
+            hidden: true,
+            subs: vec![runs],
+            ..EffectRecord::default()
+        };
+        let calls = EffectRecord {
+            subs: vec![sub(vec![], vec![call(2, 1)])],
+            ..EffectRecord::default()
+        };
+        let event = Deed::Hook {
+            script: Some(77),
+            event: "spawn_adds".into(),
+            on_target: false,
+        };
+        let on_land =
+            |a: &Ability| deeds_on_land(a, &Tables::default(), &Keys::default(), caster());
+        let mut a = bare("abl.test.spawn_adds");
+        a.effect_records = vec![
+            (1, "abl.test.spawn_adds/1/1".into(), calls),
+            (2, "abl.test.spawn_adds/1/2".into(), lasting.clone()),
+        ];
+        assert_eq!(on_land(&a), vec![(Whom::Wearer, event.clone())]);
+        // The same when nothing calls the lasting record.
+        a.effect_records = vec![(1, "abl.test.spawn_adds/1/1".into(), lasting)];
+        assert_eq!(on_land(&a), vec![(Whom::Wearer, event)]);
     }
 
     /// A knockback's throw follows its momentum and pitch: Force Push's 3
