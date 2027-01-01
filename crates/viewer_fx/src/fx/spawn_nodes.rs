@@ -307,14 +307,7 @@ pub(super) fn spawn_model_node(
         c0[3] = 0.0;
     }
 
-    let is_distortion_model = res_lower.contains("distort")
-        || res_lower.contains("refract")
-        || res_lower.contains("heatwave")
-        || res_lower.contains("shockwave")
-        || m.materials
-            .iter()
-            .any(|s| s.material_name.to_ascii_lowercase().contains("distort"));
-    let distortion_mat = if is_distortion_model {
+    let distortion_mat = if super::materials::distorts(m) {
         let primary_tex = cache.texture_masked(m.diffuse_texture.as_deref(), None, install, images);
         let second_tex = cache.texture_masked(m.mask_texture.as_deref(), None, install, images);
         Some(
@@ -356,14 +349,6 @@ pub(super) fn spawn_model_node(
         None
     };
 
-    // Models share their world materials, so one whose colour changes as it
-    // plays keeps a material of its own.
-    let changes_colour = m.color.as_ref().is_some_and(|c| {
-        c.keys
-            .windows(2)
-            .any(|k| k[0].value[..3] != k[1].value[..3])
-    });
-
     let mut build_mat = |diffuse: Option<&str>,
                          mask: Option<&str>,
                          tint: [f32; 4],
@@ -371,8 +356,7 @@ pub(super) fn spawn_model_node(
                          slot: Option<&swtor_combat_data::fx::ResolvedModelMaterial>|
      -> Option<(BuiltSlotMaterial, bool, bool)> {
         if let Some(slot) = slot
-            && slot.world_surface
-            && !changes_colour
+            && super::materials::drawn_as_surface(m, slot)
             && let Some(handle) = cache.world_surface(
                 &slot.material_name,
                 [c0[0] * tint[0], c0[1] * tint[1], c0[2] * tint[2]],

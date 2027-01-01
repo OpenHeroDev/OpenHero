@@ -3605,15 +3605,15 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
 pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long the loading screen waits at most for the props that the camera
-/// sees and for their textures.
+/// sees, for their textures, and for the effects that were started behind it.
 pub const TEXTURES_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Takes the loading screen and its camera away once every staged mesh and
 /// image is back, a class story's intro has opened and its first shot stands,
 /// the HUD has been filled (or [`crate::loading_screen::HUD_LIMIT`] is over),
-/// every prop in view has been placed and has its textures (or
-/// [`TEXTURES_LIMIT`] is over), and the renderer has drawn two complete frames
-/// since, or after ten seconds if it never reports one.
+/// every prop in view has been placed and has its textures and no effect waits
+/// for its files (or [`TEXTURES_LIMIT`] is over), and the renderer has drawn two
+/// complete frames since, or after ten seconds if it never reports one.
 ///
 /// A scene that opens behind the loading screen stands still meanwhile
 /// ([`viewer::state::Talk::held`]), and begins when the screen goes.
@@ -3628,11 +3628,12 @@ pub fn reveal_area(
     staged: Res<crate::uploads::StagedUploads>,
     npcs: Option<Res<PendingAreaNpcs>>,
     story: Option<Res<openhero_state::StoryRun>>,
-    (props, mips, materials, chunks): (
+    (props, mips, materials, chunks, effects): (
         Option<Res<PendingPropMaterials>>,
         Option<Res<crate::uploads::MipStreamState>>,
         Option<Res<AreaMaterials>>,
         Option<Res<PropChunks>>,
+        Option<Res<viewer_bodies::fx::EffectsOnTheirWay>>,
     ),
     mut story_wait: Local<Option<std::time::Instant>>,
 ) {
@@ -3674,7 +3675,8 @@ pub fn reveal_area(
     };
     let textures_left = untextured != Some(0) || mips.as_deref().is_some_and(|m| m.on_its_way());
     let props_left = chunks.as_deref().is_some_and(|chunks| !chunks.all_placed());
-    if (textures_left || props_left) && reveal.since.elapsed() < TEXTURES_LIMIT {
+    let effects_left = effects.is_some_and(|effects| effects.0 > 0);
+    if (textures_left || props_left || effects_left) && reveal.since.elapsed() < TEXTURES_LIMIT {
         reveal.drawn = drawn.count();
         return;
     }
@@ -12830,6 +12832,23 @@ mod m4_tests {
 
         let mut slow = start(now - TEXTURES_LIMIT);
         without_textures(&mut slow, 3);
+        assert!(!stands(&mut slow, LOADING_SCREEN_FRAMES + 1));
+
+        // The effects of its rooms are still read.
+        let effects = |(world, _): &mut (World, Schedule), count: usize| {
+            world.insert_resource(viewer_bodies::fx::EffectsOnTheirWay(count));
+        };
+        let mut with_effects = start(now);
+        without_textures(&mut with_effects, 0);
+        effects(&mut with_effects, 2);
+        assert!(stands(&mut with_effects, 6));
+        effects(&mut with_effects, 0);
+        assert!(stands(&mut with_effects, LOADING_SCREEN_FRAMES - 1));
+        assert!(!stands(&mut with_effects, 1));
+
+        let mut slow = start(now - TEXTURES_LIMIT);
+        without_textures(&mut slow, 0);
+        effects(&mut slow, 2);
         assert!(!stands(&mut slow, LOADING_SCREEN_FRAMES + 1));
 
         // An intro opens behind the screen and begins when the screen goes.

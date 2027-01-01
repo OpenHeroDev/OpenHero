@@ -1131,15 +1131,42 @@ pub(super) fn spawn_cue_effect(
 /// Converts deferred [`viewer_bodies::fx::PendingFxSpawn`] requests queued by
 /// `viewer_bodies`, `viewer_talk`, or `openhero` into live [`FxInstance`]
 /// components on the same entity before [`step_fx_instances`] runs.
+///
+/// An effect whose pictures and models are not read yet starts as soon as they
+/// are. Reading them here would stop the game for that long. A weapon's effect
+/// does not wait, because [`super::ready_blades`] makes it ready ahead of time.
+/// A program without [`viewer_bodies::fx::EffectsOnTheirWay`] starts every
+/// effect at once.
 pub fn materialize_pending_fx_spawns(
     mut commands: Commands,
-    pending: Query<(
+    install: Option<Res<SharedInstall>>,
+    cache: Option<Res<FxTextureCache>>,
+    on_their_way: Option<ResMut<viewer_bodies::fx::EffectsOnTheirWay>>,
+    mut pending: Query<(
         Entity,
         &viewer_bodies::fx::PendingFxSpawn,
         Option<&viewer_bodies::fx::WeaponPoints>,
+        Option<&mut super::waits::WaitsForFiles>,
+        Has<FxStopNow>,
     )>,
 ) {
-    for (entity, req, points) in &pending {
+    let cache = cache
+        .as_deref()
+        .filter(|_| install.is_some() && on_their_way.is_some());
+    let mut waiting = 0;
+    for (entity, req, points, waits, stopped) in &mut pending {
+        // Nobody saw it, so it has nothing to end.
+        if stopped && waits.is_some() {
+            commands.entity(entity).try_despawn();
+            continue;
+        }
+        if let Some(cache) = cache
+            && !req.is_weapon
+            && super::waits::for_files(&mut commands, cache, entity, &req.spec, waits)
+        {
+            waiting += 1;
+            continue;
+        }
         let mut spec = req.spec.clone();
         if let Some(points) = points {
             let spec = Arc::make_mut(&mut spec);
@@ -1214,6 +1241,11 @@ pub fn materialize_pending_fx_spawns(
                 fx_model_projectors: Vec::new(),
                 overrides,
             });
+    }
+    if let Some(mut on_their_way) = on_their_way
+        && on_their_way.0 != waiting
+    {
+        on_their_way.0 = waiting;
     }
 }
 

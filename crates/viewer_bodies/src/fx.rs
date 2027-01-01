@@ -60,6 +60,11 @@ pub struct PendingFxSpawn {
     pub is_weapon: bool,
 }
 
+/// How many effects wait for their pictures and models. `viewer_fx` counts them
+/// in every frame, and the loading screen waits for them.
+#[derive(Resource, Default)]
+pub struct EffectsOnTheirWay(pub usize);
+
 /// Ids for cutscene actors the sim does not hold, counted down from the
 /// top so they never meet a sim unit's.
 static NEXT_ACTOR_ID: std::sync::atomic::AtomicU32 =
