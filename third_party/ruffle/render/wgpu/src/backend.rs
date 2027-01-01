@@ -2,6 +2,7 @@ use crate::buffer_builder::BufferBuilder;
 use crate::buffer_pool::{BufferPool, TexturePool};
 use crate::context3d::WgpuContext3D;
 use crate::filters::FilterSource;
+use crate::frame_parts::passes_of;
 use crate::mesh::{BitmapRef, CommonGradient, Mesh, PendingDraw, as_mesh};
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
@@ -168,7 +169,6 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     /// The most `offscreen_texture_pool` has held at once.
     offscreen_pool_peak: u64,
     pub(crate) offscreen_buffer_pool: Arc<BufferPool<wgpu::Buffer, BufferDimensions>>,
-    chunk_buffers: ChunkBuffers,
     active_frame: ActiveFrame,
     profiler: GpuProfiler,
     /// Per-backend Scaleform additive-blend alpha preservation (FA-41).
@@ -515,7 +515,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             },
         ));
 
-        let chunk_buffers = ChunkBuffers::new(&descriptors);
         let active_frame = ActiveFrame::new(&descriptors);
 
         let profiler_settings = GpuProfilerSettings {
@@ -545,7 +544,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             offscreen_pool_budget: OFFSCREEN_POOL_BUDGET,
             offscreen_pool_peak: 0,
             offscreen_buffer_pool: Arc::new(offscreen_buffer_pool),
-            chunk_buffers,
             active_frame,
             profiler,
             scaleform_add_keeps_alpha: false,
@@ -1018,7 +1016,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     &self.meshes,
                     &entry.commands,
                     &mut self.active_frame.staging_belt,
-                    &mut self.chunk_buffers,
+                    &mut self.active_frame.chunk_buffers,
                     &mut self
                         .profiler
                         .scope("Draw to CAB", &mut self.active_frame.command_encoder),
@@ -1047,12 +1045,17 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     &self.meshes,
                     &entry.commands,
                     &mut self.active_frame.staging_belt,
-                    &mut self.chunk_buffers,
+                    &mut self.active_frame.chunk_buffers,
                     &mut scope.scope("Draw to CAB"),
                     LayerRef::None,
                     &mut self.offscreen_texture_pool,
                 );
                 for filter in entry.filters {
+                    self.active_frame.chunk_buffers.parts.make_room(
+                        &self.descriptors.device,
+                        &mut scope,
+                        passes_of(&filter),
+                    );
                     target = self.descriptors.filters.apply(
                         &self.descriptors,
                         &mut scope.scope(filter.name()),
@@ -1062,6 +1065,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                         filter,
                     );
                 }
+                self.active_frame.chunk_buffers.parts.make_room(
+                    &self.descriptors.device,
+                    &mut scope,
+                    1,
+                );
                 run_copy_pipeline(
                     &self.descriptors,
                     texture.texture.format(),
@@ -1100,7 +1108,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 }),
                 &self.descriptors,
                 &mut self.active_frame.staging_belt,
-                &mut self.chunk_buffers,
+                &mut self.active_frame.chunk_buffers,
                 &mut self
                     .profiler
                     .scope("Frame commands", &mut self.active_frame.command_encoder),
@@ -1288,7 +1296,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             RenderTargetMode::FreshWithTexture(target.get_texture()),
             &self.descriptors,
             &mut self.active_frame.staging_belt,
-            &mut self.chunk_buffers,
+            &mut self.active_frame.chunk_buffers,
             &mut self
                 .profiler
                 .scope("Offscreen commands", &mut self.active_frame.command_encoder),
@@ -1349,6 +1357,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             buffer: None,
         };
 
+        self.active_frame.chunk_buffers.parts.make_room(
+            &self.descriptors.device,
+            &mut self.active_frame.command_encoder,
+            passes_of(&filter),
+        );
         let applied_filter = self.descriptors.filters.apply(
             &self.descriptors,
             &mut self.active_frame.command_encoder,
@@ -1733,7 +1746,10 @@ impl RenderTargetMode {
 
 pub struct ActiveFrame {
     pub staging_belt: wgpu::util::StagingBelt,
+    /// OpenHero patch: the last part of the frame. Those before it are in
+    /// `chunk_buffers`.
     pub command_encoder: wgpu::CommandEncoder,
+    pub chunk_buffers: ChunkBuffers,
     draws_since_flush: u32,
 }
 
@@ -1746,6 +1762,7 @@ impl ActiveFrame {
                 .device
                 .create_command_encoder(&Default::default()),
             staging_belt: wgpu::util::StagingBelt::new(descriptors.device.clone(), 65536),
+            chunk_buffers: ChunkBuffers::new(descriptors),
             draws_since_flush: 0,
         }
     }
@@ -1767,7 +1784,7 @@ impl ActiveFrame {
         let index = target.submit(
             &descriptors.device,
             &descriptors.queue,
-            Some(draw_encoder.finish()),
+            self.chunk_buffers.parts.finish(draw_encoder),
             frame,
         );
         self.staging_belt.recall();
@@ -1783,7 +1800,8 @@ impl ActiveFrame {
                 .device
                 .create_command_encoder(&Default::default()),
         );
-        let index = descriptors.queue.submit(Some(draw_encoder.finish()));
+        let parts = self.chunk_buffers.parts.finish(draw_encoder);
+        let index = descriptors.queue.submit(parts);
         self.staging_belt.recall();
         index
     }
@@ -1878,6 +1896,67 @@ mod offscreen_pool_tests {
         assert!(unlimited > peak * 2);
         assert!(whole.iter().any(|&b| b != 0 && b != 255));
         assert!(whole == trimmed, "trimming changed the picture");
+    }
+
+    /// Draws a frame of 40 layers that each multiply with what is below them,
+    /// and a blurred picture on top. Answers the frame and the number of
+    /// encoders it was recorded with. `None` without a GPU.
+    fn draw_layers(in_one_encoder: bool) -> Option<(Vec<u8>, usize)> {
+        use ruffle_render::commands::RenderBlendMode;
+        let mut backend = WgpuRenderBackend::<TextureTarget>::for_offscreen(
+            (256, 256),
+            wgpu::Backends::PRIMARY,
+            wgpu::PowerPreference::default(),
+        )
+        .ok()?;
+        if in_one_encoder {
+            backend.active_frame.chunk_buffers.parts.never_split();
+        }
+        let mut commands = CommandList::new();
+        for i in 0..40 {
+            let mut layer = CommandList::new();
+            let color = Color::from_rgb(0xff_a0_60 - i * 0x02_01_01, 255);
+            square(&mut layer, color, i as i32 * 5, i as i32 * 4, 60.0);
+            commands.blend(layer, RenderBlendMode::Builtin(swf::BlendMode::Multiply));
+        }
+        let side = NonZeroU32::new(80).unwrap();
+        let handle = backend.create_empty_texture(side, side).unwrap();
+        let mut picture = CommandList::new();
+        square(&mut picture, Color::BLUE, 20, 20, 40.0);
+        let entry = BitmapCacheEntry {
+            handle: handle.clone(),
+            commands: picture,
+            clear: Color::from_rgba(0),
+            filters: vec![Filter::BlurFilter(swf::BlurFilter {
+                blur_x: Fixed16::from_f32(8.0),
+                blur_y: Fixed16::from_f32(8.0),
+                flags: BlurFilterFlags::from_passes(3),
+            })],
+        };
+        commands.render_bitmap(
+            handle,
+            Transform::default(),
+            false,
+            PixelSnapping::Always,
+            PixelRegion::for_whole_size(80, 80),
+        );
+        backend.submit_frame(Color::WHITE, commands, vec![entry]);
+        let encoders = backend.active_frame.chunk_buffers.parts.last_count;
+        let frame = backend.capture_frame().unwrap().into_raw();
+        Some((frame, encoders))
+    }
+
+    #[test]
+    fn a_frame_of_many_passes_is_recorded_in_parts() {
+        let Some((whole, 1)) = draw_layers(true) else {
+            eprintln!("no GPU here, not tested");
+            return;
+        };
+        let (parts, encoders) = draw_layers(false).unwrap();
+        // Each layer takes at least one pass of its own and one to blend it.
+        assert!(encoders >= 40 * 2 / 10, "only {encoders} encoders");
+        assert!(whole.iter().any(|&b| b != 0 && b != 255));
+        assert!(whole == parts, "the parts make another picture");
     }
 
     #[test]
