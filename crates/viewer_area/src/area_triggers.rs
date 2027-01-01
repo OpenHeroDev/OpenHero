@@ -117,6 +117,37 @@ pub struct Triggers {
     last_class: Option<String>,
     /// Whether [`PHASE_ACCESS`] was read by then.
     knew_access: bool,
+    /// Whether the missions were read by then, and how many people and objects
+    /// the area had.
+    last_places: (bool, usize, usize),
+}
+
+/// Where the player's missions have something for them to do in this area: the
+/// places of the people to talk to, of the objects to use and of the foes to
+/// defeat. A task that is done already has none.
+fn task_places(game: &Game, missions: &swtor_story::quests::Missions) -> Vec<[f32; 3]> {
+    let log = &game.world.quests;
+    let waits = |record: &str| {
+        let tasks = missions.talks(record).iter().chain(missions.kills(record));
+        tasks.into_iter().any(|task| {
+            missions.by_index(task.mission).is_some_and(|m| {
+                !m.hidden
+                    && log.step(m.id) == Some(task.step)
+                    && (task.count <= 0 || log.task_count(m.id, task.key) < task.count)
+            })
+        })
+    };
+    let people = game
+        .npcs
+        .iter()
+        .filter(|npc| waits(&npc.record))
+        .map(|npc| crate::to_bevy(npc.position).to_array());
+    let objects = game
+        .interactables
+        .iter()
+        .filter(|object| waits(&object.record))
+        .map(|object| object.position);
+    people.chain(objects).collect()
 }
 
 /// What opened a scene.
@@ -517,12 +548,19 @@ pub fn walk_into_triggers(
     let phase_epoch = phase_state.as_ref().map_or(0, |ps| ps.0.dirty_epoch);
     let class = viewer::run_env::var("OPENHERO_CLASS").ok();
     let access = PHASE_ACCESS.get();
+    let missions = index.loaded();
+    let places = (
+        missions.is_some(),
+        game.npcs.len(),
+        game.interactables.len(),
+    );
     let state_changed = log_fp != state.last_log_fingerprint
         || variables != state.last_variables
         || game.player_level != state.last_player_level
         || phase_epoch != state.last_phase_epoch
         || class != state.last_class
-        || access.is_some() != state.knew_access;
+        || access.is_some() != state.knew_access
+        || places != state.last_places;
     let quest_or_phase_changed =
         log_fp != state.last_log_fingerprint || phase_epoch != state.last_phase_epoch;
 
@@ -537,8 +575,9 @@ pub fn walk_into_triggers(
                 .0
                 .id_by_name(&install.0, &swtor_combat_data::conditions::class_record(c))
         });
-        state.last_class = class;
         state.knew_access = access.is_some();
+        state.last_places = places;
+        let tasks = missions.map_or_else(Vec::new, |missions| task_places(&game, missions));
         let entrant = Entrant {
             level: game.player_level.max(1),
             class: class_id,
@@ -546,18 +585,22 @@ pub fn walk_into_triggers(
             access,
         };
         for wall in &mut state.walls {
-            wall.judge(&entrant);
+            wall.judge(&entrant, class.as_deref(), &tasks);
+        }
+        phase_walls::share_doorways(&mut state.walls);
+        for wall in &state.walls {
             if !wall.placed_colliders.is_empty() {
                 let collision = std::sync::Arc::make_mut(&mut walk.collision);
                 for &idx in &wall.placed_colliders {
-                    collision.set_instance_active(idx, !wall.open());
+                    collision.set_instance_active(idx, wall.stops());
                 }
             }
         }
         for space in &mut state.spaces {
             let refusal = space.rules.refusal(space.script.as_ref(), &entrant);
-            space.open = refusal.is_none();
+            space.open = refusal.is_none() || space.has_task(&tasks);
         }
+        state.last_class = class;
     }
 
     let Some(me) = game
@@ -1774,7 +1817,7 @@ mod tests {
                 log: &log,
                 access: Some(&access),
             };
-            wall.judge(&entrant);
+            wall.judge(&entrant, None, &[]);
             assert_eq!(wall.open(), enters, "{class} on step {step}");
         }
     }

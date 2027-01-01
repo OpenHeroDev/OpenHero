@@ -12,6 +12,12 @@
 //! that is open to the player. Its red effect fills one that is closed, and
 //! the player cannot walk through that one.
 //!
+//! Three things open an entrance that these rules keep closed
+//! ([`Pass`]). The player can always go back to the room where the story of
+//! their class starts. They can go where one of their missions has something
+//! for them to do. And a closed entrance does not stop anyone in a doorway
+//! that it shares with an open one.
+//!
 //! The record can also name a script. Its "On Enter" runs when the player goes
 //! into the phase, and its "On Exit" when they leave it ([`PhaseSpace`]).
 
@@ -55,6 +61,9 @@ const CLEAR_M: f32 = 0.5;
 const SOLID_REACH_M: f32 = 8.0;
 /// How long a closed wall waits for a companion who is still behind it.
 const COMPANION_WAIT_S: f32 = 5.0;
+/// Two gates share a doorway when the middle of one is this near to the other,
+/// in metres.
+const DOORWAY_M: f32 = 1.0;
 /// Walls nearer than this show their effect, until they are farther than
 /// [`EFFECT_STOP_M`]. Few effects can run at once, so only the nearest
 /// [`MOST_EFFECTS`] walls have one.
@@ -76,6 +85,18 @@ enum Side {
 pub(super) enum WallEffect {
     Open,
     Closed,
+}
+
+/// Why the player may pass a wall that the phase's own rules keep closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pass {
+    /// The story of the player's class starts in the phase.
+    OwnStart,
+    /// A task of one of the player's missions is done in the phase.
+    Mission,
+    /// Another phase has its entrance in the same doorway, and that one is
+    /// open.
+    Doorway,
 }
 
 /// What a wall shows. A player can choose not to see the open ones. A closed
@@ -104,6 +125,8 @@ pub(super) struct PhaseWall {
     pub(super) dest_area: Option<String>,
     /// The entrance, in metres.
     shape: PhaseTrigger,
+    /// The volumes inside the phase.
+    inside: Vec<PhaseTrigger>,
     /// The local axis through the wall: 0 for x, 2 for z.
     axis: usize,
     /// Which way along that axis is outside. `None` where every side is.
@@ -120,6 +143,8 @@ pub(super) struct PhaseWall {
     pub(super) placed_colliders: Vec<usize>,
     /// Why the player may not enter, or `None` when they may.
     pub(super) refusal: Option<Refusal>,
+    /// Why they may pass although the phase's rules refuse them.
+    pass: Option<Pass>,
     /// The player was last seen outside the wall. Until then the wall lets
     /// them pass, so a player who loads a save inside a phase can leave.
     player_outside: bool,
@@ -135,6 +160,7 @@ impl PhaseWall {
             name,
             dest_area: None,
             shape,
+            inside: Vec::new(),
             axis,
             outward,
             can_block: true,
@@ -143,6 +169,7 @@ impl PhaseWall {
             script: None,
             placed_colliders: Vec::new(),
             refusal: None,
+            pass: None,
             player_outside: false,
             companion_wait_s: 0.0,
             collider: None,
@@ -163,9 +190,42 @@ impl PhaseWall {
         self.script_id
     }
 
-    /// Works out whether the player may enter.
-    pub(super) fn judge(&mut self, player: &Entrant) {
+    /// Works out whether the player may enter. `class` is the class they play,
+    /// and `tasks` are the places in the area where their missions have
+    /// something for them to do.
+    pub(super) fn judge(&mut self, player: &Entrant, class: Option<&str>, tasks: &[[f32; 3]]) {
         self.refusal = self.rules.refusal(self.script.as_ref(), player);
+        self.pass = None;
+        if self.refusal.is_none() {
+            return;
+        }
+        if class.is_some_and(|class| self.starts_story_of(class)) {
+            self.pass = Some(Pass::OwnStart);
+        } else if tasks.iter().any(|at| holds(&self.inside, *at, 0.0)) {
+            self.pass = Some(Pass::Mission);
+        }
+        if self.pass.is_some() {
+            self.refusal = None;
+        }
+    }
+
+    /// Whether the story of `class` starts in the phase. Its script plays the
+    /// intro of the class then, or its name says so, such as
+    /// `kor_sith_warrior_starting_phase`.
+    fn starts_story_of(&self, class: &str) -> bool {
+        let name = self.name.to_ascii_lowercase();
+        let intro = format!(".class.{class}.intro.");
+        (name.contains(class) && name.contains("starting_phase"))
+            || self
+                .script
+                .as_ref()
+                .is_some_and(|script| script.name.to_ascii_lowercase().contains(&intro))
+    }
+
+    /// Whether the wall stops the player. One that shares its doorway with an
+    /// open one does not.
+    pub(super) fn stops(&self) -> bool {
+        !self.open() && self.pass.is_none()
     }
 
     pub(super) fn centre(&self) -> Vec3 {
@@ -222,7 +282,7 @@ impl PhaseWall {
             None => {}
         }
         if !self.can_block
-            || self.open()
+            || !self.stops()
             || !self.player_outside
             || !self.near(player, SOLID_REACH_M)
         {
@@ -303,6 +363,37 @@ fn distance_to(volume: &PhaseTrigger, p: [f32; 3]) -> f32 {
     Vec3::from(past).length()
 }
 
+/// Whether someone standing at `feet` is in one of the volumes, or within
+/// `reach` of it.
+fn holds(volumes: &[PhaseTrigger], feet: [f32; 3], reach: f32) -> bool {
+    volumes.iter().any(|v| {
+        let [x, y, z] = v.to_local(feet);
+        let [hx, hy, hz] = v.half;
+        x.abs() <= hx + reach
+            && z.abs() <= hz + reach
+            && y <= hy + reach
+            && y + BODY_M >= -hy - reach
+    })
+}
+
+/// Lets the player through every closed wall that stands in the same doorway as
+/// an open one. SWTOR uses one room for the phases of several missions and
+/// classes, and each phase has its own gate there.
+pub(super) fn share_doorways(walls: &mut [PhaseWall]) {
+    let open: Vec<PhaseTrigger> = walls
+        .iter()
+        .filter(|w| w.open() && w.can_block)
+        .map(|w| w.shape.clone())
+        .collect();
+    for wall in walls.iter_mut().filter(|w| !w.open()) {
+        let shared = open.iter().any(|other| {
+            distance_to(other, wall.shape.centre) <= DOORWAY_M
+                || distance_to(&wall.shape, other.centre) <= DOORWAY_M
+        });
+        wall.pass = shared.then_some(Pass::Doorway);
+    }
+}
+
 /// The walls in a phase's entrances, one for each gate volume. `note` is the
 /// place outside the entrance where the phase's map note lies. It tells the
 /// outside of the gate nearest to it and of the gates within [`LINK_REACH_M`].
@@ -340,6 +431,11 @@ fn entrances(name: &str, volumes: &[&PhaseTrigger], note: Option<[f32; 3]>) -> V
             });
             let mut wall = PhaseWall::new(name.to_string(), (*gate).clone(), axis, outward);
             wall.can_block = outward.is_some();
+            wall.inside = volumes
+                .iter()
+                .filter(|v| v.kind == TRIGGER_PHASE_INSIDE)
+                .map(|v| (*v).clone())
+                .collect();
             wall
         })
         .collect()
@@ -485,15 +581,13 @@ impl PhaseSpace {
     /// Whether someone standing at `feet` is in the phase, or within `reach`
     /// of it.
     fn holds(&self, feet: [f32; 3], reach: f32) -> bool {
-        self.fills_area()
-            || self.volumes.iter().any(|v| {
-                let [x, y, z] = v.to_local(feet);
-                let [hx, hy, hz] = v.half;
-                x.abs() <= hx + reach
-                    && z.abs() <= hz + reach
-                    && y <= hy + reach
-                    && y + BODY_M >= -hy - reach
-            })
+        self.fills_area() || holds(&self.volumes, feet, reach)
+    }
+
+    /// Whether one of the places in `tasks` is in the phase. A phase that fills
+    /// the area holds every place, so it has no say.
+    pub(super) fn has_task(&self, tasks: &[[f32; 3]]) -> bool {
+        !self.fills_area() && tasks.iter().any(|at| self.holds(*at, 0.0))
     }
 
     /// Whether the player went in, and has not left since.
@@ -611,7 +705,7 @@ pub(super) fn step(
             if w.open() {
                 w.dest_area.is_some() && w.near(feet, 0.0)
             } else {
-                (w.player_outside || !w.can_block) && w.near(feet, TOUCH_M)
+                w.stops() && (w.player_outside || !w.can_block) && w.near(feet, TOUCH_M)
             }
         })
         .map(|(i, _)| i)
@@ -687,6 +781,7 @@ pub(super) fn update_effects(
     let mut near: Vec<(f32, usize)> = walls
         .iter()
         .enumerate()
+        .filter(|(_, w)| w.pass != Some(Pass::Doorway))
         .filter(|(_, w)| wall_effect(w.open(), hide_open).is_some())
         .map(|(i, w)| (distance_to(&w.shape, player.to_array()), i))
         .filter(|&(d, i)| {
@@ -767,12 +862,16 @@ mod tests {
 
     fn judge_as(wall: &mut PhaseWall, level: u8, class: Option<u64>, log: &sim::quests::Log) {
         let access = None;
-        wall.judge(&Entrant {
-            level,
-            class,
-            log,
-            access,
-        });
+        wall.judge(
+            &Entrant {
+                level,
+                class,
+                log,
+                access,
+            },
+            None,
+            &[],
+        );
     }
 
     fn note(id: u64, at: [f32; 3], link_area: Option<u64>) -> AreaNote {
@@ -1140,12 +1239,16 @@ mod tests {
                 ..warrior_only()
             })
             .remove(0);
-            wall.judge(&Entrant {
-                level: 1,
-                class: Some(WARRIOR),
-                log,
-                access: Some(&access),
-            });
+            wall.judge(
+                &Entrant {
+                    level: 1,
+                    class: Some(WARRIOR),
+                    log,
+                    access: Some(&access),
+                },
+                None,
+                &[],
+            );
             wall.open()
         };
         log.set_step(MISSION, 1);
@@ -1259,5 +1362,84 @@ mod tests {
         let edge = place.transform_point(Vec3::new(EFFECT_SIZE_M / 2.0, 0.0, 0.0));
         let local = wall.shape.to_local(edge.to_array());
         assert!(local[0].abs() < 1e-3 && (local[2].abs() - 3.0).abs() < 1e-3);
+    }
+
+    /// Judges a wall for a character without missions, who plays `class`.
+    fn judge_without_missions(wall: &mut PhaseWall, class: &str, id: u64, tasks: &[[f32; 3]]) {
+        let log = sim::quests::Log::default();
+        let player = Entrant {
+            level: 1,
+            class: Some(id),
+            log: &log,
+            access: None,
+        };
+        wall.judge(&player, Some(class), tasks);
+    }
+
+    /// A room that asks for a class and a mission, with its gate at the origin.
+    fn story_room(name: &str) -> PhaseWall {
+        let record = PhaseRecord {
+            access_quests: vec![77],
+            ..warrior_only()
+        };
+        let volumes = vec![
+            inside(name, [0.0, 2.0, 10.0], [16.0, 8.0, 16.0]),
+            gate(name, [0.0, 2.0, 0.0], [7.0, 8.0, 0.5]),
+        ];
+        let walls = build("1", &[], &volumes, &records(vec![(name, record)]), &|_| {
+            false
+        });
+        walls.into_iter().next().expect("one wall")
+    }
+
+    #[test]
+    fn everyone_can_go_back_to_the_room_where_their_story_starts() {
+        let mut wall = story_room("kor_sith_warrior_starting_phase");
+        // Without any mission, as after leaving the first conversation early.
+        judge_without_missions(&mut wall, "sith_warrior", WARRIOR, &[]);
+        assert!(wall.open() && !wall.stops());
+        assert_eq!(wall.pass, Some(Pass::OwnStart));
+        // Everyone else stays outside.
+        judge_without_missions(&mut wall, "sith_sorcerer", WARRIOR + 1, &[]);
+        assert_eq!(wall.refusal, Some(Refusal::Class));
+        assert!(wall.stops());
+        // A later room of the same class still asks for its mission.
+        let mut later = story_room("kor_sith_warrior_final_trial");
+        judge_without_missions(&mut later, "sith_warrior", WARRIOR, &[]);
+        assert_eq!(later.refusal, Some(Refusal::Mission));
+    }
+
+    #[test]
+    fn a_task_inside_a_phase_opens_it_for_any_class() {
+        let mut wall = story_room("kor_sith_warrior_starting_phase");
+        let inside_it = [[2.0, 0.0, 12.0]];
+        judge_without_missions(&mut wall, "sith_sorcerer", WARRIOR + 1, &inside_it);
+        assert_eq!(wall.pass, Some(Pass::Mission));
+        assert!(!wall.stops());
+        let beside_it = [[40.0, 0.0, 12.0]];
+        judge_without_missions(&mut wall, "sith_sorcerer", WARRIOR + 1, &beside_it);
+        assert!(wall.stops());
+    }
+
+    #[test]
+    fn a_closed_gate_does_not_stop_anyone_beside_an_open_one() {
+        let closed = || story_room("kor_sith_warrior_final_trial");
+        let mut open = story_room("kor_sith_warrior_starting_phase");
+        judge_without_missions(&mut open, "sith_warrior", WARRIOR, &[]);
+        let mut same = closed();
+        judge_without_missions(&mut same, "sith_warrior", WARRIOR, &[]);
+        let mut next_door = closed();
+        next_door.shape.centre = [12.0, 2.0, 0.0];
+        judge_without_missions(&mut next_door, "sith_warrior", WARRIOR, &[]);
+        let mut walls = [open, same, next_door];
+        share_doorways(&mut walls);
+        assert_eq!(walls.each_ref().map(PhaseWall::stops), [false, false, true]);
+        // It still leads nowhere, and it says nothing to the player.
+        assert!(!walls[1].open());
+        assert!(!walls[1].should_block([0.0, 0.0, -3.0], None, 0.1));
+        // When the open one closes, both do.
+        judge_without_missions(&mut walls[0], "sith_sorcerer", WARRIOR + 1, &[]);
+        share_doorways(&mut walls);
+        assert!(walls.iter().all(PhaseWall::stops));
     }
 }
