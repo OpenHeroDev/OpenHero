@@ -516,12 +516,14 @@ pub enum ActionTelegraphKind {
 }
 
 /// A queued effect trigger of the fight, drained each frame by `viewer_fx`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ActionFxTrigger {
     BlockSparks {
         defender: EntityId,
         attacker: EntityId,
         perfect: bool,
+        /// Where the weapons met. `None` is ahead of the defender's hand.
+        at: Option<Vec3>,
     },
     StartTelegraph {
         who: EntityId,
@@ -592,6 +594,7 @@ pub fn push_action_fx_events(events: &[sim::Event], rules: sim::Rules, queue: &m
                     defender: on,
                     attacker: by,
                     perfect,
+                    at: None,
                 });
             }
             sim::Event::Telegraph {
@@ -769,6 +772,18 @@ fn launches_at(id: AbilityId, start: swtor_combat_data::appearance_script::Start
         .any(|p| p.start == start && p.launches_projectile())
 }
 
+/// Whether a script of `id` plays SWTOR's own sound of a bolt that a lightsaber
+/// turns aside.
+pub fn ability_sounds_deflection(id: AbilityId) -> bool {
+    ability_scripts(id).iter().any(|p| {
+        p.script.effects.iter().any(|e| {
+            e.sound().is_some_and(|s| {
+                s.eq_ignore_ascii_case(swtor_combat_data::combat_audio::SABER_DEFLECT_1)
+            })
+        })
+    })
+}
+
 /// Whether a use of `id` already plays a weapon-fire sound through its
 /// `.epp` appearance scripts (excluding handling foley, powerup, hum, and impact).
 pub fn ability_has_weapon_fire_sound(id: AbilityId) -> bool {
@@ -874,6 +889,29 @@ pub fn caster_action_finished(caster: EntityId, at_once: bool) {
     if let Some(prev) = playing.as_mut().and_then(|m| m.remove(&caster)) {
         ENDED.lock().unwrap().push((caster, prev, at_once));
     }
+}
+
+/// When the blow of the ability clip that each body started last lands, in
+/// seconds from the clip's start.
+static BLOWS_LAND: Mutex<Option<HashMap<EntityId, (AbilityId, f32)>>> = Mutex::new(None);
+
+/// Notes when the blow lands of the clip that `caster` started for `ability`.
+/// Some clips do not say it.
+pub fn note_blow_lands(caster: EntityId, ability: AbilityId, at: Option<f32>) {
+    let mut lands = BLOWS_LAND.lock().unwrap();
+    let map = lands.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => map.insert(caster, (ability, at)),
+        None => map.remove(&caster),
+    };
+}
+
+/// When the blow of the clip lands that `caster` started for `ability`, in
+/// seconds from the clip's start, if the clip says it.
+pub fn blow_lands(caster: EntityId, ability: AbilityId) -> Option<f32> {
+    let lands = BLOWS_LAND.lock().unwrap();
+    let (of, at) = lands.as_ref()?.get(&caster)?;
+    (*of == ability).then_some(*at)
 }
 
 /// Whether `caster` is playing an ability animation.

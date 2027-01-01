@@ -689,7 +689,7 @@ impl VendorSession {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| npc.name.clone());
-        self.vendor_pos = npc.position;
+        self.vendor_pos = npc.stands_at();
         self.can_repair = npc.vendor_repair;
         self.offers = offers;
 

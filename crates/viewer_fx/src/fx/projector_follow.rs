@@ -259,6 +259,7 @@ pub(super) mod tests {
             falloff_angle_stop: Curve::constant(180.0),
             project_on_models_in_fx_only: false,
             project_on_characters: false,
+            project_on_caster: false,
             project_on_objects: true,
             project_on_heightmaps: true,
             attach_target: AttachTarget::Caster,

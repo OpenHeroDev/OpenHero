@@ -129,7 +129,7 @@ for a solid surface, so such a surface blooms fully.
   of cut limbs and the ring of the practice area.
 - A see-through plain material raises the bloom amount of the surface behind it
   by its own opacity. SWTOR leaves the bloom amount as it is. The known cases are
-  the lightsaber smears, the marks on bodies and walls that are blended,
+  the marks on bodies and walls that are blended,
   particles and effect models that use a plain material, the target ring and
   the mission markers.
 - The change belongs in `src/render/pbr.wgsl`. A solid plain material would

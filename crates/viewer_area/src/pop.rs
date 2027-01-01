@@ -676,6 +676,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         },
         NpcLocomotion::default(),
     ));
@@ -968,29 +969,6 @@ fn is_shopping_vendor(body: &SkinnedBody) -> bool {
         || low.contains("supply")
         || low.contains("commendation")
         || low.contains("gear")
-}
-
-/// Returns true when an NPC's spawner or display name identifies a class trainer.
-pub fn is_class_trainer(spawner: Option<&str>, name: Option<&str>) -> bool {
-    spawner.is_some_and(|s| s.to_ascii_lowercase().contains("trainer"))
-        || name.is_some_and(|n| n.to_ascii_lowercase().contains("trainer"))
-}
-
-/// Trains any pending abilities when the player interacts with a picked class
-/// trainer NPC, deducting the training fee from `credits`.
-pub fn train_at_picked_trainer(game: &mut Game, credits: &mut i64) -> bool {
-    let Some(npc) = game.picked_npc.and_then(|i| game.npcs.get(i)) else {
-        return false;
-    };
-    if !is_class_trainer(Some(npc.record.as_str()), npc.screen_name.as_deref()) {
-        return false;
-    }
-    let trained = (openhero_state::hooks().train_pending_abilities)(game, credits);
-    if trained.is_empty() {
-        return false;
-    }
-    viewer::ui_sound::request("play_gui_interface_vendor_purchaseitem");
-    true
 }
 
 /// Drives ambient crowd behaviors (idle emotes, NPC-to-NPC talking, cantina

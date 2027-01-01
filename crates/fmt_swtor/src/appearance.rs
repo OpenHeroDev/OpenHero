@@ -277,6 +277,30 @@ pub fn slot_record(fields: &Fields) -> Option<Slot> {
     read_slot(&fields.fields, None, &NoNames).ok().flatten()
 }
 
+/// Writes `slot` into a record's fields: what [`slot_record`] reads back. The
+/// record's other fields stay. A slot with no hues keeps the record's own.
+pub fn write_slot(fields: &mut Vec<Field>, slot: &Slot) {
+    let mut set = |id: u64, kind: u8, value: Option<Value>| {
+        fields.retain(|field| field.id != id);
+        if let Some(value) = value {
+            fields.push(Field { id, kind, value });
+        }
+    };
+    let int = |n: &u32| Value::Int(i64::from(*n));
+    let number = SLOT_TYPES.iter().position(|name| *name == slot.slot);
+    set(SLOT_TYPE, 5, number.map(|at| Value::Enum(at as i64 + 1)));
+    set(SLOT_MODEL, 2, Some(int(&slot.model)));
+    set(SLOT_MATERIAL, 2, slot.material.as_ref().map(int));
+    let attachments = slot.attachments.iter().map(int).collect();
+    set(SLOT_ATTACHMENTS, 7, Some(Value::List(attachments)));
+    for (id, hue) in [SLOT_HUE_PRIMARY, SLOT_HUE_SECONDARY]
+        .into_iter()
+        .zip(&slot.hues)
+    {
+        set(id, 2, Some(int(hue)));
+    }
+}
+
 fn read_slot(
     fields: &[Field],
     key: Option<&Value>,

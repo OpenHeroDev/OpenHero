@@ -178,6 +178,68 @@ fn decode_node(
     node.decode().map_err(|e| e.to_string())
 }
 
+/// An addon's item, from what it says and what the game item it is like has.
+fn new_item(
+    new: &tor_vfs::items::NewItem,
+    items: &[Item],
+    looks: &mut HashMap<u64, Slot>,
+) -> Option<Item> {
+    let like = match &new.like {
+        None => None,
+        Some(like) => {
+            let id = like
+                .strip_prefix("0x")
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+            Some(items.iter().find(|item| match id {
+                Some(id) => item.source.item == id,
+                None => item.source.record == *like,
+            })?)
+        }
+    };
+    let slots = match new.slot {
+        Some(slot) => {
+            let slot = CatalogSlot::from_con_slot(crate::new_items::con_slot(slot))?;
+            1 << SLOTS.iter().position(|at| *at == slot)?
+        }
+        None => like?.slots,
+    };
+    let mut base = like.and_then(|item| item.base);
+    let mut by_class = like.map_or_else(Vec::new, |item| item.by_class.clone());
+    if new.has_look() {
+        let worn = base.and_then(|id| looks.get(&id));
+        let look = crate::new_items::look_slot(new, worn)?;
+        looks.insert(new.look, look);
+        base = Some(new.look);
+        by_class.clear();
+    }
+    let icon = new
+        .icon
+        .clone()
+        .or_else(|| like.map(|item| item.source.icon.clone()));
+    let quality = new
+        .quality
+        .map(|q| q as u32)
+        .or_else(|| like.map(|item| item.source.quality));
+    Some(Item {
+        source: Source {
+            item: new.id,
+            record: new.record.clone(),
+            name: new.name.clone(),
+            icon: icon.unwrap_or_default(),
+            quality: quality.unwrap_or(2),
+            only: vec![],
+            except: vec![],
+        },
+        slots,
+        base,
+        by_class,
+        weapon: match &new.weapon {
+            Some(_) => Some(new.record.clone()),
+            None => like.and_then(|item| item.weapon.clone()),
+        },
+    })
+}
+
 impl Wardrobe {
     /// Reads every wearable item in `install`.
     pub fn scan(install: &Install) -> Self {
@@ -254,6 +316,12 @@ impl Wardrobe {
                 for node in &nodes {
                     take(node);
                 }
+            }
+        }
+        for new in install.new_items().iter().flat_map(|all| all.iter()) {
+            match new_item(new, &items, &mut looks) {
+                Some(item) => items.push(item),
+                None => left_out += 1,
             }
         }
         let mut meshes: HashMap<String, bool> = HashMap::new();
@@ -561,6 +629,38 @@ mod tests {
         assert_eq!(w.styles_of("itm.9").count(), 0);
         assert_eq!(Wardrobe::from_text(&w.to_text()), Some(w.clone()));
         assert_eq!(Wardrobe::from_text("left_out\t0\n"), None);
+    }
+
+    #[test]
+    fn a_new_item_gives_a_look_of_its_own() {
+        let read = |text: &str| {
+            let file = std::path::Path::new("a.txt");
+            tor_vfs::items::parse(file, "set", text).items.remove(0).1
+        };
+        let mut looks = HashMap::from([(1, slot("chest", 10))]);
+        let games = [item(7, CHEST, Some(1), vec![(100, 1)])];
+        let model = read("item a\nname New Robe\nslot chest\nmodel a/b.gr2");
+        let made = new_item(&model, &games, &mut looks).unwrap();
+        assert_eq!((made.slots, made.base), (CHEST, Some(model.look)));
+        assert_eq!(made.source.name, "New Robe");
+        // Like a game item, with a cape over that item's look.
+        let cape = read("item b\nlike 0x7\nslot chest\nattach a/cape.gr2");
+        let caped = new_item(&cape, &games, &mut looks).unwrap();
+        assert_eq!(looks[&cape.look].model, 10);
+        assert_eq!(caped.source.icon, "icon");
+        assert!(caped.by_class.is_empty());
+        // A game item under another name shares that item's look.
+        let named = read("item c\nlike itm.7");
+        let named = new_item(&named, &games, &mut looks).unwrap();
+        assert_eq!(named.base, Some(1));
+        // One like an item that is not there is left out.
+        assert!(new_item(&read("item d\nlike itm.8"), &games, &mut looks).is_none());
+
+        let mut items = vec![made, caped, named];
+        items.extend(games);
+        let w = Wardrobe::merge(items, &looks, &mut |_| false, 0);
+        assert_eq!(w.styles.len(), 3);
+        assert_eq!(w.styles_of("itm.addon.set.a").count(), 1);
     }
 
     #[test]

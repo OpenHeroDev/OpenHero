@@ -3,7 +3,8 @@
 
 The script finds the crates that changed, and every crate that uses them. It
 compiles their tests once with scripts/test-quick.sh. Then it runs the test
-programs side by side. When the effect crate is among them, it also runs the
+programs side by side, as many as the processor and the free memory have room
+for. Those that took the longest last time start first. When the effect crate is among them, it also runs the
 effect traces, which need the SWTOR install. Only failures are printed in full.
 
 By default the change is everything that is not committed. Without such a
@@ -18,13 +19,13 @@ Examples
 """
 
 import argparse
-import concurrent.futures
 import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -33,6 +34,18 @@ BUILT = ROOT / "target-box/release/test-programs.json"
 LOGS = ROOT / "target-box/test-logs"
 BOX = "kjk-dev"
 TRACES = "fx_pipeline_traces"
+# How long each job took the last time.
+TIMES = LOGS / "times.json"
+# The tests of one program that run at a time. A trace is one test.
+THREADS = 3
+# One thread stays free for the desktop.
+SLOTS = max(THREADS, (os.cpu_count() or 4) - 1)
+# A job starts only when this much memory stays free beside what the jobs that
+# just started will still take, in MB. The desktop closes windows when memory
+# runs out.
+SPARE_MB = 1800
+JOB_MB = 900
+JOB_GROWS_SECS = 6
 # Traces with many cases. Each part does some of them, by OPENHERO_TRACE_PART.
 SPLIT = {
     "trace_19_workbench_effects_and_tunings_are_drawn": 4,
@@ -199,7 +212,7 @@ def jobs(programs, names, traces):
             continue
         if p["name"] != TRACES:
             title = p["crate"] if p["name"] == p["crate"] else f"{p['crate']} {p['name']}"
-            out.append((title, p, ["--test-threads=3"], [], 300))
+            out.append((title, p, [f"--test-threads={THREADS}"], [], 300))
             continue
         if not traces:
             continue
@@ -214,10 +227,62 @@ def jobs(programs, names, traces):
                 env = [f"OPENHERO_TRACE_PART={part}/{parts}"] if parts > 1 else []
                 title = f"{trace} {part + 1} of {parts}" if parts > 1 else trace
                 out.append((title, p, args, env, 180))
-    # The program with the most tests goes first, so that nothing waits for it
-    # at the end.
-    out.sort(key=lambda job: job[0] != "openhero")
     return out
+
+
+def free_mb():
+    text = Path("/proc/meminfo").read_text()
+    return int(re.search(r"^MemAvailable:\s+(\d+)", text, re.M)[1]) // 1024
+
+
+def run_all(todo, slots):
+    """Runs the jobs side by side and yields how each went as it ends."""
+    try:
+        times = json.loads(TIMES.read_text())
+    except (OSError, ValueError):
+        times = {}
+    # A new job can take long, so it goes before the others.
+    waiting = sorted(todo, key=lambda job: -times.get(job[0], 1000))
+    changed = threading.Condition()
+    running, done = {}, []
+
+    def work(job):
+        try:
+            result = run(job)
+        except Exception as error:
+            result = job[0], f"could not run: {error}", 0, 0, 0.0, ""
+        with changed:
+            del running[job[0]]
+            done.append(result)
+            changed.notify()
+
+    def needs(job):
+        return 1 if job[1]["name"] == TRACES else min(THREADS, slots)
+
+    left = len(todo)
+    while left:
+        with changed:
+            used = sum(cost for cost, _ in running.values())
+            now = time.monotonic()
+            new = sum(now - began < JOB_GROWS_SECS for _, began in running.values())
+            roomy = not running or free_mb() - new * JOB_MB > SPARE_MB + JOB_MB
+            # The longest that fits, so that no thread stands idle.
+            fits = (job for job in waiting if used + needs(job) <= slots)
+            job = next(fits, None) if roomy else None
+            if job:
+                waiting.remove(job)
+                running[job[0]] = (needs(job), now)
+                threading.Thread(target=work, args=(job,), daemon=True).start()
+                continue
+            if not done:
+                # Memory can become free without a job ending.
+                changed.wait(0.5)
+            ended, done[:] = done[:], []
+        for result in ended:
+            left -= 1
+            times[result[0]] = round(result[4], 1)
+            yield result
+    TIMES.write_text(json.dumps(times, indent=1, sort_keys=True))
 
 
 def main():
@@ -233,7 +298,9 @@ def main():
     ask.add_argument("--no-traces", action="store_true", help="leave out the traces")
     ask.add_argument("--no-build", action="store_true", help="use the last build")
     ask.add_argument("--list", action="store_true", help="only say what would be tested")
-    ask.add_argument("--jobs", type=int, default=4, help="programs at a time (4)")
+    ask.add_argument(
+        "--threads", type=int, default=SLOTS, help=f"tests at a time ({SLOTS})"
+    )
     given = ask.parse_args()
 
     every = crates()
@@ -270,21 +337,20 @@ def main():
     start = time.monotonic()
     todo = jobs(programs, names, not given.no_traces)
     failures, slow, total, skipped = [], [], 0, 0
-    with concurrent.futures.ThreadPoolExecutor(max(1, given.jobs)) as pool:
-        for name, problem, passed, ignored, took, text in pool.map(run, todo):
-            total += passed
-            skipped += ignored
-            slow.append((took, name))
-            if problem:
-                failures.append(name)
-                # A trace prints why it failed as it runs. Of the other tests,
-                # libtest prints it after "failures:".
-                at = text.find("\nfailures:\n")
-                panic = text.find("\nthread '")
-                if panic >= 0 and (at < 0 or panic < at):
-                    at = panic
-                said = text[at:][:4000] if at >= 0 else text[-4000:]
-                print(f"\nFAILED {name}: {problem}\n{said}", flush=True)
+    for name, problem, passed, ignored, took, text in run_all(todo, max(1, given.threads)):
+        total += passed
+        skipped += ignored
+        slow.append((took, name))
+        if problem:
+            failures.append(name)
+            # A trace prints why it failed as it runs. Of the other tests,
+            # libtest prints it after "failures:".
+            at = text.find("\nfailures:\n")
+            panic = text.find("\nthread '")
+            if panic >= 0 and (at < 0 or panic < at):
+                at = panic
+            said = text[at:][:4000] if at >= 0 else text[-4000:]
+            print(f"\nFAILED {name}: {problem}\n{said}", flush=True)
     longest = ", ".join(f"{n} {t:.0f} s" for t, n in sorted(slow, reverse=True)[:3])
     print(f"Ran {len(todo)} programs in {time.monotonic() - start:.0f} s. {total} passed.")
     print(f"The longest were {longest}.")

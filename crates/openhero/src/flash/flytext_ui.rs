@@ -345,6 +345,8 @@ pub(crate) fn update_flytext(
         &mut Visibility,
     )>,
 ) {
+    let options = &game.menu.gameplay;
+    (state.enabled, state.scale) = (options.flytext, options.flytext_scale);
     let suppressed = !state.enabled
         || creating.is_some()
         || game.talk.is_some()

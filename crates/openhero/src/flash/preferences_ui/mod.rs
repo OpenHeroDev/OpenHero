@@ -36,7 +36,6 @@ use crate::menu_focus::{
 };
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
-use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
 use super::size_bar::SizeRange;
@@ -121,7 +120,7 @@ fn focus_after_turn(focused: &str, tab: PrefsTab, sidebar: &SidebarItem) -> Opti
 }
 
 // ---------------------------------------------------------------------------
-// The options of the Gamepad Menus page, as the shared menu focus reads them
+// The options of the Gamepad page, as the shared menu focus reads them
 // ---------------------------------------------------------------------------
 
 /// The saved options as the menu focus reads them.
@@ -384,8 +383,6 @@ pub(super) enum BoolId {
     NpcCloth,
     ConversationCloth,
     ShowPerfOverlay,
-    CnvSharpen,
-    CharUpscale2x,
     SmartCamera,
     AutoFaceTarget,
     AutoTargetClosest,
@@ -402,7 +399,6 @@ pub(super) enum BoolId {
     TacticalAutoAttack,
     TacticalQuickbars,
     TacticalSwapCorners,
-    RequireClassTrainer,
     AbilitiesByLevel,
     AbilityWheel,
     AbilityWheelSlow,
@@ -414,7 +410,9 @@ pub(super) enum BoolId {
     ActionDynamicFov,
     ActionFreeOrbitOoc,
     ActionDoubleTapDodge,
-    ActionHoldRepeatLight,
+    ActionOneSwingPerPress,
+    ActionDirectionalSwings,
+    ActionBladeSweep,
     ActionInteractPrompt,
     ActionInteractCovers,
     ActionMinimalHud,
@@ -497,6 +495,8 @@ pub(crate) enum DropdownId {
     QuickCastGround,
     ActionBarStyle,
     HudProfile,
+    /// The interface layout of one combat style.
+    StyleProfile(opts::CombatStyle),
     SpeakerColour,
     Loadout,
     Discipline,
@@ -520,6 +520,7 @@ pub(super) enum TestingAction {
     RestartEsseles,
     RestartBlackTalon,
     RestartTython,
+    StartFallenEmpire,
     WipeFlashpoints,
     ReportIssue,
     StoryClass(&'static str),
@@ -561,7 +562,6 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub overlay: Option<ResMut<'w, Overlay>>,
     pub game: ResMut<'w, Game>,
     pub display: ResMut<'w, Display>,
-    pub flytext: ResMut<'w, FlytextState>,
     pub inventory: ResMut<'w, inventory_ui::PlayerInventory>,
     pub catalog: Option<Res<'w, AddonCatalog>>,
     pub menubar: ResMut<'w, MenubarState>,
@@ -762,12 +762,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         .map(|w| UVec2::new(w.physical_width(), w.physical_height()));
     env.state.window_size = win_size;
     if env.state.draft.is_none() {
-        env.state.draft = Some(PreferencesDraft::capture(
-            &env.game,
-            &env.display,
-            &env.flytext,
-            win_size,
-        ));
+        env.state.draft = Some(PreferencesDraft::capture(&env.game, &env.display, win_size));
     }
 
     // Keep the Rust frame sized to the current stage and HUD scale.
@@ -1264,7 +1259,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
                         &mut env.inventory,
                     );
                     let stage_size = env
@@ -1290,7 +1284,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
                         &mut env.inventory,
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");
@@ -1489,6 +1482,11 @@ fn handle_testing_action(
             "openhero_restart_assault_on_tython",
             "true",
         ),
+        TestingAction::StartFallenEmpire => (
+            "cmdOptionPreChangeCallback",
+            "openhero_start_fallen_empire",
+            "true",
+        ),
         TestingAction::WipeFlashpoints => (
             "cmdOptionPreChangeCallback",
             "openhero_wipe_flashpoints",
@@ -1538,8 +1536,6 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::NpcCloth => gr.npc_cloth_simulation,
         BoolId::ConversationCloth => gr.conversation_cloth_simulation,
         BoolId::ShowPerfOverlay => gr.show_perf_overlay,
-        BoolId::CnvSharpen => s.subtitle.conversation_sharpen,
-        BoolId::CharUpscale2x => s.subtitle.character_upscale_2x,
         BoolId::SmartCamera => gp.smart_camera,
         BoolId::OwnMenuScale => gp.menu_scale != 0,
         BoolId::WindowSizeBars => gp.window_size_bars,
@@ -1554,7 +1550,6 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::TacticalAutoAttack => gp.tactical_auto_attack,
         BoolId::TacticalQuickbars => gp.tactical_quickbars,
         BoolId::TacticalSwapCorners => gp.tactical_swap_corners,
-        BoolId::RequireClassTrainer => s.require_class_trainer,
         BoolId::AbilitiesByLevel => gp.abilities_by_level,
         BoolId::AbilityWheel => gp.ability_wheel,
         BoolId::AbilityWheelSlow => gp.ability_wheel_slow,
@@ -1565,12 +1560,14 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::ActionDynamicFov => gp.action_dynamic_fov,
         BoolId::ActionFreeOrbitOoc => gp.action_free_orbit_ooc,
         BoolId::ActionDoubleTapDodge => gp.action_double_tap_dodge,
-        BoolId::ActionHoldRepeatLight => gp.action_hold_repeat_light,
+        BoolId::ActionOneSwingPerPress => gp.action_one_swing_per_press,
+        BoolId::ActionDirectionalSwings => gp.action_directional_swings,
+        BoolId::ActionBladeSweep => gp.action_blade_sweep,
         BoolId::ActionInteractPrompt => gp.action_interact_prompt,
         BoolId::ActionInteractCovers => gp.action_interact_covers,
         BoolId::ActionMinimalHud => gp.action_minimal_hud,
         BoolId::ActionTopCompass => gp.action_top_compass,
-        BoolId::FlytextEnabled => s.flytext_enabled,
+        BoolId::FlytextEnabled => gp.flytext,
         BoolId::SubtitlesAbove => s.subtitle.above,
         BoolId::NameplateShowSelf => gp.nameplate_show_self,
         BoolId::NameplateShowFriendlyNpcs => gp.nameplate_show_friendly_npcs,
@@ -1648,8 +1645,6 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::MoreEffectLights => s.gameplay.graphics.more_effect_lights = next,
         BoolId::BoltLights => s.gameplay.graphics.bolt_lights = next,
         BoolId::ShowPerfOverlay => s.gameplay.graphics.show_perf_overlay = next,
-        BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,
-        BoolId::CharUpscale2x => s.subtitle.character_upscale_2x = next,
         BoolId::SmartCamera => s.gameplay.smart_camera = next,
         // It starts where the windows are now.
         BoolId::OwnMenuScale => {
@@ -1671,7 +1666,6 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::TacticalAutoAttack => s.gameplay.tactical_auto_attack = next,
         BoolId::TacticalQuickbars => s.gameplay.tactical_quickbars = next,
         BoolId::TacticalSwapCorners => s.gameplay.tactical_swap_corners = next,
-        BoolId::RequireClassTrainer => s.require_class_trainer = next,
         BoolId::AbilitiesByLevel => s.gameplay.abilities_by_level = next,
         BoolId::AbilityWheel => {
             s.gameplay.ability_wheel = next;
@@ -1691,12 +1685,14 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ActionDynamicFov => s.gameplay.action_dynamic_fov = next,
         BoolId::ActionFreeOrbitOoc => s.gameplay.action_free_orbit_ooc = next,
         BoolId::ActionDoubleTapDodge => s.gameplay.action_double_tap_dodge = next,
-        BoolId::ActionHoldRepeatLight => s.gameplay.action_hold_repeat_light = next,
+        BoolId::ActionOneSwingPerPress => s.gameplay.action_one_swing_per_press = next,
+        BoolId::ActionDirectionalSwings => s.gameplay.action_directional_swings = next,
+        BoolId::ActionBladeSweep => s.gameplay.action_blade_sweep = next,
         BoolId::ActionInteractPrompt => s.gameplay.action_interact_prompt = next,
         BoolId::ActionInteractCovers => s.gameplay.action_interact_covers = next,
         BoolId::ActionMinimalHud => s.gameplay.action_minimal_hud = next,
         BoolId::ActionTopCompass => s.gameplay.action_top_compass = next,
-        BoolId::FlytextEnabled => s.flytext_enabled = next,
+        BoolId::FlytextEnabled => s.gameplay.flytext = next,
         BoolId::SubtitlesAbove => s.subtitle.above = next,
         BoolId::NameplateShowSelf => s.gameplay.nameplate_show_self = next,
         BoolId::NameplateShowFriendlyNpcs => s.gameplay.nameplate_show_friendly_npcs = next,
@@ -1827,7 +1823,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::HudScale => s.hud_scale,
         SliderId::MenuScale if gp.menu_scale == 0 => s.hud_scale,
         SliderId::MenuScale => gp.menu_scale as f32 / 100.0,
-        SliderId::FlytextScale => s.flytext_scale,
+        SliderId::FlytextScale => s.gameplay.flytext_scale,
         SliderId::SubtitleScale => s.subtitle.scale,
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
@@ -1947,7 +1943,7 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         }
         SliderId::HudScale => s.hud_scale = (v * 100.0).round() / 100.0,
         SliderId::MenuScale => s.gameplay.menu_scale = opts::menu_scale(v * 100.0),
-        SliderId::FlytextScale => s.flytext_scale = (v * 100.0).round() / 100.0,
+        SliderId::FlytextScale => s.gameplay.flytext_scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleScale => s.subtitle.scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleBackground => s.subtitle.background = (v * 100.0).round() / 100.0,
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
@@ -1988,6 +1984,25 @@ fn step_slider(s: &mut PreferencesSnapshot, id: &SliderId, dir: f32) {
         _ => cur + step * dir,
     };
     set_slider(s, id, next);
+}
+
+/// What a combat style can have instead of an interface layout of its own.
+fn style_defaults(style: opts::CombatStyle) -> Vec<String> {
+    if style == opts::CombatStyle::Tactical {
+        super::tactical_layout::TACTICAL_DEFAULTS
+            .map(String::from)
+            .into()
+    } else {
+        vec!["Same as HUD Layout Profile".to_string()]
+    }
+}
+
+/// Whether the tactical style shows one of its default presets. One also stands
+/// in for a layout that is missing.
+fn has_tactical_default(s: &PreferencesSnapshot) -> bool {
+    s.hud_style_profiles
+        .get(&opts::CombatStyle::Tactical.key())
+        .is_none_or(|name| !s.hud_profiles.iter().any(|n| n.eq_ignore_ascii_case(name)))
 }
 
 pub(super) fn dropdown_options(
@@ -2196,6 +2211,27 @@ pub(super) fn dropdown_options(
             };
             (s.hud_profile.min(items.len() - 1), items)
         }
+        DropdownId::StyleProfile(style) => {
+            let mut items = style_defaults(*style);
+            let defaults = items.len();
+            items.extend(s.hud_profiles.iter().cloned());
+            let at = match s.hud_style_profiles.get(&style.key()) {
+                // The tactical style has two, and the other styles one.
+                None => usize::from(gp.tactical_swap_corners).min(defaults - 1),
+                Some(name) => {
+                    let named = |n: &String| n.eq_ignore_ascii_case(name);
+                    let at = s.hud_profiles.iter().position(named);
+                    at.map_or_else(
+                        || {
+                            items.push(format!("{name} (missing)"));
+                            items.len() - 1
+                        },
+                        |at| at + defaults,
+                    )
+                }
+            };
+            (at, items)
+        }
         DropdownId::SpeakerColour => (
             s.subtitle.speaker.min(opts::SPEAKER_COLOURS.len() - 1),
             opts::SPEAKER_COLOURS
@@ -2397,6 +2433,17 @@ fn select_dropdown(
         DropdownId::HudProfile => {
             s.hud_profile = idx.min(s.hud_profiles.len().saturating_sub(1));
         }
+        DropdownId::StyleProfile(style) => {
+            let defaults = style_defaults(*style).len();
+            if idx < defaults {
+                s.hud_style_profiles.remove(&style.key());
+                if *style == opts::CombatStyle::Tactical {
+                    s.gameplay.tactical_swap_corners = idx == 1;
+                }
+            } else if let Some(name) = s.hud_profiles.get(idx - defaults) {
+                s.hud_style_profiles.insert(style.key(), name.clone());
+            }
+        }
         DropdownId::SpeakerColour => {
             s.subtitle.speaker = idx.min(opts::SPEAKER_COLOURS.len() - 1);
         }
@@ -2544,6 +2591,7 @@ mod tests {
             TestingAction::RestartEsseles,
             TestingAction::RestartBlackTalon,
             TestingAction::RestartTython,
+            TestingAction::StartFallenEmpire,
             TestingAction::WipeFlashpoints,
             TestingAction::StoryClass("Jedi Knight"),
         ] {

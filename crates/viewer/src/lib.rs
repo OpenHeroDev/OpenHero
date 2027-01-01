@@ -589,7 +589,11 @@ mod tests {
     #[test]
     fn the_occlusion_switch_uses_the_walls_unless_told_otherwise() {
         for walls in [None, Some(""), Some("1"), Some("on"), Some(" yes ")] {
-            assert_eq!(occlusion_mode_from(walls), OcclusionMode::Walls, "{walls:?}");
+            assert_eq!(
+                occlusion_mode_from(walls),
+                OcclusionMode::Walls,
+                "{walls:?}"
+            );
         }
         for off in ["0", "off", "false", " No "] {
             assert_eq!(occlusion_mode_from(Some(off)), OcclusionMode::Off, "{off}");
@@ -703,7 +707,6 @@ mod tests {
         assert_flags::<skydome::SkydomeMaterial>("SkydomeMaterial", false, false);
         assert_flags::<glass::GlassMaterial>("GlassMaterial", false, false);
         assert_flags::<opacity_fade::OpacityFadeMaterial>("OpacityFadeMaterial", false, false);
-        assert_flags::<hologram::HologramMaterial>("HologramMaterial", false, false);
         assert_flags::<force_ghost::ForceGhostMaterial>("ForceGhostMaterial", false, false);
         assert_flags::<animated_uv::AnimatedUvMaterial>("AnimatedUvMaterial", false, false);
         assert_flags::<animated_vfx::AnimatedVfxMaterial>("AnimatedVfxMaterial", false, false);

@@ -17,6 +17,7 @@
 
 pub mod cache;
 pub mod hash;
+pub mod items;
 pub mod known;
 pub mod myp;
 pub mod overlay;
@@ -162,6 +163,14 @@ pub enum Notice {
     /// rest of the file still applies.
     OverlayBroken {
         file: PathBuf,
+        line: usize,
+        message: String,
+    },
+    /// An `items/*.txt` line or item that cannot be used. It is skipped, and
+    /// the rest of the file still counts.
+    ItemBroken {
+        file: PathBuf,
+        /// 1-based line, or 0 when the whole file is at fault.
         line: usize,
         message: String,
     },
@@ -311,6 +320,16 @@ impl Notice {
                 "{}: line {line}: {message}; the line is skipped",
                 file.display()
             ),
+            Notice::ItemBroken {
+                file,
+                line: 0,
+                message,
+            } => format!("{}: {message}", file.display()),
+            Notice::ItemBroken {
+                file,
+                line,
+                message,
+            } => format!("{}: line {line}: {message}", file.display()),
             Notice::OverlayUnguarded { file } => format!(
                 "{}: no `check` line, so it follows a patch blindly",
                 file.display()
@@ -378,6 +397,7 @@ struct OverrideState {
     local_overrides: Option<u64>,
     overlays: Vec<overlay::Layer>,
     look_files: Vec<(PathBuf, Vec<overlay::LookFile>)>,
+    new_items: std::sync::Arc<items::NewItems>,
 }
 
 pub struct Install {
@@ -391,6 +411,7 @@ pub struct Install {
     /// Fast-path flags so unmodded node/WEM lookups take zero locks.
     has_node_overrides: std::sync::atomic::AtomicBool,
     has_wem_overrides: std::sync::atomic::AtomicBool,
+    has_new_items: std::sync::atomic::AtomicBool,
     /// Serializes concurrent override rescans and addon toggles so disk I/O runs
     /// without holding `state`'s write lock while preventing out-of-order swaps.
     rescan_lock: std::sync::Mutex<()>,
@@ -568,6 +589,7 @@ impl Install {
             }),
             has_node_overrides: std::sync::atomic::AtomicBool::new(false),
             has_wem_overrides: std::sync::atomic::AtomicBool::new(false),
+            has_new_items: std::sync::atomic::AtomicBool::new(false),
             rescan_lock: std::sync::Mutex::new(()),
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
         };
@@ -868,6 +890,7 @@ impl Install {
         // and its overlays are what `tor check` reports.
         let mut overlays = vec![];
         let mut look_files = vec![];
+        let mut new_items = items::NewItems::default();
         let mut new_node_overrides: HashMap<String, overrides::Loose> = HashMap::new();
         let mut new_wem_overrides: HashMap<u32, overrides::WemOverride> = HashMap::new();
         let mut node_winner: HashMap<String, String> = HashMap::new();
@@ -989,8 +1012,26 @@ impl Install {
                 }
             }
 
+            let made = items::scan(&p.dir.join("items"), p.id());
+            for parsed in made.files {
+                let broken = |line, message| Notice::ItemBroken {
+                    file: parsed.file.clone(),
+                    line,
+                    message,
+                };
+                for problem in parsed.problems {
+                    notices.push(broken(problem.line, problem.message));
+                }
+                for (line, item) in parsed.items {
+                    if let Err(message) = new_items.add(item) {
+                        notices.push(broken(line, format!("{message}; it is left out")));
+                    }
+                }
+            }
+
             rows.extend(found.rows);
             rows.extend(looks.rows);
+            rows.extend(made.rows);
             if !rows.is_empty() {
                 rows.sort();
                 p.fingerprint = overrides::fold(&rows);
@@ -1043,6 +1084,10 @@ impl Install {
                 changed_nodes.push(fqn.clone());
             }
         }
+        // A new item is a record like any other to whoever reads records.
+        let items_changed = new_items.changed(&st.new_items);
+        let dress_again = !items_changed.is_empty();
+        changed_nodes.extend(items_changed);
         changed_nodes.sort();
 
         let mut changed_wems: Vec<u32> = Vec::new();
@@ -1058,7 +1103,7 @@ impl Install {
         }
         changed_wems.sort_unstable();
 
-        let diff = self.classify_diff(
+        let mut diff = self.classify_diff(
             &changed,
             changed_nodes,
             changed_wems,
@@ -1066,6 +1111,12 @@ impl Install {
             &files,
         );
 
+        diff.affects_characters |= dress_again;
+
+        self.has_new_items.store(
+            !new_items.is_empty(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.has_node_overrides.store(
             !new_node_overrides.is_empty(),
             std::sync::atomic::Ordering::Release,
@@ -1084,6 +1135,7 @@ impl Install {
         st.packages_off = off;
         st.overlays = overlays;
         st.look_files = look_files;
+        st.new_items = std::sync::Arc::new(new_items);
         st.override_notices = notices;
         diff
     }
@@ -1147,6 +1199,36 @@ impl Install {
             .collect();
         out.sort();
         out
+    }
+
+    /// The new items of the addons that are on, or `None` when no addon adds
+    /// any, which takes no lock to find out.
+    pub fn new_items(&self) -> Option<std::sync::Arc<items::NewItems>> {
+        self.has_new_items
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| self.state.read().unwrap().new_items.clone())
+    }
+
+    /// The new item whose record is `record`, if an addon adds it.
+    pub fn new_item(&self, record: &str) -> Option<std::sync::Arc<items::NewItem>> {
+        record.get(..items::PREFIX.len())
+            .filter(|start| start.eq_ignore_ascii_case(items::PREFIX))?;
+        self.new_items()?.named(record).cloned()
+    }
+
+    /// The new item that has `id`, as its item record or as its appearance.
+    pub fn new_item_by_id(&self, id: u64) -> Option<std::sync::Arc<items::NewItem>> {
+        if !items::NewItems::owns(id) {
+            return None;
+        }
+        self.new_items()?.with_id(id).cloned()
+    }
+
+    /// Whether a file can be read: in the archives, or added by an addon.
+    /// [`locate`](Self::locate) only knows the archives.
+    pub fn has_file(&self, path: &str) -> bool {
+        let h = hash::game_path_hash(path);
+        self.index.contains_key(&h) || self.state.read().unwrap().overrides.contains_key(&h)
     }
 
     /// Returns `true` if any `replacewem` overrides are currently active.

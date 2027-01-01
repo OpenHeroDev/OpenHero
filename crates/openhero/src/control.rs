@@ -567,7 +567,7 @@ fn build_state_json(
         .npcs
         .iter()
         .map(|npc| {
-            let pos = viewer::to_bevy(npc.position);
+            let pos = viewer::to_bevy(npc.stands_at());
             let dist = feet.distance(pos);
             (
                 dist,
@@ -1054,7 +1054,7 @@ fn poll_control(
                         }));
                         continue;
                     };
-                    viewer::to_bevy(npc.position)
+                    viewer::to_bevy(npc.stands_at())
                 } else {
                     let Some(tx) = req.payload.get("x").and_then(Value::as_f64) else {
                         let _ = req.reply.send(json!({

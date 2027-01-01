@@ -61,6 +61,11 @@ enum Command {
     Scale(f64),
     WindowSizes(crate::WindowSizes),
     LayoutOverrides(Vec<crate::game::ProfileOption>),
+    Style(crate::StyleLayout),
+    ChoosePreset {
+        style: Option<String>,
+        name: Option<String>,
+    },
     Options(crate::OpenHeroOptions),
     Menubar(crate::menubar::MenubarConfig),
     Dialog(crate::dialog::DialogState),
@@ -883,9 +888,23 @@ impl HudThread {
     }
 
     /// Load an interface preset by its name, as SWTOR's Interface Editor does.
-    /// The next start begins with it.
+    /// It is kept for the combat style being played if that has a preset of its
+    /// own, and otherwise for every style without one. The next start begins
+    /// with it.
     pub fn load_preset(&self, name: String) {
         self.try_send_command(Command::Preset(name));
+    }
+
+    /// Show the interface preset of this combat style. While the Interface
+    /// Editor is open, this waits until it closes.
+    pub fn set_style(&self, style: crate::StyleLayout) {
+        self.try_send_command(Command::Style(style));
+    }
+
+    /// Give a combat style this interface preset, or none of its own. Without a
+    /// style, the preset is for all styles that have none of their own.
+    pub fn choose_preset(&self, style: Option<String>, name: Option<String>) {
+        self.try_send_command(Command::ChoosePreset { style, name });
     }
 
     /// The interface presets there are and the one in use, when that has
@@ -1436,6 +1455,14 @@ fn run(
                     hud.set_layout_overrides(overrides);
                     discrete_event = true;
                 }
+                Ok(Command::Style(style)) => {
+                    hud.set_style(style);
+                    discrete_event = true;
+                }
+                Ok(Command::ChoosePreset { style, name }) => {
+                    hud.choose_preset(style.as_deref(), name.as_deref());
+                    discrete_event = true;
+                }
                 Ok(Command::Options(opts)) => {
                     hud.set_options(opts);
                     discrete_event = true;
@@ -1544,7 +1571,9 @@ fn run(
                             if let Ok(mut open) = sized_windows.lock() {
                                 *open = Arc::default();
                             }
-                            let overrides = std::mem::take(&mut hud.layout_overrides);
+                            let overrides = std::mem::take(&mut hud.host_overrides);
+                            let style = hud.bridge.borrow().style.clone();
+                            let style_next = hud.style_next.take();
                             let changes = hud.layout_changes.clone();
                             let reply_places = hud.reply_places.clone();
                             let host_draws = hud.host_draws_windows;
@@ -1558,6 +1587,10 @@ fn run(
                             hud.window_sizes = window_sizes;
                             hud.sized_windows = sized_windows;
                             hud.set_layout_overrides(overrides);
+                            hud.set_style(style);
+                            if let Some(style) = style_next {
+                                hud.set_style(style);
+                            }
                             root_count = count;
                             // Neither the old movie's readiness nor an
                             // earlier failure says anything of this one.
@@ -2081,7 +2114,10 @@ mod root_change_tests {
         assert!(hud.latest.lock().unwrap().is_some(), "a picture is waiting");
 
         hud.change_root(crate::HUD_ROOT);
-        assert!(hud.take_frame().is_none(), "the old picture was handed over");
+        assert!(
+            hud.take_frame().is_none(),
+            "the old picture was handed over"
+        );
         hud.set_paused(false);
         let new = wait_for_frame(&hud, 40).expect("the in-game HUD draws");
         assert_eq!(crate::front_end::chosen_root(), crate::HUD_ROOT);

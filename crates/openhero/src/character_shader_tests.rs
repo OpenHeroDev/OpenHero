@@ -545,7 +545,6 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         "viewer/waterfall.wgsl",
         "viewer/water.wgsl",
         "viewer/flat.wgsl",
-        "viewer/hologram.wgsl",
         "viewer/force_ghost.wgsl",
         "viewer/opacity_fade.wgsl",
     ];
@@ -646,11 +645,6 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/skydome.wgsl",
             include_str!("../../viewer/src/skydome.wgsl"),
             1008,
-        ),
-        (
-            "viewer/hologram.wgsl",
-            include_str!("../../viewer/src/hologram.wgsl"),
-            109,
         ),
         (
             "viewer_fx/saber_blade.wgsl",
@@ -1740,6 +1734,10 @@ fn see_through_shaders_choose_what_they_leave_in_the_bloom_mask() {
         (
             "particles and projectors",
             include_str!("../../viewer_fx/src/fx/materials.rs"),
+        ),
+        (
+            "lightsaber smears",
+            include_str!("../../viewer_fx/src/saber_smear.rs"),
         ),
     ] {
         assert!(

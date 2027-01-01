@@ -574,7 +574,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 npc: true,
                 toughness: TOUGHNESS_NONE,
                 class: area_npc_class_label(npc),
-                distance: Some(f64::from(me.gap_to_point_cm(npc.position)) / 100.0),
+                distance: Some(f64::from(me.gap_to_point_cm(npc.stands_at())) / 100.0),
                 cast: None,
                 cast_end_outcome: None,
                 effects: Vec::new(),
@@ -1194,7 +1194,7 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
                 locked: false,
                 distance: format!(
                     "{:.0} m",
-                    f64::from(me.gap_to_point_cm(npc.position)) / 100.0
+                    f64::from(me.gap_to_point_cm(npc.stands_at())) / 100.0
                 ),
                 cast: None,
                 debuffs: String::new(),
@@ -1823,6 +1823,8 @@ mod tests {
             phased_out: false,
             vendor_packages: vec!["pkg.vendor.med".into()],
             vendor_repair: true,
+            encounter: None,
+            stands: None,
         };
         assert_eq!(area_npc_class_label(&vendor), "Vendor (Repair)");
         assert!(is_cover_class("sniper"));
