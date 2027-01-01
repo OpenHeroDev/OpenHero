@@ -59,6 +59,7 @@ enum Command {
     Key(crate::KeyInput),
     Preset(String),
     Scale(f64),
+    WindowSizes(crate::WindowSizes),
     LayoutOverrides(Vec<crate::game::ProfileOption>),
     Options(crate::OpenHeroOptions),
     Menubar(crate::menubar::MenubarConfig),
@@ -113,6 +114,7 @@ pub struct HudThread {
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
     hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
+    sized_windows: crate::SharedSizedWindows,
     text_focus: Arc<AtomicBool>,
     /// What the movie has open (`MovieWindows::to_bits`).
     movie_windows: Arc<AtomicU64>,
@@ -338,6 +340,8 @@ impl HudThread {
         let status = Arc::new(Mutex::new(Status::default()));
         let cursor_over = Arc::new(AtomicBool::new(false));
         let hit_rects = Arc::new(Mutex::new(Arc::new(Vec::new())));
+        let sized_windows = crate::SharedSizedWindows::default();
+        let hud_sized_windows = sized_windows.clone();
         let text_focus = Arc::new(AtomicBool::new(false));
         let movie_windows = Arc::new(AtomicU64::new(0));
         let hud_movie_windows = movie_windows.clone();
@@ -436,6 +440,7 @@ impl HudThread {
                         hud.layout_changes = hud_layout_changes;
                         hud.preset_news = hud_preset_news;
                         hud.host_draws_windows = true;
+                        hud.sized_windows = hud_sized_windows;
                         run(
                             hud,
                             width,
@@ -492,6 +497,7 @@ impl HudThread {
             status,
             cursor_over,
             hit_rects,
+            sized_windows,
             text_focus,
             movie_windows,
             reply_places,
@@ -897,6 +903,19 @@ impl HudThread {
     /// Change the HUD's `GlobalScale` (`1.0` = 100%).
     pub fn set_scale(&self, scale: f64) {
         self.try_send_command(Command::Scale(scale));
+    }
+
+    /// Change the sizes of SWTOR's windows.
+    pub fn set_window_sizes(&self, sizes: crate::WindowSizes) {
+        self.try_send_command(Command::WindowSizes(sizes));
+    }
+
+    /// The open windows of SWTOR's that the player can size.
+    pub fn sized_windows(&self) -> Arc<Vec<crate::SizedWindow>> {
+        self.sized_windows
+            .lock()
+            .map(|open| open.clone())
+            .unwrap_or_default()
     }
 
     /// Update the OpenHero option values shown in `PreferencesWindow`.
@@ -1409,6 +1428,10 @@ fn run(
                     }
                     discrete_event = true;
                 }
+                Ok(Command::WindowSizes(sizes)) => {
+                    hud.set_window_sizes(sizes);
+                    discrete_event = true;
+                }
                 Ok(Command::LayoutOverrides(overrides)) => {
                     hud.set_layout_overrides(overrides);
                     discrete_event = true;
@@ -1516,6 +1539,11 @@ fn run(
                         clipboard.clone(),
                     ) {
                         Ok(next) => {
+                            let window_sizes = std::mem::take(&mut hud.window_sizes);
+                            let sized_windows = hud.sized_windows.clone();
+                            if let Ok(mut open) = sized_windows.lock() {
+                                *open = Arc::default();
+                            }
                             let overrides = std::mem::take(&mut hud.layout_overrides);
                             let changes = hud.layout_changes.clone();
                             let reply_places = hud.reply_places.clone();
@@ -1527,6 +1555,8 @@ fn run(
                             hud.layout_changes = changes;
                             hud.reply_places = reply_places;
                             hud.host_draws_windows = host_draws;
+                            hud.window_sizes = window_sizes;
+                            hud.sized_windows = sized_windows;
                             hud.set_layout_overrides(overrides);
                             root_count = count;
                             // Neither the old movie's readiness nor an

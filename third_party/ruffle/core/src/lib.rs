@@ -64,6 +64,7 @@ pub mod debug_ui;
 pub mod external;
 pub mod i18n;
 pub mod stub;
+pub mod window_sizes;
 
 pub use config::ScaleformConfig;
 pub use context_menu::ContextMenuItem;

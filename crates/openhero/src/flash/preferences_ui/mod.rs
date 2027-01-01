@@ -25,7 +25,7 @@ use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::options::OptionControlKind;
 use input::Modifiers;
-use input::options as opts;
+use input::options::{self as opts, WantedSize};
 use viewer::display::Display;
 
 use crate::Game;
@@ -39,6 +39,7 @@ use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
+use super::size_bar::SizeRange;
 use super::window_frame::{
     FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
 };
@@ -179,7 +180,7 @@ static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Builds the [`RustFrameSpec`] for `openhero_preferences`.
 pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
-    let size = frame_size(Vec2::new(1920.0, 1080.0), 1.0);
+    let (size, _) = frame_size(Vec2::new(1920.0, 1080.0), 1.0.into());
     rust_frame_spec_at(
         PREFERENCES_ID,
         "PREFERENCES",
@@ -189,16 +190,21 @@ pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
     )
 }
 
-pub(crate) fn frame_size(stage: Vec2, hud_scale: f32) -> Vec2 {
+/// The size of the window's frame on a stage of `stage` pixels, and what its
+/// size bar goes over.
+pub(crate) fn frame_size(stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
     let [left, top, right, bottom] = super::docks::insets(PREFERENCES_ID);
     let border = Vec2::new(left + right, top + bottom);
     let max_fit = (stage - Vec2::new(24.0, 24.0)).max(Vec2::new(320.0, 240.0));
     let max_body = (max_fit - border).max(Vec2::new(240.0, 160.0));
-    let hud = hud_scale.clamp(0.5, 1.5);
-    let stage_scale = (stage.y / 1080.0).clamp(1.0, 2.5);
-    let desired_body = DESIGN_BODY * (stage_scale * hud);
-    let body = desired_body.min(max_body).max(MIN_BODY.min(max_body));
-    (body + border).round().min(max_fit)
+    let range = SizeRange::new(
+        wanted,
+        (stage.y / 1080.0).clamp(1.0, 2.5),
+        (max_body / DESIGN_BODY).min_element(),
+        (MIN_BODY / DESIGN_BODY).min_element(),
+    );
+    let body = (DESIGN_BODY * range.pixels()).max(MIN_BODY.min(max_body));
+    ((body + border).round().min(max_fit), range)
 }
 
 pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]) -> f32 {
@@ -213,9 +219,9 @@ pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]
         .clamp(0.35, 2.0)
 }
 
-fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, hud_scale: f32) {
-    let size = frame_size(stage, hud_scale);
-    rust_frames.set_size(PREFERENCES_ID, size.x, size.y, stage);
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, wanted: WantedSize) {
+    let (size, range) = frame_size(stage, wanted);
+    rust_frames.fit(PREFERENCES_ID, size, range, stage);
 }
 
 /// Returns whether the Preferences window is currently open.
@@ -290,6 +296,8 @@ pub(crate) struct PreferencesState {
     pub drawn: u64,
     pub was_hidden: bool,
     pub last_place_scale: Option<([f32; 4], f32)>,
+    /// How many windows have a size of their own.
+    pub own_sizes: usize,
 }
 
 impl PreferencesState {
@@ -320,6 +328,7 @@ impl Default for PreferencesState {
             drawn: 0,
             was_hidden: true,
             last_place_scale: None,
+            own_sizes: 0,
         }
     }
 }
@@ -380,6 +389,10 @@ pub(super) enum BoolId {
     SmartCamera,
     AutoFaceTarget,
     AutoTargetClosest,
+    /// The windows have a scale of their own, apart from the HUD's.
+    OwnMenuScale,
+    /// Every window except the Options menu shows a size bar beside its close button.
+    WindowSizeBars,
     RandomFlurry,
     BoltJolts,
     LootBeams,
@@ -450,6 +463,7 @@ pub(crate) enum SliderId {
     CameraVerticalOffset,
     ActionReticleOpacity,
     HudScale,
+    MenuScale,
     FlytextScale,
     SubtitleScale,
     SubtitleBackground,
@@ -532,6 +546,8 @@ pub(super) enum PrefAction {
     ClearKeyBindSlot { action: input::Action, slot: usize },
     ResetKeyBindRow(input::Action),
     Testing(TestingAction),
+    /// Take their own sizes from the windows that have one.
+    OneWindowSize,
     FooterCancel,
     FooterDefault,
     FooterConfirmDefaultYes,
@@ -763,7 +779,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     fit(
         &mut env.rust_frames,
         stage_size,
-        env.game.menu.hud_scale_value(),
+        env.game.menu.window_size(PREFERENCES_ID),
     );
 
     let root = *env
@@ -821,7 +837,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     let font_handle = env.font.as_deref().and_then(|f| f.0.clone());
     let bold_handle = env.bold.as_deref().and_then(|f| f.0.clone());
 
-    let mut force_rebuild = false;
+    // The bars on the windows work while this one is open.
+    let own_sizes = env.game.menu.window_sizes.len();
+    let mut force_rebuild = env.state.own_sizes != own_sizes;
+    env.state.own_sizes = own_sizes;
 
     // 1. Keybind capture mode intercepts key/mouse/gamepad input before normal UI.
     if let Some(capture) = env.state.capture.clone() {
@@ -1196,6 +1215,13 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     force_rebuild = true;
                 }
             }
+            PrefAction::OneWindowSize => {
+                if let Some(draft) = env.state.draft.as_mut() {
+                    draft.draft.one_window_size = true;
+                    draft.recompute_dirty();
+                    force_rebuild = true;
+                }
+            }
             PrefAction::Testing(act) if at_select && act.needs_character() => {}
             PrefAction::Testing(act) => {
                 handle_testing_action(act, &mut overlay, &mut env.game, env.state.draft.as_mut());
@@ -1249,7 +1275,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     fit(
                         &mut env.rust_frames,
                         stage_size,
-                        env.game.menu.hud_scale_value(),
+                        env.game.menu.window_size(PREFERENCES_ID),
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");
                     force_rebuild = true;
@@ -1515,6 +1541,8 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen,
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x,
         BoolId::SmartCamera => gp.smart_camera,
+        BoolId::OwnMenuScale => gp.menu_scale != 0,
+        BoolId::WindowSizeBars => gp.window_size_bars,
         BoolId::AutoFaceTarget => gp.auto_face_target,
         BoolId::AutoTargetClosest => gp.auto_target_closest,
         BoolId::RandomFlurry => gp.random_flurry,
@@ -1623,6 +1651,15 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x = next,
         BoolId::SmartCamera => s.gameplay.smart_camera = next,
+        // It starts where the windows are now.
+        BoolId::OwnMenuScale => {
+            s.gameplay.menu_scale = if next {
+                opts::menu_scale(s.hud_scale * 100.0)
+            } else {
+                0
+            };
+        }
+        BoolId::WindowSizeBars => s.gameplay.window_size_bars = next,
         BoolId::AutoFaceTarget => s.gameplay.auto_face_target = next,
         BoolId::AutoTargetClosest => s.gameplay.auto_target_closest = next,
         BoolId::RandomFlurry => s.gameplay.random_flurry = next,
@@ -1734,6 +1771,11 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::CameraSideOffset => (-1.0, 1.0, 0.05),
         SliderId::ActionReticleOpacity => (0.1, 1.0, 0.05),
         SliderId::HudScale => (0.5, 1.5, 0.05),
+        SliderId::MenuScale => (
+            opts::MENU_SCALE_MIN as f32 / 100.0,
+            opts::MENU_SCALE_MAX as f32 / 100.0,
+            0.05,
+        ),
         SliderId::FlytextScale => (0.5, 2.0, 0.05),
         SliderId::SubtitleScale => (0.8, 1.6, 0.05),
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
@@ -1783,6 +1825,8 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::CameraVerticalOffset => gp.camera_vertical_offset,
         SliderId::ActionReticleOpacity => gp.action_reticle_opacity,
         SliderId::HudScale => s.hud_scale,
+        SliderId::MenuScale if gp.menu_scale == 0 => s.hud_scale,
+        SliderId::MenuScale => gp.menu_scale as f32 / 100.0,
         SliderId::FlytextScale => s.flytext_scale,
         SliderId::SubtitleScale => s.subtitle.scale,
         SliderId::SubtitleBackground => s.subtitle.background,
@@ -1829,6 +1873,7 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         | SliderId::CameraVerticalOffset => format!("{val:.2} m"),
         SliderId::ActionReticleOpacity
         | SliderId::HudScale
+        | SliderId::MenuScale
         | SliderId::FlytextScale
         | SliderId::MenuPointerSpeed
         | SliderId::UpscaleSharpness => {
@@ -1901,6 +1946,7 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
             s.gameplay.action_reticle_opacity = (v * 100.0).round() / 100.0;
         }
         SliderId::HudScale => s.hud_scale = (v * 100.0).round() / 100.0,
+        SliderId::MenuScale => s.gameplay.menu_scale = opts::menu_scale(v * 100.0),
         SliderId::FlytextScale => s.flytext_scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleScale => s.subtitle.scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleBackground => s.subtitle.background = (v * 100.0).round() / 100.0,
@@ -2514,9 +2560,9 @@ mod tests {
             (3840.0, 2160.0),
         ] {
             let stage = Vec2::new(w, h);
-            let s_small = frame_size(stage, 0.5);
-            let s_mid = frame_size(stage, 1.0);
-            let s_large = frame_size(stage, 1.5);
+            let s_small = frame_size(stage, 0.5.into()).0;
+            let s_mid = frame_size(stage, 1.0.into()).0;
+            let s_large = frame_size(stage, 1.5.into()).0;
             for sz in [s_small, s_mid, s_large] {
                 assert!(sz.x <= w && sz.y <= h, "{sz} overflowed {stage}");
             }
@@ -2534,7 +2580,7 @@ mod tests {
     #[test]
     fn the_hud_scale_moves_the_window_on_a_steam_deck() {
         let stage = Vec2::new(1280.0, 800.0);
-        let sizes = [0.7, 0.8, 0.9, 1.0, 1.1].map(|hud| frame_size(stage, hud));
+        let sizes = [0.7, 0.8, 0.9, 1.0, 1.1].map(|hud| frame_size(stage, hud.into()).0);
         for pair in sizes.windows(2) {
             assert!(pair[0].x < pair[1].x && pair[0].y < pair[1].y, "{pair:?}");
         }
@@ -2543,7 +2589,7 @@ mod tests {
     #[test]
     fn compute_ui_scale_divides_out_bevy_ui_scale() {
         let stage = Vec2::new(1920.0, 1080.0);
-        let frame = frame_size(stage, 1.0);
+        let frame = frame_size(stage, 1.0.into()).0;
         let [l, t, r, b] = super::super::docks::insets(PREFERENCES_ID);
         let body = frame - Vec2::new(l + r, t + b);
         let place = [0.0, 0.0, body.x / stage.x, body.y / stage.y];
@@ -2556,7 +2602,7 @@ mod tests {
             s * ui_scale
         );
 
-        let frame_125 = frame_size(stage, 1.25);
+        let frame_125 = frame_size(stage, 1.25.into()).0;
         let body_125 = frame_125 - Vec2::new(l + r, t + b);
         let place_125 = [0.0, 0.0, body_125.x / stage.x, body_125.y / stage.y];
         let s_125 = compute_ui_scale(stage, ui_scale, place_125);

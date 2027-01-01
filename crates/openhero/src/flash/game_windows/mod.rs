@@ -19,6 +19,7 @@ use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::hsl_enums as con;
+use input::options::WantedSize;
 use swtor_world::currencies::Price;
 
 use super::currencies::Purse;
@@ -89,7 +90,7 @@ impl Win {
 /// The frame of one of the windows, sized for a 1080p stage until it opens.
 pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
     let win = Win::ALL.into_iter().find(|w| w.id() == id)?;
-    let size = layout::frame_size(win, Vec2::new(1920.0, 1080.0), 1.0);
+    let (size, _) = layout::frame_size(win, Vec2::new(1920.0, 1080.0), 1.0.into());
     let mut spec = rust_frame_spec_at(
         id,
         win.title(),
@@ -103,10 +104,15 @@ pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
     Some(spec)
 }
 
-/// Sizes a window's frame for the stage and gives it its title.
-fn fit(rust_frames: &mut RustWindowFrames, win: Win, title: &str, stage: Vec2, hud_scale: f32) {
-    let size = layout::frame_size(win, stage, hud_scale);
-    rust_frames.set_size(win.id(), size.x, size.y, stage);
+/// Sizes a window's frame for the stage and gives it its title. The Escape menu
+/// has no size bar.
+fn fit(rust_frames: &mut RustWindowFrames, win: Win, title: &str, stage: Vec2, wanted: WantedSize) {
+    let (size, range) = layout::frame_size(win, stage, wanted);
+    if win == Win::Escape {
+        rust_frames.set_size(win.id(), size.x, size.y, stage);
+    } else {
+        rust_frames.fit(win.id(), size, range, stage);
+    }
     rust_frames.set_title(win.id(), title);
 }
 
@@ -739,7 +745,7 @@ pub(super) fn update(
             win,
             title,
             stage,
-            game.menu.hud_scale_value(),
+            game.menu.window_size(win.id()),
         );
         // The focus would go back to the last entry, which may be Quit Game.
         if win == Win::Escape && !state.roots.contains_key(&win) {
@@ -936,8 +942,8 @@ pub(super) fn update(
                     end_of_list = Some((win, by > 0));
                 }
             }
-            // Only the bar beside a list has a value.
-            MenuAct::Adjust(dir) => {
+            // The bar for the window's own size answers for itself.
+            MenuAct::Adjust(dir) if press.target == Some(targets::TRACK.into()) => {
                 state.scroll(win, i64::from(dir.sign()));
             }
             _ => {}

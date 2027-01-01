@@ -100,6 +100,8 @@ pub struct ScaleformConfig {
     pub multiply_to_host: bool,
     /// Preserve destination alpha on `BlendMode::Add` draws (passed to `RenderBackend`).
     pub add_keeps_alpha: bool,
+    /// How large the player wants SWTOR's own windows.
+    pub window_sizes: crate::window_sizes::WindowSizes,
 }
 
 impl ScaleformConfig {

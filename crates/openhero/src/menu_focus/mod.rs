@@ -158,6 +158,8 @@ use openhero_state::MenuPadGate;
 
 pub(crate) use device::{DeviceSwitch, MenuDevice};
 pub(crate) use drive::MenuFocus;
+#[cfg(feature = "flash_hud")]
+pub(crate) use flash::movie_window_id;
 pub(crate) use nav::Dir;
 pub(crate) use pointer::{Edge, MenuHand, MenuPointer};
 #[cfg(test)]
