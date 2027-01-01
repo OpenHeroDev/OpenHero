@@ -229,6 +229,8 @@ mod dynamic_resolution;
 mod first_mission;
 #[cfg(feature = "flash_hud")]
 mod flash;
+mod frame_report;
+mod freed_memory;
 mod graphics;
 mod harness;
 mod hover_glow;
@@ -427,6 +429,7 @@ fn register_openhero_hooks() {
 }
 
 fn main() {
+    freed_memory::start();
     register_openhero_hooks();
     alloc_probe::init();
     #[cfg(windows)]
