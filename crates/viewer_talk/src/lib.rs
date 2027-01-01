@@ -112,6 +112,9 @@ pub struct CutscenePreloadState {
     /// `CutsceneState::spawned_cast` under the record they play, and go back
     /// to their posts when the scene ends.
     borrowed: std::collections::HashSet<Entity>,
+    /// The area's own body of each named speaker, by record, as the current
+    /// node found them.
+    speaker_bodies: Vec<(String, Entity)>,
     /// Who the scene's sounds belong to, so its endless ones end with it.
     sound_owner: Option<Entity>,
     /// A marker at each named object of the area that the open scene plays
@@ -146,6 +149,7 @@ impl CutscenePreloadState {
         self.companion_entities = [None; 4];
         self.companion_fqns = Default::default();
         self.area_cast = None;
+        self.speaker_bodies.clear();
     }
 
     /// Returns the cached [`swtor_story::cutscene::AreaCast`], rebuilding it
@@ -1450,7 +1454,7 @@ fn area_cast(
 
 /// Tells the director where the area's own body of each speaker stands, so an
 /// automatic shot can film one whom the scene sets on no mark. A body that is
-/// not shown is left out.
+/// not shown is left out. Answers the bodies it found, by record.
 #[allow(clippy::type_complexity)]
 fn stand_speakers(
     director: &mut swtor_story::cutscene::Director,
@@ -1463,21 +1467,25 @@ fn stand_speakers(
     )>,
     homes: &Query<&NpcSpawner>,
     borrowed: &[(String, Entity)],
-) {
+) -> Vec<(String, Entity)> {
+    let mut found_bodies = Vec::new();
     let mut standing = std::collections::HashMap::new();
     for record in director.speaker_names.values() {
         let bodies = actors.iter().filter_map(|(e, body, _, at, shown)| {
             let home = homes.get(e).ok().map(|h| h.0.as_str());
-            Some((body.spawner.as_deref()?, home, (at, shown)))
+            Some((body.spawner.as_deref()?, home, (e, at, shown)))
         });
         let borrowed = borrowed.iter().filter_map(|(record, e)| {
             let (_, _, _, at, shown) = actors.get(*e).ok()?;
-            Some((record.as_str(), (at, shown)))
+            Some((record.as_str(), (*e, at, shown)))
         });
         let found = director
             .area
             .scene_body(record, &director.cast_names, false, bodies, borrowed);
-        let Some((at, shown)) = found else { continue };
+        let Some((entity, at, shown)) = found else {
+            continue;
+        };
+        found_bodies.push((record.clone(), entity));
         if matches!(*shown, Visibility::Hidden) {
             continue;
         }
@@ -1492,6 +1500,7 @@ fn stand_speakers(
         );
     }
     director.standing = standing;
+    found_bodies
 }
 
 /// Picks the area actor entity whose spawner name matches, preferring the
@@ -2945,7 +2954,9 @@ pub fn film(
         let (_, body, _, tr, _) = actors.get(e).ok()?;
         let head = joints.get(viewer_bodies::head_joint(body)?).ok()?;
         let h = head.translation().y - tr.translation.y;
-        (0.3..3.0).contains(&h).then_some(h)
+        // A body larger than life has its head higher up.
+        let most = 3.0 * tr.scale.y.max(1.0);
+        (0.3..most).contains(&h).then_some(h)
     };
     let npc_head = cutscene.primary_npc.and_then(head_height);
     let player_head = actors
@@ -2954,6 +2965,12 @@ pub fn film(
             sim.is_some_and(|b| b.0 == PLAYER) && !matches!(**vis, Visibility::Hidden)
         })
         .and_then(|(e, _, _, _, _)| head_height(e));
+    let cast_heads: std::collections::HashMap<String, f32> = preload
+        .speaker_bodies
+        .iter()
+        .chain(&cutscene.spawned_cast)
+        .filter_map(|(record, e)| Some((record.clone(), head_height(*e)?)))
+        .collect();
 
     steps.mark("scene set up");
     // Step the cutscene director and collect timed events for this frame.
@@ -2977,11 +2994,12 @@ pub fn film(
             if player_head.is_some() {
                 director.player_head_height = player_head;
             }
+            director.cast_head_heights = cast_heads;
             director.camera_anchor_drop = viewer::tune::Talk::current().camera_anchor_drop;
             director.ots_side_scale = viewer::tune::Talk::current().ots_side_scale;
             if let Some(node) = t.walk.node().cloned() {
                 if !director.has_entered(node.id) {
-                    stand_speakers(director, &actors, &homes, &borrowed);
+                    preload.speaker_bodies = stand_speakers(director, &actors, &homes, &borrowed);
                 }
                 events.extend(director.enter_node(&t.walk.conversation, &node, &t.class, t.female));
                 events.extend(director.advance(dt));
@@ -3024,7 +3042,8 @@ pub fn film(
                     t.walk.skip_silent_routing(&t.class, t.female);
                     t.selected = 0;
                     if let Some(next_node) = t.walk.node().cloned() {
-                        stand_speakers(director, &actors, &homes, &borrowed);
+                        preload.speaker_bodies =
+                            stand_speakers(director, &actors, &homes, &borrowed);
                         events.extend(director.enter_node(
                             &t.walk.conversation,
                             &next_node,

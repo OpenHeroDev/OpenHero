@@ -2005,6 +2005,9 @@ pub struct Director {
     /// the viewer measures them on the live bodies.
     pub player_head_height: Option<f32>,
     pub npc_head_height: Option<f32>,
+    /// The same of the other cast members, by record. The speakers of a scene
+    /// differ in size and body type, and one may sit while another stands.
+    pub cast_head_heights: HashMap<String, f32>,
     /// How far below each head bone an over-the-shoulder shot's offsets are
     /// measured from, in metres. The table says its offsets start at the
     /// head bone, but with the measured head bones that camera stood at head
@@ -2343,6 +2346,11 @@ impl Director {
     fn head_height(&self, target: &ActorTarget) -> f32 {
         match target {
             ActorTarget::Player => self.player_head_height,
+            ActorTarget::CastNpc(name) => self
+                .cast_head_heights
+                .get(name)
+                .copied()
+                .or(self.npc_head_height),
             _ => self.npc_head_height,
         }
         .unwrap_or(DEFAULT_HEAD_HEIGHT)
@@ -2477,6 +2485,7 @@ impl Director {
             overlays: crate::overlays::OverlayTable::default(),
             player_head_height: None,
             npc_head_height: None,
+            cast_head_heights: HashMap::new(),
             camera_anchor_drop: 0.0,
             ots_side_scale: 1.0,
         }
@@ -6740,6 +6749,49 @@ mod tests {
             assert!(in_frame(&dir.shot.unwrap(), at(x)), "speaker {id}");
             assert!(!in_frame(&dir.shot.unwrap(), at(-x)), "speaker {id}");
         }
+    }
+
+    #[test]
+    fn an_automatic_shot_is_as_high_as_its_own_subjects_head() {
+        let mut dir = director_on("stg.none", Stage::default());
+        dir.npc_head_height = Some(1.8);
+        // The camera table's numbers for a close-up.
+        dir.camera_table = Some(crate::camera_table::CameraTable {
+            shots: HashMap::from([(
+                "CU".to_string(),
+                crate::camera_table::ShotRule {
+                    fov: Some(23.5),
+                    position: Some([0.025, -0.001, 0.1]),
+                    target: Some([-0.006, 0.001, 0.0]),
+                    ..Default::default()
+                },
+            )]),
+        });
+        let at = |x| ActorPose {
+            position: [x, 0.0, 3.0],
+            facing: [0.0, 0.0, -1.0],
+        };
+        for (id, name, head) in [
+            (20, "npc.a.short", Some(1.2)),
+            (21, "npc.a.tall", Some(2.3)),
+            (22, "npc.a.unseen", None),
+        ] {
+            dir.speaker_names.insert(id, name.into());
+            dir.standing.insert(name.into(), at(6.0));
+            if let Some(head) = head {
+                dir.cast_head_heights.insert(name.into(), head);
+            }
+        }
+        let c = Conversation::default();
+        let mut eye = |id: u64| {
+            let close = act("Set Camera", "auto.CLOSE_UP", ACTOR_SPEAKER, "");
+            let node = one_node(id as i64, Some(id), vec![close]);
+            dir.enter_node(&c, &node, "jedi_knight", false);
+            dir.shot.unwrap().eye[1]
+        };
+        let (short, tall, unseen) = (eye(20), eye(21), eye(22));
+        // Nobody has measured the third one, who gets the main NPC's height.
+        assert!(short < unseen && unseen < tall, "{short} {unseen} {tall}");
     }
 
     #[test]
