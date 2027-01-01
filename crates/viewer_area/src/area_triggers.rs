@@ -923,7 +923,7 @@ pub fn walk_into_triggers(
                     let is_comp = n.record.to_ascii_lowercase().contains(".companion.");
                     active_npcs.push((
                         (n.record.clone(), PLACED_NPC | *nth),
-                        crate::to_bevy(n.position).to_array(),
+                        crate::to_bevy(n.stands_at()).to_array(),
                         is_comp,
                     ));
                 }
@@ -1132,13 +1132,13 @@ pub fn walk_into_triggers(
             .collect();
         // Where: the one the conversation is with, else the task's spawner.
         let speaker = conversations.iter().find_map(|c| speaker_of(&game, c));
-        let spot = speaker.map(|n| crate::to_bevy(n.position)).or_else(|| {
+        let spot = speaker.map(|n| crate::to_bevy(n.stands_at())).or_else(|| {
             targets.iter().find_map(|t| match t {
                 MapTarget::Spawner { spawner, .. } => game
                     .npcs
                     .iter()
                     .find(|n| !n.phased_out && n.record.eq_ignore_ascii_case(spawner))
-                    .map(|n| crate::to_bevy(n.position)),
+                    .map(|n| crate::to_bevy(n.stands_at())),
                 _ => None,
             })
         });
@@ -1548,14 +1548,14 @@ fn spin_up_phases(
                 let near = game.npcs.iter().find(|n| {
                     !n.phased_out
                         && n.record.eq_ignore_ascii_case(&spawner)
-                        && Vec3::from(me).distance(crate::to_bevy(n.position)) <= STAND_IN_REACH_M
+                        && Vec3::from(me).distance(crate::to_bevy(n.stands_at())) <= STAND_IN_REACH_M
                 });
                 if let Some(n) = near {
                     play = Some((
                         script.name.clone(),
                         action.arg.clone(),
                         n.name.clone(),
-                        crate::to_bevy(n.position),
+                        crate::to_bevy(n.stands_at()),
                     ));
                 }
             }

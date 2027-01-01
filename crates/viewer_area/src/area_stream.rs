@@ -854,7 +854,7 @@ fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
         .iter()
         .find(|n| actor_matches_name(&n.record, dest) || actor_matches_name(&n.name, dest))
     {
-        return Some(to_bevy(npc.position).to_array());
+        return Some(to_bevy(npc.stands_at()).to_array());
     }
     if let Some(item) = game
         .interactables

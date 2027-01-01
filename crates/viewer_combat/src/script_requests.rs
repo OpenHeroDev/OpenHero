@@ -354,7 +354,7 @@ pub(crate) fn resolve_hydra_actor_entity(
         }
     }
     if let Some(npc) = npc_named(g, t) {
-        return (None, Some(to_bevy(npc.position)));
+        return (None, Some(to_bevy(npc.stands_at())));
     }
     if let Some(item) = g.interactables.iter().find(|i| {
         viewer_area::hydra_runner::actors::target_matches(&i.record, t)
@@ -538,7 +538,7 @@ pub fn consume_hydra_commands(
                 if npc.phased_out {
                     return true;
                 }
-                let npc_pos = to_bevy(npc.position);
+                let npc_pos = to_bevy(npc.stands_at());
                 if area_npcs
                     .iter()
                     .filter(|(_, tr, _)| tr.translation.distance_squared(npc_pos) <= 1.0)
@@ -894,7 +894,7 @@ pub fn consume_hydra_commands(
                     }
                     let named = npc_named(&game, wanted)
                         .filter(|_| !promoted)
-                        .map(|n| (n.name.clone(), n.record.clone(), to_bevy(n.position)));
+                        .map(|n| (n.name.clone(), n.record.clone(), to_bevy(n.stands_at())));
                     if let Some((name, record, npc_pos)) = named {
                         // Their own body if it is there, and the nearest one
                         // if not. An enemy may have walked over to the post.
