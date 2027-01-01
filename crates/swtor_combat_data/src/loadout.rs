@@ -32,7 +32,8 @@
 //! ability and prefers the marked entry, and [`read_packages`] reads a whole
 //! class that way.
 
-use crate::abilities::{Ability, AppearanceOrigin};
+use crate::abilities::{Ability, AppearanceOrigin, appearance_sources};
+use fmt_swtor::gom::effect::{self, Call, EffectRecord};
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known;
 use swtor_world::catalog::PrototypeSource;
@@ -440,41 +441,84 @@ pub fn npc_packages(
     Ok(out)
 }
 
-/// The packages whose one ability is a look the NPC always wears, such as
-/// the projector light of a hologram, a Force ghost's glow or a shock collar.
-const LOOK_PACKAGES: &str = "apn.extra.npc.combat.vfx.";
-
-/// The appearance scripts (`epp.…`) of the looks an NPC record always wears.
-/// Each look is a passive ability in a package the record names for itself
-/// (`npcAbilityPackages`).
+/// The appearance scripts (`epp.…`) of the looks an NPC record always wears,
+/// such as the projector light of a hologram, a Force ghost's glow or a shock
+/// collar. Each one belongs to a passive ability in one of the NPC's ability
+/// packages.
 pub fn standing_looks(source: &dyn PrototypeSource, npc: &Fields) -> Vec<String> {
+    let toughness = known::Npc::from_fields(npc).toughness.unwrap_or(3);
     let mut out: Vec<String> = vec![];
-    for id in known::Npc::from_fields(npc).ability_packages {
-        let Ok((name, package)) = source.fields_and_name_by_id(id) else {
-            continue;
-        };
-        if !name.starts_with(LOOK_PACKAGES) {
-            continue;
-        }
+    for (_, package) in npc_packages(source, npc, &mut vec![]).unwrap_or_default() {
         for entry in entries(&package) {
+            if entry.required_toughness.is_some_and(|req| toughness < req) {
+                continue;
+            }
             let Ok((name, fields)) = source.fields_and_name_by_id(entry.id) else {
                 continue;
             };
-            let ability = Ability::from_record(&name, &fields).with_effects(source);
-            for look in ability.appearances {
-                // The game holds these for as long as the passive is on. Its
-                // other scripts belong to a moment, such as taking cuffs off.
-                let held = matches!(
-                    look.origin,
-                    AppearanceOrigin::AppearanceList { on_apply: true, .. }
-                );
-                if held && !out.contains(&look.script) {
-                    out.push(look.script);
+            let ability = Ability::from_record(&name, &fields);
+            if !ability.numbers.passive {
+                continue;
+            }
+            for look in held_looks(source, &ability.numbers.effect_ids) {
+                if !out.contains(&look) {
+                    out.push(look);
                 }
             }
         }
     }
     out
+}
+
+/// The appearance scripts of the looks an ability keeps on its user for good,
+/// by the ability's name. A script that makes an NPC a hologram when it appears
+/// uses such an ability.
+pub fn lasting_looks(source: &dyn PrototypeSource, ability: &str) -> Vec<String> {
+    let Ok(fields) = source.fields_by_name(ability) else {
+        return vec![];
+    };
+    let ability = Ability::from_record(ability, &fields);
+    held_looks(source, &ability.numbers.effect_ids)
+}
+
+/// The appearance scripts an ability's effects hold from the start and
+/// for good. An effect that another one calls, that has a duration or that
+/// asks for a condition belongs to a moment of the fight, and is left out.
+fn held_looks(source: &dyn PrototypeSource, effects: &[u64]) -> Vec<String> {
+    let records: Vec<(i64, Fields, EffectRecord)> = effects
+        .iter()
+        .filter_map(|id| source.fields_and_name_by_id(*id).ok())
+        .filter_map(|(name, fields)| {
+            let record = effect::record(&fields.fields);
+            Some((effect::number_of(&name)?, fields, record))
+        })
+        .collect();
+    let called: Vec<i64> = records
+        .iter()
+        .flat_map(|(_, _, record)| record.actions())
+        .filter_map(|(sub, action)| Call::of(sub, action))
+        .map(|call| call.effect)
+        .collect();
+    records
+        .iter()
+        .filter(|(number, _, record)| {
+            *number >= 1
+                && !called.contains(number)
+                && !record.lasts()
+                && !record
+                    .subs
+                    .iter()
+                    .any(|s| s.actions.is_empty() && !s.conditions.is_empty())
+        })
+        .flat_map(|(_, fields, _)| appearance_sources(&fields.fields, AppearanceOrigin::Effect))
+        .filter(|look| {
+            matches!(
+                look.origin,
+                AppearanceOrigin::AppearanceList { on_apply: true, .. }
+            )
+        })
+        .map(|look| look.script)
+        .collect()
 }
 
 /// Whether an ability belongs on a fighting bar: it strikes an enemy (target

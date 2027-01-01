@@ -104,7 +104,7 @@ Camera and timeline vector interpolation supports eight curve modes, where `t` i
 
 ## Hologram and Force Ghost Rendering Contracts
 
-An actor of a conversation is a hologram when its stage group gives it a holocall role other than `Non-Holocom`. All holograms of a scene share one look. They start with the projector look of the `Holo` material. The timeline action `Change Hologram Mode` switches all of them to the Force ghost look when its argument is `Force Ghost(Light)`, `Force Ghost(Neutral)`, `Force Ghost(Dark)` or `Force Ghost(Manual)`. Any other argument, and the end of the conversation, brings the projector look back. The action makes nobody a hologram, and the actor it names does not matter. Only the manual look reads the action's `Red`, `Green`, `Blue`, `ForceGhostBlend`, `Transparency`, `GaussianSigma` and `KernelSample` parameters. The fixed looks are:
+An actor of a conversation is a hologram when its stage group gives it a holocall role other than `Non-Holocom`. All holograms of a scene share one look. They start with the projector look of the `Holo` material. The timeline action `Change Hologram Mode` switches all of them to the Force ghost look when its argument is `Force Ghost(Light)`, `Force Ghost(Neutral)`, `Force Ghost(Dark)` or `Force Ghost(Manual)`. `Force Ghost(Previous)` takes up the last Force ghost look again. Any other argument, and the end of the conversation, brings the projector look back. The action makes nobody a hologram, and the actor it names does not matter. Only the manual look reads the action's `Red`, `Green`, `Blue`, `ForceGhostBlend`, `Transparency`, `GaussianSigma` and `KernelSample` parameters. The fixed looks are:
 
 | Look | Colour | Blend | Transparency | Sigma | Samples |
 |---|---|---|---|---|---|
@@ -113,6 +113,17 @@ An actor of a conversation is a hologram when its stage group gives it a holocal
 | Dark | `0.4706, 0.1098, 0.0471` | `0.3` | `0.75` | `7` | `31` |
 
 A speaker who is a hologram gets the hologram voice effect, except one whose role is `Force Ghost`.
+
+### Holograms and Ghosts Outside Conversations
+
+A hologram or a ghost that stands in the world is not drawn with the `Holo` material. It keeps its own materials, and an effect paints additive light on its body. The effect comes from one of these sources:
+
+- **A passive ability.** An ability in any package of the NPC (its class package, its own package or its listed packages) holds an appearance script for as long as the passive is on. Shock collars, handcuffs and holographic instruments work the same way. An effect record that another record of the ability calls, that has a duration, or that asks for a condition does not belong to this constant look.
+- **The idle package of the placed spawner.** Packages such as `_Stand_Talk_Holo` or `Apply_Holo_Filter_No_Animation` name the appearance script.
+- **The spawner's script.** Its `On Spawn` event has the NPC use an ability on itself, such as `abl.world_design.cinematic.appear_as_holo`.
+- **The NPC's own appearance**, when its materials are already transparent.
+
+The projectors of these effects set `_fxProjectOnCaster` and none of the flags for objects, terrain or characters. They hang from a helper node and paint every piece of the caster's body from their own box. OpenHero stops these looks while a conversation draws the same NPC as a hologram or a Force ghost.
 
 The `Holo` material uses `DiffuseMap`, `projectorColor` (default `1, 1, 1, 1`), four indexed hue ramp colors (`projectorHue0` through `projectorHue3`), a scanline color, and the light ramp texture `/art/lights/holo_lightramp_v04`.
 

@@ -26,11 +26,12 @@ use fmt_swtor::gom::epp::{Script, Who};
 use play::EntityId;
 use swtor_combat_data::appearance_script::{Context, Output, Run};
 use swtor_combat_data::fx::{AttachTarget, ResolvedFx};
+use swtor_world::catalog::PrototypeSource;
 use viewer::*;
 
-use crate::Body;
 use crate::driven::NOTE_BEGIN;
 use crate::fx::{FxId, actor_fx_id, push_body_notes, spawn_shared_actor_fx, stop_world_fx};
+use crate::{Body, SkinnedBody};
 
 /// The effects start within this many metres of the camera, and stop beyond
 /// [`STOP_BEYOND`]. OpenHero's own distances.
@@ -338,21 +339,75 @@ fn read_standing_looks(
     spawner: &swtor_world::spawners::Spawner,
 ) -> Vec<String> {
     let source = swtor_world::catalog::InstallSource { catalog, install };
-    swtor_world::catalog::spawned_records_from(&source, spawner)
+    let mut looks = swtor_world::catalog::spawned_records_from(&source, spawner)
         .ok()
         .and_then(|records| records.into_iter().next())
         .map(|(_, npc)| swtor_combat_data::loadout::standing_looks(&source, &npc))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let script = swtor_world::catalog::spawner_script_from(&source, spawner)
+        .and_then(|id| source.fields_and_name_by_id(id).ok())
+        .map(|(name, fields)| swtor_story::hydra::read(&name, &fields.fields));
+    for ability in script.iter().flat_map(spawn_abilities) {
+        for look in swtor_combat_data::loadout::lasting_looks(&source, ability) {
+            if !looks.contains(&look) {
+                looks.push(look);
+            }
+        }
+    }
+    looks
+}
+
+/// The abilities a spawner's script has its NPC use on itself as soon as it
+/// appears, without a condition. Some NPCs become a hologram or a ghost this
+/// way.
+fn spawn_abilities(script: &swtor_story::hydra::Script) -> Vec<&str> {
+    let on_self = |action: &swtor_story::hydra::Action| {
+        action.subject.is_none()
+            && action.subject_key.is_none_or(|key| {
+                matches!(
+                    swtor_story::hydra::builtin_actor_name(key),
+                    Some("OBJECT SELF" | "SELF")
+                )
+            })
+    };
+    let mut out = vec![];
+    let Some(event) = script.event_named("On Spawn") else {
+        return out;
+    };
+    let groups = event
+        .groups
+        .iter()
+        .take(if event.fire_all_passing_blocks {
+            usize::MAX
+        } else {
+            1
+        })
+        .filter(|group| group.conditions.is_empty());
+    for block in groups.flat_map(|group| &group.action_blocks) {
+        if block.action_time > 0.0 {
+            continue;
+        }
+        let mut at_self = true;
+        for action in block.actions.iter().filter(|action| !action.ignored) {
+            match action.name.as_str() {
+                "Set Target" => at_self = matches!(action.arg.as_str(), "OBJECT SELF" | "SELF"),
+                "Use Ability" if at_self && on_self(action) => out.push(action.arg.as_str()),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Starts the looks each NPC always wears when it is seen near the camera,
-/// and stops them when it is hidden, gone or far away.
+/// and stops them when it is dead, hidden, gone or far away.
 #[allow(clippy::too_many_arguments)]
 pub fn play_standing_looks(
     mut commands: Commands,
     entities: &Entities,
     mut effects: ResMut<IdleEffects>,
     mut looks: Local<StandingLooks>,
+    game: Option<Res<Game>>,
     install: Option<Res<SharedInstall>>,
     catalog: Option<Res<SharedCatalog>>,
     cameras: Query<(&Camera, &GlobalTransform, Has<MainCamera>)>,
@@ -363,6 +418,11 @@ pub fn play_standing_looks(
         Option<&InheritedVisibility>,
         Option<&Body>,
         Option<&FxId>,
+        // Its light is painted on the pieces of its body.
+        Has<SkinnedBody>,
+        // A scene draws its holograms and ghosts in its own way.
+        Has<viewer::hologram::HologramActor>,
+        Has<viewer::force_ghost::ForceGhostActor>,
     )>,
 ) {
     let looks = &mut *looks;
@@ -375,14 +435,26 @@ pub fn play_standing_looks(
         camera.is_none_or(|c| c.distance_squared(at.translation()) <= metres * metres)
     };
     let shown = |seen: Option<&InheritedVisibility>| seen.is_none_or(|seen| seen.get());
+    // A passive ability ends with its owner.
+    let lives = |body: Option<&Body>| {
+        let unit = body.and_then(|b| game.as_ref()?.world.unit(b.0));
+        unit.is_none_or(|unit| unit.alive())
+    };
     looks.reading.retain(|npc, _| npcs.contains(*npc));
     looks.scripts.retain(|npc, _| npcs.contains(*npc));
     looks.live.retain(|npc, live| {
         let who = npcs
             .get(*npc)
             .ok()
-            .filter(|(_, _, at, seen, _, _)| shown(*seen) && within(*at, STOP_BEYOND))
-            .and_then(|(_, _, _, _, body, id)| body.map(|b| b.0).or(id.map(|id| id.0)));
+            .filter(|(_, _, at, seen, body, _, dressed, hologram, ghost)| {
+                shown(*seen)
+                    && lives(*body)
+                    && within(at, STOP_BEYOND)
+                    && *dressed
+                    && !hologram
+                    && !ghost
+            })
+            .and_then(|(_, _, _, _, body, id, ..)| body.map(|b| b.0).or(id.map(|id| id.0)));
         live.retain_mut(|(_, look)| {
             look.playing
                 .retain(|(_, effect)| entities.contains(*effect));
@@ -398,8 +470,11 @@ pub fn play_standing_looks(
     let (Some(install), Some(catalog)) = (&install, &catalog) else {
         return;
     };
-    for (npc, look, at, seen, body, id) in &npcs {
-        if !shown(seen) || !within(at, START_WITHIN) {
+    for (npc, look, at, seen, body, id, dressed, hologram, ghost) in &npcs {
+        if !dressed || hologram || ghost {
+            continue;
+        }
+        if !shown(seen) || !lives(body) || !within(at, START_WITHIN) {
             continue;
         }
         if !looks.scripts.contains_key(&npc) {
@@ -647,13 +722,61 @@ mod tests {
         assert_eq!(playing(&mut app), ["sparks"]);
     }
 
-    /// Lord Praven's hologram on Coruscant wears the projector light of a
-    /// hologram, and a living NPC wears nothing. It reads the game's own
-    /// records, so it does nothing on a machine without the game.
+    #[test]
+    fn a_script_gives_a_look_only_to_its_own_npc_and_without_a_condition() {
+        use swtor_story::hydra::{Action, ActionBlock, Condition, Event, Group, Script};
+        let act = |name: &str, arg: &str| Action {
+            name: name.into(),
+            arg: arg.into(),
+            ..default()
+        };
+        let group = |who: &str, ability: &str, at: f32| Group {
+            action_blocks: vec![ActionBlock {
+                action_time: at,
+                actions: vec![act("Set Target", who), act("Use Ability", ability)],
+            }],
+            ..default()
+        };
+        let script = |event: &str, groups: Vec<Group>, all: bool| Script {
+            events: vec![Event {
+                name: event.into(),
+                groups,
+                fire_all_passing_blocks: all,
+                ..default()
+            }],
+            ..default()
+        };
+        let own = || group("OBJECT SELF", "abl.holo", 0.0);
+        let one = script("On Spawn", vec![own()], false);
+        assert_eq!(spawn_abilities(&one), ["abl.holo"]);
+        let asks = Group {
+            conditions: vec![Condition::default()],
+            ..own()
+        };
+        for groups in [
+            vec![group("INSTIGATOR", "abl.holo", 0.0)],
+            vec![group("OBJECT SELF", "abl.holo", 5.0)],
+            vec![asks],
+        ] {
+            assert!(spawn_abilities(&script("On Spawn", groups, false)).is_empty());
+        }
+        assert!(spawn_abilities(&script("On Death", vec![own()], false)).is_empty());
+        let two = vec![own(), group("SELF", "abl.ghost", 0.0)];
+        assert_eq!(
+            spawn_abilities(&script("On Spawn", two.clone(), false)),
+            ["abl.holo"]
+        );
+        let all = script("On Spawn", two, true);
+        assert_eq!(spawn_abilities(&all), ["abl.holo", "abl.ghost"]);
+    }
+
+    /// Some holograms and ghosts of the world, each with its light. It reads
+    /// the game's own records, so it does nothing on a machine without the
+    /// game.
     #[test]
     fn a_hologram_that_stands_in_the_world_wears_its_light() {
         let Some(root) = tor_vfs::Install::find() else {
-            eprintln!("skipping the hologram's look: no SWTOR install found");
+            eprintln!("skipping the holograms' looks: no SWTOR install found");
             return;
         };
         let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
@@ -662,16 +785,44 @@ mod tests {
             catalog: &catalog,
             install: &install,
         };
-        let praven = "npc.location.coruscant.class.jedi_knight.race_to_the_ruins.lord_praven_holo";
-        let record = catalog
-            .fields_by_name(&install, praven)
-            .expect("his record");
-        let looks = swtor_combat_data::loadout::standing_looks(&source, &record);
-        assert_eq!(looks, ["epp.world_design.generic.npc_fx.holo_npc"]);
-        let script = read_script(&install, &catalog, &looks[0]).expect("its effect");
-        let light = script.effects[0].as_ref().expect("the light");
-        assert!(light.is_looping);
-        assert!(!light.projectors.is_empty());
+        for (npc, look) in [
+            (
+                "npc.location.coruscant.class.jedi_knight.race_to_the_ruins.lord_praven_holo",
+                "epp.world_design.generic.npc_fx.holo_npc",
+            ),
+            // Its look is in a package of its own.
+            (
+                "npc.exp.seasons.02.ep_06.extras.vaylin_holostatue",
+                "epp.world_design.generic.npc_fx.holo_npc",
+            ),
+        ] {
+            let record = catalog.fields_by_name(&install, npc).expect("the record");
+            let looks = swtor_combat_data::loadout::standing_looks(&source, &record);
+            assert_eq!(looks, [look], "{npc}");
+            let script = read_script(&install, &catalog, look).expect("its effect");
+            let light = script.effects[0].as_ref().expect("the light");
+            assert!(light.is_looping);
+            assert!(!light.projectors.is_empty());
+        }
+        assert_eq!(
+            swtor_combat_data::loadout::lasting_looks(
+                &source,
+                "abl.world_design.cinematic.appear_as_holo"
+            ),
+            ["epp.world_design.cinematic.appear_as_holo"]
+        );
+        // Another effect of this ability calls for its looks one at a time.
+        let called = "abl.operation.logic.rotating_event.holo_passive";
+        let none = swtor_combat_data::loadout::lasting_looks(&source, called);
+        assert!(none.is_empty(), "{none:?}");
+        for look in [
+            "epp.world_design.generic.npc_fx.force_ghost",
+            "epp.world_design.generic.npc_fx.voss_ghost",
+            "epp.world_design.generic.npc_fx.shock_collar",
+            "epp.world_design.utility.idle.epp_instrument_guitar_holo",
+        ] {
+            assert!(read_script(&install, &catalog, look).is_some(), "{look}");
+        }
     }
 
     /// Reads the game's own scripts, so it does nothing on a machine without
