@@ -280,7 +280,14 @@ fn live_isric_reveals_the_trap_at_half_health() {
         }),
         "{walks:?}"
     );
-    assert_eq!(heard().len(), 2);
+    let first = heard();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].ends_with("asara_its_a_trap"), "{first:?}");
+    // He answers five seconds after her.
+    scene.run(5.5);
+    let answer = heard();
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    assert!(answer[0].ends_with("isric_its_her"), "{answer:?}");
     hydra_runner::clear_area_state();
 }
 
@@ -338,26 +345,26 @@ fn live_a_repair_droid_scans_again_and_again() {
     hydra_runner::clear_area_state();
 }
 
+/// Satele Shan's own script would make her meditate, but SWTOR marks both of its
+/// commands as ones to leave out.
 #[test]
 #[ignore = "needs the SWTOR install"]
-fn live_a_character_on_tython_runs_its_own_script() {
+fn live_commands_that_swtor_switched_off_do_nothing() {
     const SATELE: &str =
         "hyd.location.tython.class.jedi_knight.attack_of_the_flesh_raiders.inst_satele_meditation";
     let _guard = hydra_runner::test_guard();
     let Some(mut scene) = Scene::new(Some(TYTHON)) else {
         return;
     };
-    let name = scene.enters_in_peace(SATELE);
+    scene.enters_in_peace(SATELE);
     queues::take_anim_commands();
+    queues::take_vfx_commands();
     scene.greet();
-    scene.run(0.3);
+    assert!(owners::waiting().is_empty(), "she was greeted");
+    scene.run(1.0);
     let played = queues::take_anim_commands();
-    assert!(
-        played.iter().any(|c| {
-            matches!(c, queues::AnimCommand::PlayAnimation { target: Some(t), .. } if *t == name)
-        }),
-        "{played:?}"
-    );
+    assert!(played.is_empty(), "{played:?}");
+    assert!(queues::take_vfx_commands().is_empty());
     hydra_runner::clear_area_state();
 }
 
