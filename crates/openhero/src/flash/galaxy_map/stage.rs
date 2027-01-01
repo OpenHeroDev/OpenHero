@@ -205,6 +205,7 @@ impl Stage {
         self.world.settle(&self.shared);
     }
 
+    #[cfg(test)]
     pub(crate) fn play(&mut self, clip: ClipId) {
         if let Some(index) = self.index(clip) {
             self.world.set_playing(index, true);
@@ -283,6 +284,7 @@ impl Stage {
     }
 
     /// `_alpha`, in percent.
+    #[cfg(test)]
     pub(crate) fn alpha(&self, clip: ClipId) -> f32 {
         self.index(clip)
             .map_or(0.0, |index| self.world.clips[index].colour.mul[3] * 100.0)
@@ -292,11 +294,6 @@ impl Stage {
         if let Some(index) = self.index(clip) {
             self.world.set_alpha(index, percent * 0.01);
         }
-    }
-
-    pub(crate) fn visible(&self, clip: ClipId) -> bool {
-        self.index(clip)
-            .is_some_and(|index| self.world.clips[index].visible)
     }
 
     pub(crate) fn set_visible(&mut self, clip: ClipId, visible: bool) {

@@ -325,6 +325,7 @@ impl Library {
 
     /// Everything in the clips of this library that is not drawn or played as
     /// the movie asks.
+    #[cfg(test)]
     pub(crate) fn left_out(&self) -> &[String] {
         &self.left_out
     }

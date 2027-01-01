@@ -42,25 +42,14 @@ pub(crate) enum Align {
     Right,
 }
 
-/// Where the text stands in a field that is taller than it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Vertical {
-    #[default]
-    Top,
-    Center,
-    Bottom,
-}
-
-/// Which side of a field stays in its place when the field takes the size of
-/// its text.
+/// Whether a field takes the size of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum AutoSize {
     /// The field keeps its own size.
     #[default]
     None,
+    /// The field's left side stays in its place.
     Left,
-    Center,
-    Right,
 }
 
 /// How a text field looks. Lengths are in the field's own pixels.
@@ -73,7 +62,6 @@ pub(crate) struct TextLook {
     pub(crate) colour: [u8; 4],
     pub(crate) bold: bool,
     pub(crate) align: Align,
-    pub(crate) vertical: Vertical,
     /// Extra space between two lines.
     pub(crate) leading: f32,
     /// Extra space after every letter.
@@ -104,7 +92,6 @@ impl Default for TextLook {
             colour: [255; 4],
             bold: false,
             align: Align::Left,
-            vertical: Vertical::Top,
             leading: 0.0,
             letter_spacing: 0.0,
             indent: 0.0,
@@ -774,8 +761,6 @@ pub(crate) struct TextLayout {
     field: Rect,
     /// The top and the bottom of every line, from the field's inner top.
     lines: Vec<[f32; 2]>,
-    /// How far the text is moved down in a field that is taller than it.
-    drop: f32,
     letters: Vec<Letter>,
     pictures: Vec<PlacedPicture>,
     alpha: f32,
@@ -933,30 +918,14 @@ impl TextLayout {
         let size = Vec2::new(widest as f32, highest as f32) * fit / TWIPS;
 
         let gutter = GUTTER as f32 / TWIPS;
-        let mut min_x = 0.0;
         let mut whole = Vec2::new(look.width, look.height);
         if look.auto_size != AutoSize::None {
             if !look.wrap {
-                let width = size.x + gutter * 2.0;
-                min_x = match look.auto_size {
-                    AutoSize::Center => (look.width - width) * 0.5,
-                    AutoSize::Right => look.width - width,
-                    _ => 0.0,
-                };
-                whole.x = width;
+                whole.x = size.x + gutter * 2.0;
             }
             whole.y = size.y + gutter * 2.0;
         }
-        let field = Rect {
-            min: Vec2::new(min_x, 0.0),
-            max: Vec2::new(min_x + whole.x, whole.y),
-        };
-        let spare = (whole.y - gutter * 2.0 - size.y).max(0.0);
-        let drop = match look.vertical {
-            Vertical::Top => 0.0,
-            Vertical::Center => spare * 0.5,
-            Vertical::Bottom => spare,
-        };
+        let field = Rect::from_corners(Vec2::ZERO, whole);
 
         let mut letters = Vec::new();
         let mut placed = Vec::new();
@@ -1015,7 +984,6 @@ impl TextLayout {
                 .iter()
                 .map(|line| [edge(line.top), edge(line.top + line.height())])
                 .collect(),
-            drop,
             letters,
             pictures: placed,
             alpha: f32::from(look.colour[3]) / 255.0,
@@ -1034,6 +1002,7 @@ impl TextLayout {
         self.field
     }
 
+    #[cfg(test)]
     pub(crate) fn lines(&self) -> usize {
         self.lines.len()
     }
@@ -1089,7 +1058,7 @@ impl TextLayout {
         }
         let first = first_line.min(self.last_first_line());
         let up = match first {
-            0 => -self.drop,
+            0 => 0.0,
             _ => self.lines.get(first).map_or(0.0, |line| line[0]),
         };
         let shift = Vec2::new(0.0, -up);
@@ -1703,17 +1672,6 @@ mod tests {
     }
 
     #[test]
-    fn text_stands_at_the_top_the_middle_or_the_bottom() {
-        for (vertical, y) in [
-            (Vertical::Top, 0.0),
-            (Vertical::Center, 20.0),
-            (Vertical::Bottom, 40.0),
-        ] {
-            near(lay(TextLook { vertical, ..look() }, false, "a").drop, y);
-        }
-    }
-
-    #[test]
     fn leading_is_only_between_lines() {
         let layout = lay(
             TextLook {
@@ -1782,27 +1740,17 @@ mod tests {
 
     #[test]
     fn a_field_can_take_the_size_of_its_text() {
-        for (auto_size, x) in [
-            (AutoSize::Left, 0.0),
-            (AutoSize::Center, 40.0),
-            (AutoSize::Right, 80.0),
-        ] {
-            let layout = lay(
-                TextLook {
-                    auto_size,
-                    ..look()
-                },
-                false,
-                "abcd",
-            );
-            near(layout.field_box().min.x, x);
-            assert_eq!(layout.field_box().size(), Vec2::new(24.0, 14.0));
-            near(layout.letters[0].at.x, x + 2.0);
-        }
+        let auto = TextLook {
+            auto_size: AutoSize::Left,
+            ..look()
+        };
+        let layout = lay(auto, false, "abcd");
+        assert_eq!(layout.field_box(), Rect::new(0.0, 0.0, 24.0, 14.0));
+        near(layout.letters[0].at.x, 2.0);
         // A field that breaks its lines keeps its width.
         let layout = lay(
             TextLook {
-                auto_size: AutoSize::Center,
+                auto_size: AutoSize::Left,
                 wrap: true,
                 ..look()
             },
