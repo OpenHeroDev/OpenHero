@@ -497,6 +497,8 @@ pub(crate) enum DropdownId {
     QuickCastGround,
     ActionBarStyle,
     HudProfile,
+    /// The interface layout of one combat style.
+    StyleProfile(opts::CombatStyle),
     SpeakerColour,
     Loadout,
     Discipline,
@@ -1996,6 +1998,25 @@ fn step_slider(s: &mut PreferencesSnapshot, id: &SliderId, dir: f32) {
     set_slider(s, id, next);
 }
 
+/// What a combat style can have instead of an interface layout of its own.
+fn style_defaults(style: opts::CombatStyle) -> Vec<String> {
+    if style == opts::CombatStyle::Tactical {
+        super::tactical_layout::TACTICAL_DEFAULTS
+            .map(String::from)
+            .into()
+    } else {
+        vec!["Same as HUD Layout Profile".to_string()]
+    }
+}
+
+/// Whether the tactical style shows one of its default presets. One also stands
+/// in for a layout that is missing.
+fn has_tactical_default(s: &PreferencesSnapshot) -> bool {
+    s.hud_style_profiles
+        .get(&opts::CombatStyle::Tactical.key())
+        .is_none_or(|name| !s.hud_profiles.iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
 pub(super) fn dropdown_options(
     s: &PreferencesSnapshot,
     id: &DropdownId,
@@ -2202,6 +2223,27 @@ pub(super) fn dropdown_options(
             };
             (s.hud_profile.min(items.len() - 1), items)
         }
+        DropdownId::StyleProfile(style) => {
+            let mut items = style_defaults(*style);
+            let defaults = items.len();
+            items.extend(s.hud_profiles.iter().cloned());
+            let at = match s.hud_style_profiles.get(&style.key()) {
+                // The tactical style has two, and the other styles one.
+                None => usize::from(gp.tactical_swap_corners).min(defaults - 1),
+                Some(name) => {
+                    let named = |n: &String| n.eq_ignore_ascii_case(name);
+                    let at = s.hud_profiles.iter().position(named);
+                    at.map_or_else(
+                        || {
+                            items.push(format!("{name} (missing)"));
+                            items.len() - 1
+                        },
+                        |at| at + defaults,
+                    )
+                }
+            };
+            (at, items)
+        }
         DropdownId::SpeakerColour => (
             s.subtitle.speaker.min(opts::SPEAKER_COLOURS.len() - 1),
             opts::SPEAKER_COLOURS
@@ -2402,6 +2444,17 @@ fn select_dropdown(
         }
         DropdownId::HudProfile => {
             s.hud_profile = idx.min(s.hud_profiles.len().saturating_sub(1));
+        }
+        DropdownId::StyleProfile(style) => {
+            let defaults = style_defaults(*style).len();
+            if idx < defaults {
+                s.hud_style_profiles.remove(&style.key());
+                if *style == opts::CombatStyle::Tactical {
+                    s.gameplay.tactical_swap_corners = idx == 1;
+                }
+            } else if let Some(name) = s.hud_profiles.get(idx - defaults) {
+                s.hud_style_profiles.insert(style.key(), name.clone());
+            }
         }
         DropdownId::SpeakerColour => {
             s.subtitle.speaker = idx.min(opts::SPEAKER_COLOURS.len() - 1);

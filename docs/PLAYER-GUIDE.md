@@ -267,10 +267,11 @@ The Tactical style also rearranges the interface. Your own frame is in the lower
 left corner, the round minimap is at the top left, and the menu bar is at the
 top right. The target's frame and quickbars 1 and 2 are hidden, and the keys of
 those quickbars still work. The quickbars come back while the Abilities window
-is open. Your own layout comes back with the other styles and in the Interface
-Editor. On the Tactical Style page of the Addons tab in Preferences, Show
+is open. On the Tactical Style page of the Addons tab in Preferences, Show
 Quickbars 1 & 2 keeps those bars up, and Swap Lower Corners puts your frame on
-the right and the cards on the left.
+the right and the cards on the left. This layout is the default preset of the
+Tactical style, and the other styles do not use it. You can choose another preset
+for the style, as the section about interface presets explains.
 
 You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. If the enemy is out of reach but within
@@ -407,6 +408,23 @@ Interface Editor you can save over a preset of your own by giving its name again
 Esc or Menu closes the editor and keeps what you changed. Its X gives up what you
 did not save. A preset also keeps the HUD scale.
 
+Each combat style can have a preset of its own. Choose it under HUD Layout by
+Combat Style, on the Interface page of the Addons tab in Preferences. The game
+changes to that preset when you change the combat style. Classic and Action share
+the HUD layout profile of the User Interface page until you give them their own.
+Tactical starts with one of its two default presets, which are Tactical Default and
+Tactical Default Swapped.
+
+To make a preset for a style, play in that style and open the Interface Editor. What
+you save or load there becomes the preset of the style if the style already has its
+own preset, or if it is Tactical. Otherwise it becomes the preset that the styles
+share. If you change a default preset of the Tactical style, the game saves your
+changes as a new preset for that style. If you change the combat style while the
+editor is open, the interface changes after you close the editor.
+
+If you delete or rename the preset of a style, the style uses its default until the
+preset is back. The list in Preferences then shows the name with "(missing)".
+
 Press Esc (Menu on a gamepad) and open Preferences. On the character select
 screen, the settings button and the F10 key open the same window. There, the
 Testing page dims the options that need a character in the world: the class
@@ -462,9 +480,10 @@ first:
   effect lights, lights on blaster bolts, hiding the green walls of open story
   areas, cloth physics for other characters and in conversations, and the strength
   of the skin's surface detail.
-- **Interface:** the size of the floating combat text, where subtitles stand and
-  how large they are, more choices for nameplates, and Show Loot Beams. That
-  option shows or hides the beam of light over bodies and chests that hold loot.
+- **Interface:** the HUD layout of each combat style, the size of the floating
+  combat text, where subtitles stand and how large they are, more choices for
+  nameplates, and Show Loot Beams. That option shows or hides the beam of light over
+  bodies and chests that hold loot.
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, and its dead zone.
 

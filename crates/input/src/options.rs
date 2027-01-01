@@ -2466,6 +2466,11 @@ impl CombatStyle {
         }
     }
 
+    /// The word for the style in the file of the interface presets.
+    pub fn key(self) -> String {
+        self.name().to_ascii_lowercase()
+    }
+
     /// The style of that name in any case, as `style.txt` and the options
     /// keep it; SWTOR's own for anything else.
     pub fn from_name(name: &str) -> Self {
@@ -2548,6 +2553,13 @@ pub struct Menu {
     pub hud_profiles: Vec<String>,
     /// Index into [`Menu::hud_profiles`].
     pub hud_profile: usize,
+    /// The one that the combat styles without a layout of their own use. It is
+    /// an index into [`Menu::hud_profiles`] too.
+    pub hud_shared_profile: usize,
+    /// The layouts that the player chose for single combat styles, by
+    /// [`CombatStyle::key`]. One of them can be missing from
+    /// [`Menu::hud_profiles`].
+    pub hud_style_profiles: std::collections::BTreeMap<String, String>,
     /// GlobalScale for the SWTOR HUD (`0.0` means `1.0` default).
     pub hud_scale: f32,
     /// The windows that have a size of their own.

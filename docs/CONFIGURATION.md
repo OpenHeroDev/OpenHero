@@ -36,6 +36,15 @@ at every start until you answer. `gameplay.txt` then saves the line `look_choice
 If you delete that line while the game is closed, the window opens again at the next
 start.
 
+Each combat style can have an interface preset of its own. The choices are on the
+Interface page of the Addons tab. `interface_preset_styles.txt` in the settings folder
+saves them, and every line has the style, the word `preset` and the name of the preset,
+such as `action preset My Interface 2`. A style without a line uses the shared preset,
+whose name is in `interface_preset.txt`. Lines with the word `scale` keep the HUD scale
+that you last had with the preset of a style, or with the shared preset. The name of a
+preset that is missing stays in the file, and the style uses its default until the
+preset is back.
+
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
 options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
 page of the Addons tab. The damage options, Blaster Hit Jolts and Rounded Blaster

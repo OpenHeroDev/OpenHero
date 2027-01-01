@@ -346,7 +346,10 @@ pub(crate) struct PreferencesSnapshot {
     pub style: CombatStyle,
     pub require_class_trainer: bool,
     pub hud_profiles: Vec<String>,
+    /// The layout of every combat style without one of its own.
     pub hud_profile: usize,
+    /// The layouts of single combat styles, by [`CombatStyle::key`].
+    pub hud_style_profiles: BTreeMap<String, String>,
     pub hud_scale: f32,
     /// The windows with a size of their own are to have the size of all others.
     pub one_window_size: bool,
@@ -407,6 +410,7 @@ impl PartialEq for PreferencesSnapshot {
             && self.style == other.style
             && self.require_class_trainer == other.require_class_trainer
             && self.hud_profile == other.hud_profile
+            && self.hud_style_profiles == other.hud_style_profiles
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
             && self.one_window_size == other.one_window_size
             && self.flytext_enabled == other.flytext_enabled
@@ -468,7 +472,8 @@ impl PreferencesDraft {
             style: game.style,
             require_class_trainer: crate::config::require_class_trainer(),
             hud_profiles: game.menu.hud_profiles.clone(),
-            hud_profile: game.menu.hud_profile,
+            hud_profile: game.menu.hud_shared_profile,
+            hud_style_profiles: game.menu.hud_style_profiles.clone(),
             hud_scale: game.menu.hud_scale_value(),
             one_window_size: false,
             flytext_enabled: flytext.enabled,
@@ -714,6 +719,7 @@ impl PreferencesDraft {
                 sub.skin_normal_strength = def_sub.skin_normal_strength;
             }
             FeatureCategory::Interface => {
+                self.draft.hud_style_profiles.clear();
                 self.draft.flytext_scale = 1.0;
                 sub.above = def_sub.above;
                 sub.scale = def_sub.scale;
@@ -746,6 +752,20 @@ impl PreferencesDraft {
         gp.set_rules(live.rules());
         self.original.player_model = game.menu.player;
         self.draft.player_model = game.menu.player;
+    }
+
+    /// The combat styles that the player gave another interface layout, by
+    /// [`CombatStyle::key`], each with the layout or none of its own.
+    fn changed_style_profiles(&self) -> Vec<(String, Option<String>)> {
+        CombatStyle::ALL
+            .into_iter()
+            .map(CombatStyle::key)
+            .filter_map(|style| {
+                let now = self.draft.hud_style_profiles.get(&style);
+                let changed = now != self.original.hud_style_profiles.get(&style);
+                changed.then(|| (style, now.cloned()))
+            })
+            .collect()
     }
 
     /// Commits `draft` to live engine state and persists all settings files.
@@ -834,12 +854,21 @@ impl PreferencesDraft {
             commands.insert_resource(crate::PlayerModelRequest);
         }
 
+        // The interface has to know the style first: the presets and the scale
+        // below are for the style that the player gets now.
+        super::super::tactical_layout::follow(overlay, game);
         if self.draft.hud_profile != self.original.hud_profile {
-            game.menu.hud_profile = self.draft.hud_profile;
+            game.menu.hud_shared_profile = self.draft.hud_profile;
             if let Some(name) = self.draft.hud_profiles.get(self.draft.hud_profile) {
-                overlay.thread.load_preset(name.clone());
+                overlay.thread.choose_preset(None, Some(name.clone()));
             }
         }
+        for (style, name) in self.changed_style_profiles() {
+            overlay.thread.choose_preset(Some(style), name);
+        }
+        game.menu
+            .hud_style_profiles
+            .clone_from(&self.draft.hud_style_profiles);
 
         if (self.draft.hud_scale - self.original.hud_scale).abs() > 1e-4 {
             game.menu.hud_scale = self.draft.hud_scale.clamp(0.5, 1.5);
@@ -1823,6 +1852,72 @@ mod tests {
             assert_eq!(s.gameplay, before);
             select_dropdown(&mut s, &list, 0, None);
             assert_eq!(dropdown_options(&s, &list, None).0, 0);
+        });
+    }
+
+    #[test]
+    fn each_combat_style_can_have_its_own_layout() {
+        use super::super::{DropdownId, dropdown_options, select_dropdown};
+        with_settings("style_layouts", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.hud_profiles = ["Default", "Retro Interface", "Mine"]
+                .map(String::from)
+                .into();
+            game.menu.hud_profile = 0;
+            game.menu.hud_shared_profile = 2;
+            let mine = ("action".to_string(), "mine".to_string());
+            game.menu.hud_style_profiles.extend([mine]);
+            let mut draft = draft_of(&game);
+            let list = DropdownId::StyleProfile;
+            let (classic, action, tactical) = (
+                list(CombatStyle::Classic),
+                list(CombatStyle::Action),
+                list(CombatStyle::Tactical),
+            );
+            let shown = |draft: &PreferencesDraft, id: &DropdownId| {
+                let (at, names) = dropdown_options(&draft.draft, id, None);
+                names[at].clone()
+            };
+            assert_eq!(shown(&draft, &DropdownId::HudProfile), "Mine");
+            assert_eq!(shown(&draft, &classic), "Same as HUD Layout Profile");
+            assert_eq!(shown(&draft, &action), "Mine");
+            assert_eq!(shown(&draft, &tactical), "Tactical Default");
+            assert!(draft.changed_style_profiles().is_empty());
+
+            // Only the tactical style's list has its two default presets.
+            for (id, defaults) in [(&classic, 0), (&action, 0), (&tactical, 2)] {
+                let (_, names) = dropdown_options(&draft.draft, id, None);
+                let found = names.iter().filter(|n| n.starts_with("Tactical"));
+                assert_eq!(found.count(), defaults);
+                assert_eq!(names.last().unwrap(), "Mine");
+            }
+            select_dropdown(&mut draft.draft, &tactical, 1, None);
+            assert!(draft.draft.gameplay.tactical_swap_corners);
+            assert_eq!(shown(&draft, &tactical), "Tactical Default Swapped");
+            select_dropdown(&mut draft.draft, &tactical, 3, None);
+            assert_eq!(shown(&draft, &tactical), "Retro Interface");
+            select_dropdown(&mut draft.draft, &action, 0, None);
+            let changed = [
+                ("action".to_string(), None),
+                ("tactical".to_string(), Some("Retro Interface".to_string())),
+            ];
+            assert_eq!(draft.changed_style_profiles(), changed);
+            draft.recompute_dirty();
+            assert!(draft.dirty);
+            draft.reset_page(
+                &SidebarItem::Feature(FeatureCategory::Interface),
+                KeyBindProfileKind::KeyboardMouse,
+            );
+            assert!(draft.draft.hud_style_profiles.is_empty());
+            assert_eq!(shown(&draft, &tactical), "Tactical Default Swapped");
+
+            // A layout that is gone is named, and stays chosen.
+            let gone = ("classic".to_string(), "Old".to_string());
+            draft.draft.hud_style_profiles.extend([gone]);
+            assert_eq!(shown(&draft, &classic), "Old (missing)");
+            let (at, _) = dropdown_options(&draft.draft, &classic, None);
+            select_dropdown(&mut draft.draft, &classic, at, None);
+            assert_eq!(draft.draft.hud_style_profiles["classic"], "Old");
         });
     }
 

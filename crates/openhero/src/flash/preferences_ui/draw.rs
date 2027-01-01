@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
-use input::options::ActionRule;
+use input::options::{ActionRule, CombatStyle};
 use input::{PadButton, Source};
 
 use crate::addon_runtime::AddonCatalog;
@@ -24,8 +24,8 @@ use super::model::{
 use super::{
     BoolId, DropdownId, PREFERENCES_ID, PrefAction, PreferencesState, PrefsContentScroll,
     PrefsRoot, PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, default_question,
-    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
-    sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
+    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, has_tactical_default,
+    page_target, sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
 use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
@@ -1383,6 +1383,11 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             );
             draw_slider(r, ctx, snap, "Global HUD Scale", SliderId::HudScale, true);
         });
+        note(
+            card,
+            ctx,
+            "The HUD layout profile applies to every combat style that has no profile of its own. You choose the profile of a single combat style on the Interface page of the Addons tab.",
+        );
         checkbox_grid(
             card,
             ctx,
@@ -1663,7 +1668,7 @@ fn build_tactical_page(
         note(
             card,
             ctx,
-            "These settings apply while Combat Style is set to Tactical.",
+            "These settings apply while Combat Style is set to Tactical. Swap Lower Corners puts the ability cards at the lower left. In the tactical style's default HUD layouts it also puts your character's frame at the lower right. Show Quickbars 1 & 2 works only with those default layouts, because every other layout decides for itself which quickbars it shows.",
         );
         checkbox_grid(
             card,
@@ -1671,7 +1676,11 @@ fn build_tactical_page(
             snap,
             &[
                 ("Autoattack", BoolId::TacticalAutoAttack, true),
-                ("Show Quickbars 1 & 2", BoolId::TacticalQuickbars, true),
+                (
+                    "Show Quickbars 1 & 2",
+                    BoolId::TacticalQuickbars,
+                    has_tactical_default(snap),
+                ),
                 ("Swap Lower Corners", BoolId::TacticalSwapCorners, true),
             ],
         );
@@ -2001,6 +2010,22 @@ fn build_interface_page(
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
 ) {
+    section_card(parent, ctx, "HUD LAYOUT BY COMBAT STYLE", |card| {
+        note(
+            card,
+            ctx,
+            "Each combat style can have a HUD layout profile of its own. OpenHero changes to it when you change the combat style. You make your own profiles in the Interface Editor. A profile that you save or load there also becomes the profile of the combat style you are playing, if that style has its own profile or is Tactical. A style whose profile is missing uses its default until the profile is back.",
+        );
+        control_row(card, ctx, |r| {
+            for (label, style) in [
+                ("Classic HUD Layout", CombatStyle::Classic),
+                ("Action HUD Layout", CombatStyle::Action),
+                ("Tactical HUD Layout", CombatStyle::Tactical),
+            ] {
+                draw_dropdown(r, ctx, snap, label, DropdownId::StyleProfile(style), true);
+            }
+        });
+    });
     section_card(parent, ctx, "FLYTEXT", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
