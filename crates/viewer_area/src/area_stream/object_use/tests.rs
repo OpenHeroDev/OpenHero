@@ -422,10 +422,7 @@ fn a_script_changes_only_the_copy_it_names() {
         props: vec![(POSITION, Prop::Vec3(at))],
     };
     // Room files count in tens of metres.
-    let room = vec![
-        instance(70, [0.3, 0.0, 0.4]),
-        instance(71, [0.9, 0.0, 0.9]),
-    ];
+    let room = vec![instance(70, [0.3, 0.0, 0.4]), instance(71, [0.9, 0.0, 0.9])];
     world.insert_resource(openhero_state::ParsedAreaCache(std::sync::Arc::new(
         swtor_world::areas::ParsedArea {
             area_id: "test".into(),

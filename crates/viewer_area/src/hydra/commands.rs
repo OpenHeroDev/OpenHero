@@ -410,7 +410,12 @@ fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Vec<String> {
         .filter(|npc| target_matches(&npc.record, target) || target_matches(&npc.name, target))
         .map(|npc| {
             let away = crate::to_bevy(npc.position).distance_squared(host);
-            (&npc.record, npc.encounter, away, copy_key(&npc.record, npc.position))
+            (
+                &npc.record,
+                npc.encounter,
+                away,
+                copy_key(&npc.record, npc.position),
+            )
         });
     let objects = game
         .interactables

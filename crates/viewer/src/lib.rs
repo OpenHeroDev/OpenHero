@@ -589,7 +589,11 @@ mod tests {
     #[test]
     fn the_occlusion_switch_uses_the_walls_unless_told_otherwise() {
         for walls in [None, Some(""), Some("1"), Some("on"), Some(" yes ")] {
-            assert_eq!(occlusion_mode_from(walls), OcclusionMode::Walls, "{walls:?}");
+            assert_eq!(
+                occlusion_mode_from(walls),
+                OcclusionMode::Walls,
+                "{walls:?}"
+            );
         }
         for off in ["0", "off", "false", " No "] {
             assert_eq!(occlusion_mode_from(Some(off)), OcclusionMode::Off, "{off}");

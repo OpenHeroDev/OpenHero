@@ -6,10 +6,8 @@ pub(crate) static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 fn ensure_temp_settings_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero-live-trace-tests-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero-live-trace-tests-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: Initialized once under `Once` while `LIVE_STATE_LOCK` serializes live tests.
         unsafe {

@@ -360,10 +360,7 @@ fn apart_squared(a: [i32; 3], b: [i32; 3]) -> i64 {
 #[allow(clippy::type_complexity)]
 pub fn note_where_npcs_stand(
     mut game: ResMut<Game>,
-    moved: Query<
-        (Entity, &NpcPlace, &NpcSpawner, &Transform),
-        (Without<Body>, Changed<Transform>),
-    >,
+    moved: Query<(Entity, &NpcPlace, &NpcSpawner, &Transform), (Without<Body>, Changed<Transform>)>,
     bodies: Query<(), (With<NpcPlace>, Without<Body>)>,
     mut known: Local<HashMap<Entity, (usize, [i32; 3])>>,
 ) {
