@@ -5294,7 +5294,8 @@ pub fn show_area(
                         // What a mission can take away is drawn on its own. The
                         // leaves of a door and an object that is used up are
                         // already. So is every rig, because a scene can take
-                        // its place.
+                        // its place. An object the player can use glows, and a
+                        // model merged with others cannot.
                         let leaf = door
                             && matches!(
                                 p.role,
@@ -5305,7 +5306,12 @@ pub fn show_area(
                             && !gathered
                             && spot.is_none()
                             && !undrawn.contains(&placed_idx)
-                            && (p.rig || phase_of(&item.record, spawners).is_some())
+                            && (p.rig
+                                || phase_of(&item.record, spawners).is_some()
+                                || (meta.glow.piece_can_glow(&p.piece)
+                                    && (item.kind != play::interact::InteractableKind::Decoration
+                                        || missions_ref
+                                            .is_some_and(|m| !m.talks(&item.record).is_empty()))))
                         {
                             changing_visuals.entry(placed_idx).or_insert(shows);
                         }

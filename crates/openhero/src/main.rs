@@ -236,6 +236,7 @@ mod launcher;
 mod look_choice;
 mod map_givers;
 mod menu_focus;
+mod object_glow;
 mod object_scripts;
 mod perf;
 #[cfg(feature = "flash_hud")]
@@ -863,6 +864,13 @@ fn main() {
             .in_set(Stage::Input),
     )
     .add_systems(Update, mission_markers::sync_phase_visibility.after(sync))
+    .init_resource::<object_glow::ObjectGlow>()
+    .add_systems(
+        Update,
+        (object_glow::choose, object_glow::pulse)
+            .chain()
+            .after(mission_markers::sync_phase_visibility),
+    )
     .init_resource::<area_stream::room_effects::RoomEffects>()
     .add_systems(
         Update,

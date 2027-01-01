@@ -240,6 +240,29 @@ pub(crate) struct MissionMarkers {
     quad: Option<Handle<Mesh>>,
 }
 
+impl MissionMarkers {
+    /// The spawner and the place of every object that has a mission to offer.
+    pub(crate) fn offering_objects(&self, npcs: &[viewer::Npc]) -> Vec<(String, Vec3)> {
+        let offers = |shown: &Shown| {
+            matches!(shown.over, Over::Object(_)) && matches!(shown.marker, Marker::Offer(_))
+        };
+        if !self.shown.values().any(offers) {
+            return Vec::new();
+        }
+        npcs.iter()
+            .filter(|npc| {
+                self.shown
+                    .get(&swtor_world::phases::copy_key(&npc.record, npc.position))
+                    .is_some_and(offers)
+            })
+            .map(|npc| (npc.record.clone(), crate::to_bevy(npc.position)))
+            .collect()
+    }
+}
+
+/// An object's own place is this near the place of its spawner, in metres.
+pub(crate) const SAME_PLACE_M: f32 = 1.0;
+
 /// How far above an object's top its marker hangs, in metres (an estimate).
 const ABOVE_OBJECT: f32 = 0.5;
 
@@ -250,8 +273,6 @@ fn over_object(
     placeables: &openhero_state::phases::PhasedPlaceables,
     objects: &[play::interact::Interactable],
 ) -> Option<Vec3> {
-    /// An object's own place is this near the place of its spawner.
-    const SAME_PLACE_M: f32 = 1.0;
     let placed = placeables
         .spawned_by
         .values()
@@ -601,27 +622,6 @@ impl PhasingReport {
     }
 }
 
-/// Unified phasing and visibility sync across NPCs, foes, and tracked
-/// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
-/// Re-evaluates when the quest log, the companions, the player's level, the
-/// NPC/foe/alias counts, or `PhaseState::dirty_epoch` change. The effects on
-/// the player count too if a condition here looked at them the last time.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sync_phase_visibility(
-    mut game: ResMut<Game>,
-    mut index: ResMut<QuestIndex>,
-    mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
-    phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
-    mut walk: Option<ResMut<viewer::Walk>>,
-    (shared_install, shared_catalog, switches): (
-        Option<Res<viewer::SharedInstall>>,
-        Option<Res<viewer::SharedCatalog>>,
-        Option<Res<viewer_area::area_stream::AreaSwitches>>,
-    ),
-    mut bodies: Query<
-        (
-            Entity,
-            Option<&viewer_bodies::SkinnedBody>,
 /// Who comes and goes together: the members of one placed encounter, or else
 /// the one NPC that a spawner put at its place.
 fn group_of(npc: &viewer::Npc) -> (String, Option<u64>, Option<[i32; 3]>) {
@@ -687,9 +687,31 @@ fn is_in_talk(
     })
 }
 
+/// Unified phasing and visibility sync across NPCs, foes, and tracked
+/// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
+/// Re-evaluates when the quest log, the companions, the player's level, the
+/// NPC/foe/alias counts, or `PhaseState::dirty_epoch` change. The effects on
+/// the player count too if a condition here looked at them the last time.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_phase_visibility(
+    mut game: ResMut<Game>,
+    mut index: ResMut<QuestIndex>,
+    mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
+    mut phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
+    mut walk: Option<ResMut<viewer::Walk>>,
+    (shared_install, shared_catalog, switches): (
+        Option<Res<viewer::SharedInstall>>,
+        Option<Res<viewer::SharedCatalog>>,
+        Option<Res<viewer_area::area_stream::AreaSwitches>>,
+    ),
+    mut bodies: Query<
+        (
+            Entity,
+            Option<&viewer_bodies::SkinnedBody>,
             Option<&viewer_bodies::Body>,
             Option<&viewer_bodies::NpcSpawner>,
             Option<&viewer_area::area_stream::move_points::NpcPlace>,
+            Option<&viewer_bodies::NpcPlacement>,
             Has<viewer_area::area_stream::HiddenAtSpawn>,
             &mut Visibility,
         ),
@@ -711,7 +733,6 @@ fn is_in_talk(
         HashSet<Entity>,
         HashMap<String, Option<u64>>,
         Option<(Option<String>, usize, HashSet<String>)>,
-            Option<&viewer_bodies::NpcPlacement>,
         bool,
         HashSet<String>,
         Option<(u64, u64)>,
@@ -837,6 +858,11 @@ fn is_in_talk(
         let quest_step_refs = pctx.quest_step_refs();
         let now_ms = g.world.now;
 
+        // Nobody new has come in, so who was out of sight is known.
+        let known = last
+            .as_ref()
+            .is_some_and(|(_, npcs, ..)| *npcs == g.npcs.len());
+        let was_out: Vec<bool> = g.npcs.iter().map(|n| n.phased_out).collect();
         for npc in &mut g.npcs {
             let is_companion = npc.record.contains(".companion.") || npc.name.contains("companion");
             let client_condition_result = install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
@@ -858,11 +884,6 @@ fn is_in_talk(
                 unlocked_contacts: &pctx.unlocked_contacts,
                 quest_steps: &quest_step_refs,
                 missions_phase: missions.phase(&npc.record, &log),
-        // Nobody new has come in, so who was out of sight is known.
-        let known = last
-            .as_ref()
-            .is_some_and(|(_, npcs, ..)| *npcs == g.npcs.len());
-        let was_out: Vec<bool> = g.npcs.iter().map(|n| n.phased_out).collect();
                 default_visible: true,
                 place: Some(npc.position),
                 now_ms,
@@ -870,6 +891,25 @@ fn is_in_talk(
             };
             npc.phased_out =
                 !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible;
+        }
+        if known && let Some(talk) = g.talk.as_ref() {
+            let plays = |npc: &viewer::Npc| -> Vec<String> {
+                let Some((install, catalog)) = install_ref.zip(catalog_ref) else {
+                    return vec![];
+                };
+                bodies
+                    .iter()
+                    .filter_map(|(_, _, _, _, place, placement, _, _)| place.zip(placement))
+                    .find(|(place, placement)| {
+                        place.0 == npc.position && placement.0.fqn == npc.record
+                    })
+                    .and_then(|(_, placement)| catalog.spawned_records(install, &placement.0).ok())
+                    .map(|records| records.into_iter().map(|(name, _)| name).collect())
+                    .unwrap_or_default()
+            };
+            if keep_cast_in_place(&mut g.npcs, &was_out, |npc| is_in_talk(talk, npc, plays)) {
+                *look_after_scene = true;
+            }
         }
         static PHASE_LOG_FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         if let Some(wanted) = PHASE_LOG_FILTER
@@ -892,25 +932,6 @@ fn is_in_talk(
                 .cloned()
                 .unwrap_or_else(|| name.to_string())
         };
-        if known && let Some(talk) = g.talk.as_ref() {
-            let plays = |npc: &viewer::Npc| -> Vec<String> {
-                let Some((install, catalog)) = install_ref.zip(catalog_ref) else {
-                    return vec![];
-                };
-                bodies
-                    .iter()
-                    .filter_map(|(_, _, _, _, place, placement, _, _)| place.zip(placement))
-                    .find(|(place, placement)| {
-                        place.0 == npc.position && placement.0.fqn == npc.record
-                    })
-                    .and_then(|(_, placement)| catalog.spawned_records(install, &placement.0).ok())
-                    .map(|records| records.into_iter().map(|(name, _)| name).collect())
-                    .unwrap_or_default()
-            };
-            if keep_cast_in_place(&mut g.npcs, &was_out, |npc| is_in_talk(talk, npc, plays)) {
-                *look_after_scene = true;
-            }
-        }
         let shown: HashSet<String> = g
             .npcs
             .iter()
@@ -1046,6 +1067,7 @@ fn is_in_talk(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
+            let mut states_now: HashMap<usize, String> = HashMap::new();
             for (entry_idx, entry) in pp.entries.iter().enumerate() {
                 let spawners = pp.spawners_of(entry_idx);
                 let own_state = swtor_world::placeables::rules::object_state(
@@ -1105,6 +1127,9 @@ fn is_in_talk(
                     ..Default::default()
                 };
                 let decision = swtor_world::phases::resolve_visibility(&input, overlay, rules);
+                if let Some(state) = &decision.dyn_state {
+                    states_now.insert(entry_idx, state.clone());
+                }
                 // A door standing open lets the player through.
                 let mut open = false;
                 let mut usable = decision.usable
@@ -1179,6 +1204,11 @@ fn is_in_talk(
                         Visibility::Hidden
                     });
                 }
+            }
+            if pp.states_now != states_now
+                && let Some(pp) = phased_placeables.as_deref_mut()
+            {
+                pp.states_now = states_now;
             }
         }
 
@@ -1408,36 +1438,6 @@ mod tests {
         assert!(hidden_copies(&npcs, &none).is_empty());
     }
 
-    fn mission(id: u64, class: bool) -> Mission {
-        Mission {
-            id,
-            class_quest: class,
-            marker: if class {
-                MarkerKind::Story
-            } else {
-                MarkerKind::Standard
-            },
-            ..Default::default()
-        }
-    }
-
-    fn talk(mission: usize, step: i64) -> Objective {
-        Objective {
-            mission,
-            step,
-            key: 7,
-            count: 1,
-        }
-    }
-
-    #[test]
-    fn the_npc_a_held_step_sends_you_to_carries_the_marker() {
-        let missions = [mission(10, true), mission(20, false)];
-        let at = |i: usize| missions.get(i);
-        let mut log = sim::quests::Log::default();
-        log.take(10);
-        log.set_step(10, 2);
-        // Its mission is at another step, or not held: no marker.
     /// The Esseles: using the console ends the step that shows Chief Engineer
     /// Salen and his people, just as the talk with him opens. A later step
     /// brings in a second copy of them.
@@ -1476,6 +1476,36 @@ mod tests {
         assert_eq!(out(&npcs), [false]);
     }
 
+    fn mission(id: u64, class: bool) -> Mission {
+        Mission {
+            id,
+            class_quest: class,
+            marker: if class {
+                MarkerKind::Story
+            } else {
+                MarkerKind::Standard
+            },
+            ..Default::default()
+        }
+    }
+
+    fn talk(mission: usize, step: i64) -> Objective {
+        Objective {
+            mission,
+            step,
+            key: 7,
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn the_npc_a_held_step_sends_you_to_carries_the_marker() {
+        let missions = [mission(10, true), mission(20, false)];
+        let at = |i: usize| missions.get(i);
+        let mut log = sim::quests::Log::default();
+        log.take(10);
+        log.set_step(10, 2);
+        // Its mission is at another step, or not held: no marker.
         assert_eq!(marker_for(&[talk(0, 3)], &[], at, &log), None);
         assert_eq!(marker_for(&[talk(1, 2)], &[], at, &log), None);
         assert_eq!(
