@@ -100,6 +100,9 @@ pub(crate) struct MapData {
     pub(crate) in_combat: bool,
     /// Whether the ship button offers to buy its perk instead of travelling.
     pub(crate) ship_upsell: bool,
+    /// The frame of the ship button's icon for the player's class: `agent`,
+    /// `bountyhunter`, `jedi`, `sith`, `smuggler` or `trooper`.
+    pub(crate) ship: &'static str,
 }
 
 /// What the player did that the host has to carry out.
