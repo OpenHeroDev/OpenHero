@@ -96,6 +96,13 @@ pub enum AudioCommand {
         target: Option<String>,
         is_cc: bool,
     },
+    /// A line of a conversation that is heard over the comlink, while the
+    /// player goes on playing. `line` is the conversation's name, a full stop
+    /// and the line's own name.
+    PlayTransmission {
+        line: String,
+        speaker: Option<String>,
+    },
 }
 
 /// Presentation commands for character animations, weapon draws, and morphs.

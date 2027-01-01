@@ -283,11 +283,10 @@ fn forget_stay(ran: &mut HashSet<(usize, &'static str, usize)>, volume: usize, s
     ran.retain(|(of, event, _)| *of != volume || script.event_named(event).is_some_and(runs_once));
 }
 
-/// Whether an action plays a conversation: one in person, an ambush or a holo
-/// transmission.
+/// Whether an action plays a conversation, in person or as an ambush. A
+/// transmission is a single line that the player only hears.
 pub fn is_conversation_action(a: &hydra::Action) -> bool {
-    (a.name.contains("Conversation") || a.name.eq_ignore_ascii_case("Play Transmission"))
-        && a.arg.starts_with("cnv.")
+    a.name.contains("Conversation") && a.arg.starts_with("cnv.")
 }
 
 /// Actions in blocks that each start at their own time, in seconds.

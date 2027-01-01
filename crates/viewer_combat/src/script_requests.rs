@@ -618,6 +618,18 @@ pub fn consume_hydra_commands(
                     owner: None,
                 });
             }
+            AudioCommand::PlayTransmission { line, speaker } => {
+                let Some((conversation, tag)) = viewer_talk::background::ambient_line(&line) else {
+                    continue;
+                };
+                let (unit, _) = resolve_hydra_actor_entity(&game, speaker.as_deref());
+                viewer_talk::background::ask(viewer_talk::background::SpeechAsk {
+                    conversation: conversation.to_string(),
+                    opening: viewer_talk::background::Opening::Transmission(tag),
+                    unit: unit.filter(|id| *id != PLAYER),
+                    target: speaker.map(|s| record_of(&s).to_string()),
+                });
+            }
             AudioCommand::PlayAmbient {
                 ambient,
                 target,

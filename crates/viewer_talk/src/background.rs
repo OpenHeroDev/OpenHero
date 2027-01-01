@@ -63,6 +63,9 @@ pub enum Opening {
     Tag(i64),
     /// This node alone.
     Line(i64),
+    /// As [`Opening::Tag`], and a speaker who is not here is heard over the
+    /// player's comlink.
+    Transmission(i64),
 }
 
 /// A talk that something in the world asked for.
@@ -231,7 +234,7 @@ fn opening_node<'a>(
 ) -> Option<&'a Node> {
     match opening {
         Opening::Line(id) => c.node(*id),
-        Opening::Tag(tag) => c.nodes.iter().find(|n| {
+        Opening::Tag(tag) | Opening::Transmission(tag) => c.nodes.iter().find(|n| {
             n.ambient_tag == Some(*tag)
                 && fmt_swtor::cnv::eval_condition(&n.condition, value) != Truth::False
         }),
@@ -488,6 +491,12 @@ pub fn speak_in_background(
         of_it.peek().is_some() && of_it.all(|n| n.phased_out)
     };
 
+    // Whoever speaks over the comlink is heard where the player stands.
+    let comlink = bodies
+        .iter()
+        .find(|(.., body, _)| body.is_some_and(|b| b.0 == PLAYER))
+        .map(|(own, ..)| own);
+
     // Those who are saying a line. Nobody says two at once.
     let mut busy: Vec<Entity> = speech
         .talks
@@ -503,6 +512,9 @@ pub fn speak_in_background(
     let mut talks = std::mem::take(&mut speech.talks);
     talks.retain_mut(|talk| {
         let bark = matches!(talk.ask.opening, Opening::Line(_));
+        let transmission = matches!(talk.ask.opening, Opening::Transmission(_));
+        // These two are also heard while their speaker fights or falls.
+        let amid_a_fight = bark || transmission;
         if let TalkStage::Reading(task) = &mut talk.stage {
             let Some(read) = finished(task) else {
                 return true;
@@ -528,7 +540,7 @@ pub fn speak_in_background(
                     }
                     if let Some(id) = unit {
                         let unit = game.world.unit(id)?;
-                        if !bark && (!unit.alive() || unit.in_combat) {
+                        if !amid_a_fight && (!unit.alive() || unit.in_combat) {
                             return None;
                         }
                     }
@@ -587,10 +599,12 @@ pub fn speak_in_background(
                             // A companion's line is never put on someone else.
                             named.filter(|_| {
                                 node.speaker == start.speaker
+                                    && !(transmission && record.is_some())
                                     && record.is_none_or(|r| !r.starts_with("npc.companion."))
                             })
                         })
                         .map(|s| s.who)
+                        .or_else(|| comlink.filter(|_| transmission))
                 })
             };
             if lines.is_empty() {
@@ -629,7 +643,7 @@ pub fn speak_in_background(
             }
             if let Some(body) = body {
                 let unit = game.world.unit(body.0)?;
-                if (was_alive && !unit.alive()) || (!bark && unit.in_combat) {
+                if (was_alive && !unit.alive()) || (!amid_a_fight && unit.in_combat) {
                     return None;
                 }
             }
@@ -666,7 +680,7 @@ pub fn speak_in_background(
             };
             let (node, speaker) = (*node, *speaker);
             *coming = None;
-            let Some(metres) = metres_to(speaker, !bark) else {
+            let Some(metres) = metres_to(speaker, !amid_a_fight) else {
                 return false;
             };
             if let Some(voice) = read.voice {
@@ -717,6 +731,7 @@ pub fn speak_in_background(
                 .get(speaker)
                 .ok()
                 .and_then(|(.., skinned)| skinned)
+                .filter(|_| Some(speaker) != comlink)
                 .map(|s| s.body_type.clone())
                 .unwrap_or_default();
             let (install, words, class) = (install.0.clone(), words.clone(), class.clone());
@@ -743,7 +758,7 @@ pub fn speak_in_background(
         // A bark's speaker is known by its unit.
         let mut spawners: Vec<String> = match waiting.ask.opening {
             Opening::Line(_) => Vec::new(),
-            Opening::Tag(_) => bodies
+            Opening::Tag(_) | Opening::Transmission(_) => bodies
                 .iter()
                 .filter(|(_, at, ..)| at.translation().distance(ear) < LEFT_BEHIND_METRES)
                 .filter_map(|(_, _, spawner, ..)| spawner)
@@ -846,6 +861,7 @@ mod tests {
         assert_eq!(at(Opening::Tag(77)), Some(5));
         assert_eq!(at(Opening::Tag(78)), None);
         assert_eq!(at(Opening::Line(1)), Some(1));
+        assert_eq!(at(Opening::Transmission(77)), Some(5));
     }
 
     #[test]

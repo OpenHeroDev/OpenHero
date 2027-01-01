@@ -1344,7 +1344,7 @@ pub fn run(world: &mut World) {
                         }
                     }
                 }
-                "play conversation" | "play ambush conversation" | "play transmission" => {
+                "play conversation" | "play ambush conversation" => {
                     let subj = resolved_subj.as_deref().or(raw_subj);
                     play_conversation_action(
                         world,
@@ -1353,6 +1353,12 @@ pub fn run(world: &mut World) {
                         thread.talk_object.as_deref(),
                     );
                 }
+                // A transmission names one line of a conversation. It is heard
+                // over the comlink, and the player goes on playing.
+                "play transmission" => queues::push_audio(queues::AudioCommand::PlayTransmission {
+                    line: action.arg.trim().to_string(),
+                    speaker: resolved_subj,
+                }),
                 "set active" | "activate" | "spawn" => {
                     let target = resolved_subj
                         .as_deref()
