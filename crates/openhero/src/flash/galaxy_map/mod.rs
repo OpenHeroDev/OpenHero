@@ -98,9 +98,6 @@ impl Parts {
         if let Some(name) = MOVIES.iter().find(|name| library.root(name).is_none()) {
             return Err(format!("{name} could not be read"));
         }
-        for part in library.left_out() {
-            debug!("galaxy map: not drawn or played as the movie asks: {part}");
-        }
         let fonts = game
             .font_library_arc()
             .ok_or_else(|| "the font library is missing".to_string())

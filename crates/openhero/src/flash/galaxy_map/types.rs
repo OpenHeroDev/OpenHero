@@ -221,7 +221,9 @@ pub(crate) enum DrawOp {
     },
     /// What follows is drawn on an empty layer of its own, up to the matching
     /// [`DrawOp::EndLayer`].
-    BeginLayer { area: Rect },
+    BeginLayer {
+        area: Rect,
+    },
     /// The layer gets its filters in order, then the colour change, then is
     /// blended with what is below it. `scale` is physical pixels for each of
     /// the filters' pixels.

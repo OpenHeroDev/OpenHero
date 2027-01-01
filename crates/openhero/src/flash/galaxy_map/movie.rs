@@ -44,7 +44,7 @@ pub(super) fn log_once(message: &str) {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let Ok(mut seen) = SEEN.lock() else { return };
     if seen.get_or_insert_default().insert(message.to_string()) {
-        eprintln!("galaxy map: {message}");
+        bevy::log::warn!("galaxy map: {message}");
     }
 }
 

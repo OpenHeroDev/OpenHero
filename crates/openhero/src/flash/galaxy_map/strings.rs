@@ -140,16 +140,27 @@ impl MapStrings {
 
     /// The largest unit of a length of time, such as `20m`.
     pub(super) fn timer(&self, seconds: u64) -> String {
+        self.time_in_units(seconds, 1)
+    }
+
+    /// The time in a tooltip, which has a second unit in the last ten minutes.
+    pub(super) fn tooltip_timer(&self, seconds: u64) -> String {
+        self.time_in_units(seconds, if seconds < 601 { 2 } else { 1 })
+    }
+
+    /// The largest `count` units of a time that are not zero.
+    fn time_in_units(&self, seconds: u64, count: usize) -> String {
         let units = [
             seconds / 86_400,
             seconds / 3_600 % 24,
             seconds / 60 % 60,
             seconds % 60,
         ];
-        let first = units.iter().position(|n| *n > 0);
-        let shown: [String; 4] = std::array::from_fn(|i| {
-            let n = if Some(i) == first { units[i] } else { 0 };
-            n.to_string()
+        let mut left = count;
+        let shown = units.map(|n| {
+            let show = n > 0 && left > 0;
+            left -= usize::from(show);
+            if show { n.to_string() } else { "0".into() }
         });
         let shown: [&str; 4] = std::array::from_fn(|i| shown[i].as_str());
         // The units that are not shown leave their spaces behind.
@@ -290,6 +301,8 @@ mod tests {
         assert_eq!(strings.timer(3_661), "1h");
         assert_eq!(strings.timer(2 * 86_400 + 5), "2d");
         assert_eq!(strings.timer(9), "9s");
+        assert_eq!(strings.tooltip_timer(125), "2m 5s");
+        assert_eq!(strings.tooltip_timer(1_205), "20m");
         assert_eq!(strings.timer(0), "");
     }
 

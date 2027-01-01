@@ -435,32 +435,6 @@ impl GalaxyWindow {
         })
     }
 
-    /// Shows a place as if the pointer were over it, for a mission that the
-    /// pointer is over in the mission tracker. `area` is the id of the place
-    /// or of one of its landing zones. `None` takes the pointer off every
-    /// place, which also hides the tooltip.
-    ///
-    /// The look stays until the next `None`, or until the real pointer comes
-    /// to the place and leaves it.
-    pub(crate) fn highlight(&mut self, area: Option<u64>) {
-        let Some(area) = area else {
-            for place in &mut self.places {
-                place
-                    .look
-                    .button
-                    .pointer(&mut self.scene, PointerEvent::RollOut);
-            }
-            return;
-        };
-        if self.close {
-            return;
-        }
-        let index = self.place_with(area);
-        if let Some(place) = index.and_then(|index| self.places.get_mut(index)) {
-            place.look.button.highlight(&mut self.scene);
-        }
-    }
-
     pub(crate) fn input(&mut self, input: MapInput) {
         match input {
             MapInput::Move(at) => {

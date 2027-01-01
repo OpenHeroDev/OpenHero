@@ -1401,7 +1401,7 @@ impl Ink {
     fn cover(&self) -> Vec<f32> {
         let mut out = Vec::with_capacity(self.width * self.height);
         for row in self.change.chunks_exact(self.width + 2) {
-            let mut sum = 0.0;
+            let mut sum = 0.0f32;
             for change in &row[..self.width] {
                 sum += change;
                 out.push(sum.abs().min(1.0));

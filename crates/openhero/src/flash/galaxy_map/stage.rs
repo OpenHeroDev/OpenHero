@@ -175,6 +175,7 @@ impl Stage {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn exists(&self, clip: ClipId) -> bool {
         self.index(clip).is_some()
     }
@@ -210,6 +211,7 @@ impl Stage {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn stop(&mut self, clip: ClipId) {
         if let Some(index) = self.index(clip) {
             self.world.set_playing(index, false);

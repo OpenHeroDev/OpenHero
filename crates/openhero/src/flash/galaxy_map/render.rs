@@ -1118,6 +1118,7 @@ impl<'a> Planner<'a> {
             }
         }
         let at = Affine2::from_scale_angle_translation(area.size(), 0.0, area.min);
+        let level = canvas.level;
         self.push(
             canvas,
             pipe,

@@ -1715,6 +1715,8 @@ mod tests {
         // Every picture, movie and travel script the table names is there.
         let mut missing = Vec::new();
         for p in &map.planets {
+            // The window loads only this movie for the close view.
+            assert_eq!(p.movie, "bwaui_gmpoi_test", "{}", p.name);
             let picture = format!("/resources/gfx/galaxymap/{}.dds", p.image.to_lowercase());
             if install.locate(&picture).is_none() {
                 missing.push(format!("{} picture {picture}", p.name));
@@ -1889,6 +1891,11 @@ mod tests {
                 zone: Some(tython_zone)
             }
         );
+        let planet = window.draw().ops.iter().any(|op| {
+            matches!(op, galaxy_map::types::DrawOp::Pixels { pixels, .. }
+                if (pixels.width, pixels.height) == (1024, 1024))
+        });
+        assert!(planet, "the close view shows the planet");
         shot(&mut window, "tython");
         assert_eq!(
             press(&mut window, MapTargetId::Travel),

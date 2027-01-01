@@ -627,19 +627,6 @@ impl Button {
         }
     }
 
-    /// Shows the look and makes the sound of a pointer over the button, without
-    /// its tooltip. Nothing changes on a button that is off.
-    pub(super) fn highlight(&mut self, scene: &mut Scene) {
-        self.over = true;
-        if self.disabled {
-            return;
-        }
-        self.update_art(scene);
-        if let Some(sound) = self.sounds.roll_over {
-            scene.sound(sound);
-        }
-    }
-
     /// Forgets the pointer, for a button that stops taking it.
     pub(super) fn forget_pointer(&mut self, scene: &mut Scene) {
         self.over = false;

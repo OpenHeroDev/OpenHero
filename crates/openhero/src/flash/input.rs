@@ -964,9 +964,11 @@ pub(super) fn map_pointer(
     windows: Query<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>,
     mut map: ResMut<MapWindow>,
     mut held: Local<bool>,
+    mut turned: Local<f32>,
 ) {
     if !map.is_open() {
         *held = false;
+        *turned = 0.0;
         return;
     }
     let at = windows
@@ -978,7 +980,7 @@ pub(super) fn map_pointer(
     let inputs = map_inputs(
         at,
         &hand.buttons(),
-        hand.scroll().delta.y,
+        whole_notches(&hand.scroll(), &mut turned),
         game.hud_pointer,
         hand.on_map_part(),
         &mut held,
@@ -987,6 +989,24 @@ pub(super) fn map_pointer(
         map.input(input);
     }
     game.hud_pointer = true;
+}
+
+/// The whole wheel notches in this frame's scrolling. Touchpads and fine wheels
+/// send pixels or parts of a notch, and `left` keeps what does not yet make a
+/// whole one. 100 pixels are a notch, as for the camera.
+fn whole_notches(scroll: &bevy::input::mouse::AccumulatedMouseScroll, left: &mut f32) -> f32 {
+    let step = match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
+    };
+    // Turning back starts again.
+    if step * *left < 0.0 {
+        *left = 0.0;
+    }
+    *left += step;
+    let whole = left.trunc();
+    *left -= whole;
+    whole
 }
 
 /// What the galaxy map hears of the pointer at `at` in this frame. `taken` says
@@ -1764,6 +1784,23 @@ mod tests {
             mapper.press(input::Source::Pad(*b));
         }
         take_window_presses(&mut mapper.finish(0.016))
+    }
+
+    #[test]
+    fn parts_of_a_notch_add_up() {
+        use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+        let scroll = |unit, y| AccumulatedMouseScroll {
+            unit,
+            delta: Vec2::new(0.0, y),
+        };
+        let mut left = 0.0;
+        let pixels = scroll(MouseScrollUnit::Pixel, 60.0);
+        assert_eq!(whole_notches(&pixels, &mut left), 0.0);
+        assert_eq!(whole_notches(&pixels, &mut left), 1.0);
+        // Turning back does not use up what was left.
+        let back = scroll(MouseScrollUnit::Line, -1.0);
+        assert_eq!(whole_notches(&back, &mut left), -1.0);
+        assert_eq!(left, 0.0);
     }
 
     #[test]

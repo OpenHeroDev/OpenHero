@@ -133,7 +133,7 @@ fn event_tooltip(strings: &MapStrings, event: &EventInfo) -> String {
     }));
     let time = if event.seconds_left > 0 {
         let label = escape(&strings.with(Line::TimeRemaining, &[""]));
-        let time = strings.timer(event.seconds_left);
+        let time = strings.tooltip_timer(event.seconds_left);
         format!("<font color=\"{WHITE}\">{label}</font> {time}\n")
     } else {
         String::new()
@@ -165,6 +165,11 @@ pub(super) struct PlanetView {
     list: Option<List>,
     /// The clip of each row that takes the pointer.
     rows: Vec<Option<ClikButton>>,
+}
+
+/// The address of a place's picture, from the bare name in the game's table.
+fn picture_address(name: &str) -> String {
+    format!("img://gfx/galaxymap/{name}.dds")
 }
 
 impl PlanetView {
@@ -213,7 +218,7 @@ impl PlanetView {
                 view.make_zones(scene, holder);
             }
             if let Some(holder) = scene.find(content, "mc_imageContainerMC")
-                && let Some(pixels) = (scene.pictures)(&info.image)
+                && let Some(pixels) = (scene.pictures)(&picture_address(&info.image))
             {
                 let size = Vec2::splat(PICTURE_SIZE);
                 scene.stage.attach_pixels(holder, "image", pixels, size);
