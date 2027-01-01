@@ -59,8 +59,14 @@ Interface Editor and F10 Preferences.
 **Swapping keys.** You can give an action a key or a button that another action
 uses. The two actions then swap, so the other action gets the old key, and the
 Key Bindings tab tells you so. If there was no old key, the other action loses
-its key. The B button can be used for everything except a quickbar slot, because
-it ends the change of buttons in the ability wheel.
+its key. The A and B buttons can be used for everything except a quickbar slot,
+because they save or throw away the change of buttons in the ability wheel.
+
+**Press or hold.** A gamepad button can do one thing when you press it and another
+when you hold it. When you choose a button on the Key Bindings tab, hold it for half a
+second. The game then asks whether you mean a hold or a press. A button for an action
+that lasts while you hold it, such as Attack, Block or Sprint, has no room for a second
+action.
 
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
@@ -244,7 +250,8 @@ nothing, the middle shows the button that opens the edit mode.
 To edit the wheel, open it and click the right stick. With a mouse, click the
 mouse wheel. The wheel then stays open without its key.
 
-- The right stick, the D-pad or the mouse choose a place.
+- Either stick, the D-pad or the mouse choose a place. If one of the sticks drifts, it
+  does not disturb the other one. Your character stands still meanwhile.
 - X picks up what stands there. Press X at another place to swap the two. With a
   mouse that is the left button.
 - A saves the new order, and so does Enter.
@@ -257,18 +264,21 @@ to Q12 if that quick key has no gamepad button, or while you use the mouse and
 the keyboard. Every loadout keeps its own order.
 
 To change the buttons of the quick keys, press Y in the edit mode. Choose an
-ability with the right stick, and press the gamepad button that you want for it.
-The game saves the button at once, and the Key Bindings tab in Preferences shows
-it too. If another action uses the button already, the game asks you first:
+ability with a stick, and press the gamepad button that you want for it. If nothing
+uses that button yet, the quick key gets it at once. The game asks you first if
+another action uses the button already, or if you hold the button for half a second:
 
-- A swaps the two buttons.
+- A puts the quick key on a press of the button. If another action had the button, it
+  gets the quick key's old one.
 - X puts the quick key on a hold of the button. A tap of the button keeps its
   old action. A button for an action that you hold, such as Attack or Block, has
   no room for this.
 - B changes nothing.
 
-B then goes back to the order of the wheel, and Start leaves the edit mode. So
-neither of them can be the button of a quick key here.
+When you are done, A saves the new buttons, and the Key Bindings tab in Preferences
+shows them too. B goes back to the order of the wheel without the new buttons, and
+Start leaves the edit mode without them. So neither A nor B can be the button of a
+quick key. They can be the button of every other action.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same

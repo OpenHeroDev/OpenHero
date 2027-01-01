@@ -10,6 +10,7 @@ use flash_hud::Value;
 use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
 use input::options::{self as opts, CombatStyle, Gameplay, KEYBOARD, PAD, SubtitleStyle};
 use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
+use openhero_state::menu_pad::ButtonChanges;
 use viewer::display::{Display, DisplayMode};
 use viewer_combat::combat_input::quick_key_place;
 
@@ -1098,6 +1099,9 @@ pub(crate) struct KeyBindCapture {
     pub profile: KeyBindProfileKind,
     pub action: Action,
     pub slot: usize,
+    /// The press of a gamepad button that the player held down for longer. The
+    /// game asks whether the action gets a hold of the button or a press of it.
+    pub held: Option<Binding>,
 }
 
 fn sorted_bindings_for_action(profile: &Profile, action: Action) -> Vec<Binding> {
@@ -1318,21 +1322,120 @@ pub(crate) fn capture_pad_chord(
     (!modifier || binding.when != Modifiers::NONE).then_some(binding)
 }
 
+/// The bumpers and triggers that are down on any of the gamepads.
+pub(crate) fn held_on<'a>(pads: impl IntoIterator<Item = &'a Gamepad>) -> Modifiers {
+    let pads: Vec<_> = pads.into_iter().collect();
+    let down = |button| pads.iter().any(|pad| pad.pressed(button));
+    Modifiers {
+        lt: down(GamepadButton::LeftTrigger2),
+        rt: down(GamepadButton::RightTrigger2),
+        lb: down(GamepadButton::LeftTrigger),
+        rb: down(GamepadButton::RightTrigger),
+    }
+}
+
+/// How long the player holds a gamepad button for an action before the game
+/// asks whether a hold or a press is meant, in seconds.
+pub(crate) const ASKS_AFTER: f32 = 0.5;
+
+/// A gamepad button that the player gave to an action.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Caught {
+    /// The press of the button, with what was held for it.
+    pub press: Binding,
+    /// The button was down for [`ASKS_AFTER`], so a hold can be meant.
+    pub long: bool,
+}
+
+/// Waits for the gamepad button that the player gives to an action. A button
+/// counts when it comes up, or as soon as it has been down for [`ASKS_AFTER`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PadCatch {
+    down: Option<PadDown>,
+}
+
+#[derive(Debug, Clone)]
+struct PadDown {
+    button: GamepadButton,
+    /// `None` for a bumper or a trigger that is used for chords and was
+    /// pressed by itself. The player may hold it for another button, so it
+    /// only counts when it comes up.
+    press: Option<Binding>,
+    seconds: f32,
+}
+
+impl PadCatch {
+    /// Works out one frame. `held` is what is down now, and `seconds` the time
+    /// since the last frame.
+    pub(crate) fn step(
+        &mut self,
+        changes: &ButtonChanges,
+        held: Modifiers,
+        profile: &Profile,
+        seconds: f32,
+    ) -> Option<Caught> {
+        let pressed = changes.down.iter();
+        let pressed = pressed.map(|b| (*b, capture_pad_chord(profile, *b, held)));
+        // A bumper that goes down together with another button is held for it.
+        if let Some((button, press)) = pressed.max_by_key(|(_, press)| press.is_some()) {
+            self.down = Some(PadDown {
+                button,
+                press,
+                seconds: 0.0,
+            });
+        } else if let Some(down) = &mut self.down {
+            down.seconds += seconds;
+        }
+        let down = self.down.as_ref()?;
+        let long = down.seconds >= ASKS_AFTER;
+        let up = changes.up.contains(&down.button);
+        if !up && !(long && down.press.is_some()) {
+            return None;
+        }
+        let down = self.down.take()?;
+        let alone = || capture_pad_binding(down.button, Modifiers::NONE);
+        let press = down.press.or_else(alone)?;
+        Some(Caught { press, long })
+    }
+}
+
+/// The hold of the button that `press` is a press of, for `action`. A press of
+/// it can start another action that lasts for as long as the button is down.
+/// That leaves no room for a hold, and the error names that action.
+pub(crate) fn hold_for(
+    profile: &Profile,
+    action: Action,
+    press: &Binding,
+) -> Result<Binding, Action> {
+    match profile.binds.get(press) {
+        Some(other) if *other != action && other.lasts() => Err(*other),
+        _ => press.held().ok_or(action),
+    }
+}
+
 /// Why `action` cannot have `binding`.
 fn refusal(binding: &Binding, action: Action) -> Option<String> {
     if binding.source == Source::Key("Escape".to_string()) && binding.when == Modifiers::default() {
         return Some("Escape is reserved for closing menus.".to_string());
     }
-    // In the ability wheel's edit mode this button ends the change of a quick
-    // key's button, so it cannot be given to one there, and here neither.
-    let back = symbols::back_button();
+    // In the ability wheel's edit mode these two buttons save or throw away
+    // the quick keys' buttons. They cannot be given to a quick key there, and
+    // here neither.
     let (Source::Pad(button) | Source::PadHold(button)) = &binding.source else {
         return None;
     };
-    (*button == back && matches!(action, Action::Slot { .. })).then(|| {
-        let name = symbols::source_name(&Source::Pad(back));
-        format!("{name} cannot be the button of a quickbar slot.")
-    })
+    (SAVE_AND_BACK.contains(button) && matches!(action, Action::Slot { .. }))
+        .then(|| format!("A quickbar slot cannot have {}.", save_or_back()))
+}
+
+/// The two gamepad buttons that no quick key can have.
+const SAVE_AND_BACK: [PadButton; 2] = [PadButton::South, PadButton::East];
+
+/// What they are called, such as "A or B".
+pub(crate) fn save_or_back() -> String {
+    SAVE_AND_BACK
+        .map(|button| symbols::source_name(&Source::Pad(button)))
+        .join(" or ")
 }
 
 /// What a new binding changed.
@@ -1365,6 +1468,16 @@ pub(crate) fn rebind(
     }
     if let Some(old) = old {
         profile.binds.remove(old);
+    }
+    // An action that moves to the hold of its own button gives up the press.
+    if let Source::PadHold(button) = new.source {
+        let press = Binding {
+            source: Source::Pad(button),
+            when: new.when,
+        };
+        if profile.binds.get(&press) == Some(&action) {
+            profile.binds.remove(&press);
+        }
     }
     // A key that the player picks does that and nothing besides.
     let besides = match &new.source {
@@ -1682,7 +1795,97 @@ mod tests {
     }
 
     #[test]
-    fn two_buttons_swap_and_the_back_button_goes_to_no_quick_key() {
+    fn a_button_counts_when_it_comes_up_or_when_it_was_down_for_longer() {
+        use GamepadButton as B;
+        let mut pad = opts::defaults(CombatStyle::Action).1;
+        pad.chord_triggers = Modifiers::LB;
+        let mut catch = PadCatch::default();
+        // The buttons that go down and up, whether LB is down, and the time.
+        let mut frame = |down: &[B], up: &[B], lb, seconds| {
+            let (down, up) = (down.to_vec(), up.to_vec());
+            let held = Modifiers {
+                lb,
+                ..Modifiers::NONE
+            };
+            catch.step(&ButtonChanges { down, up }, held, &pad, seconds)
+        };
+        let caught = |button, lb, long| {
+            let when = Modifiers {
+                lb,
+                ..Modifiers::NONE
+            };
+            let press = capture_pad_binding(button, when).unwrap();
+            Some(Caught { press, long })
+        };
+        // The press that began the wait comes up first.
+        assert_eq!(frame(&[], &[B::South], false, 0.1), None);
+        // A short press, also within one frame.
+        assert_eq!(frame(&[B::West], &[], false, 0.1), None);
+        assert_eq!(frame(&[], &[], false, 0.2), None);
+        let short = caught(B::West, false, false);
+        assert_eq!(frame(&[], &[B::West], false, 0.1), short);
+        assert_eq!(frame(&[B::West], &[B::West], false, 0.1), short);
+        // A longer one counts while the button is still down, and only once.
+        assert_eq!(frame(&[B::West], &[], false, 0.1), None);
+        assert_eq!(frame(&[], &[], false, 0.4), None);
+        assert_eq!(frame(&[], &[], false, 0.2), caught(B::West, false, true));
+        assert_eq!(frame(&[], &[], false, 1.0), None);
+        assert_eq!(frame(&[], &[B::West], false, 0.1), None);
+        // LB can be held for another button for as long as the player likes.
+        assert_eq!(frame(&[B::LeftTrigger], &[], true, 0.1), None);
+        assert_eq!(frame(&[], &[], true, 2.0), None);
+        assert_eq!(frame(&[B::North], &[], true, 0.1), None);
+        let chord = caught(B::North, true, false);
+        assert_eq!(frame(&[], &[B::North], true, 0.1), chord);
+        assert_eq!(frame(&[], &[B::LeftTrigger], false, 0.1), None);
+        // By itself it counts when it comes up.
+        for (seconds, long) in [(0.1, false), (0.8, true)] {
+            assert_eq!(frame(&[B::LeftTrigger], &[], true, 0.1), None);
+            assert_eq!(frame(&[], &[], true, seconds), None);
+            let alone = caught(B::LeftTrigger, false, long);
+            assert_eq!(frame(&[], &[B::LeftTrigger], false, 0.0), alone);
+        }
+        // Both in one frame are a chord.
+        let both = [B::North, B::LeftTrigger];
+        assert_eq!(frame(&both, &[], true, 0.1), None);
+        assert_eq!(frame(&[], &both, false, 0.1), chord);
+    }
+
+    #[test]
+    fn an_action_moves_to_the_hold_of_its_button_and_the_press_is_free() {
+        let mut pad = opts::defaults(CombatStyle::Action).1;
+        pad.binds.clear();
+        let bumper = pad_tap(PadButton::RightBumper);
+        let hold = bumper.held().unwrap();
+        pad.binds.insert(bumper.clone(), Action::AbilityWheel);
+        // The wheel stays open while its button is down, so its own press
+        // would leave no room for the hold. Both keys of the row do the same.
+        for slot in [0, 1] {
+            let mut pad = pad.clone();
+            assert_eq!(
+                hold_for(&pad, Action::AbilityWheel, &bumper).as_ref(),
+                Ok(&hold)
+            );
+            let note = assign_keybind(&mut pad, Action::AbilityWheel, slot, hold.clone());
+            assert_eq!(note, None);
+            assert_eq!(pad.binds.len(), 1);
+            assert_eq!(pad.binds.get(&hold), Some(&Action::AbilityWheel));
+            // The press can have another action, and the hold stays.
+            let dodges = assign_keybind(&mut pad, Action::Dodge, 0, bumper.clone());
+            assert_eq!(dodges, None);
+            assert_eq!(pad.binds.len(), 2);
+            // One that lasts for as long as the button is down needs it alone.
+            assert_eq!(hold_for(&pad, Action::Jump, &bumper).as_ref(), Ok(&hold));
+            let note = assign_keybind(&mut pad, Action::Block, 0, bumper.clone());
+            assert!(note.is_some());
+            assert_eq!(pad.binds.len(), 1);
+            let other = Err(Action::Block);
+            assert_eq!(hold_for(&pad, Action::Jump, &bumper), other);
+        }
+    }
+
+    #[test]
+    fn two_buttons_swap_and_a_and_b_go_to_no_quick_key() {
         let quick = |slot| Action::Slot { bar: 0, slot };
         let mut pad = opts::defaults(CombatStyle::Action).1;
         pad.binds.clear();
@@ -1695,13 +1898,14 @@ mod tests {
         assert!(note.contains("Quickbar Slot 2 uses X now."), "{note}");
         assert_eq!(pad.binds[&y], quick(0));
         assert_eq!(pad.binds[&x], quick(1));
-        // B is for everything except a quick key, also with a button held.
+        // A and B are for everything except a quick key, also with a button held.
         let before = pad.clone();
         let mut chord = b.clone();
         chord.when = Modifiers::LB;
-        for binding in [b.clone(), chord, b.held().unwrap()] {
+        let a = pad_tap(PadButton::South);
+        for binding in [b.clone(), chord, b.held().unwrap(), a] {
             let note = assign_keybind(&mut pad, quick(1), 0, binding).unwrap();
-            assert_eq!(note, "B cannot be the button of a quickbar slot.");
+            assert_eq!(note, "A quickbar slot cannot have A or B.");
             assert!(profiles_equal(&pad, &before));
         }
         // Dodge takes a quick key's button. That one does not get B for it.
@@ -1710,7 +1914,7 @@ mod tests {
             note.contains("X was unbound from Quickbar Slot 2."),
             "{note}"
         );
-        assert!(note.contains("B cannot be"), "{note}");
+        assert!(note.contains("cannot have A or B"), "{note}");
         assert_eq!(pad.binds.len(), 2);
         assert_eq!(pad.binds[&x], Action::Dodge);
         // Any other action gets B.

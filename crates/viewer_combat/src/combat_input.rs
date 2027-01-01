@@ -229,9 +229,16 @@ pub fn read_input(
             g.mapper.release(Source::Pad(*button));
         }
     }
+    // In the ability wheel's edit mode both sticks choose a place, so the
+    // character stands still.
+    let walk = if g.wheel_places.editing {
+        Vec2::ZERO
+    } else {
+        pad.left_stick
+    };
     for (axis, travel) in [
-        (PadAxis::LeftX, pad.left_stick.x),
-        (PadAxis::LeftY, pad.left_stick.y),
+        (PadAxis::LeftX, walk.x),
+        (PadAxis::LeftY, walk.y),
         (PadAxis::RightX, pad.right_stick.x),
         // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
         (PadAxis::RightY, -pad.right_stick.y),

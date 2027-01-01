@@ -280,7 +280,8 @@ impl Scene<'_> {
         }
         match self.wheel {
             Some(Editing::Order { carries, turns }) => {
-                say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
+                let steps = [Symbol::DPad(None), Symbol::LeftStick, Symbol::RightStick];
+                say(&steps, "Choose".into());
                 let second = if carries { "Put down" } else { "Pick up" };
                 say(&[button(Role::Second)], second.into());
                 if turns {
@@ -294,13 +295,15 @@ impl Scene<'_> {
                 return out;
             }
             Some(Editing::Buttons) => {
-                say(&[Symbol::RightStick], "Choose".into());
-                say(&[button(Role::Back)], "Back".into());
-                say(&[button(Role::Start)], "Leave".into());
+                say(&[Symbol::LeftStick, Symbol::RightStick], "Choose".into());
+                say(&[button(Role::Accept)], "Save buttons".into());
+                say(&[button(Role::Back)], "Back without saving".into());
+                say(&[button(Role::Start)], "Leave without saving".into());
                 return out;
             }
-            Some(Editing::InUse { hold }) => {
-                say(&[button(Role::Accept)], "Accept".into());
+            Some(Editing::Asks { free, hold }) => {
+                let press = if free { "Use a press" } else { "Accept" };
+                say(&[button(Role::Accept)], press.into());
                 if hold {
                     say(&[button(Role::Second)], "Use a hold".into());
                 }
@@ -1366,7 +1369,7 @@ mod tests {
         };
         for (carries, x) in [(false, "X Pick up"), (true, "X Put down")] {
             let all = [
-                "D-pad+Stick Choose",
+                "D-pad+Left stick+Stick Choose",
                 x,
                 "LB+RB Turn the wheel",
                 "Y Change buttons",
@@ -1375,11 +1378,19 @@ mod tests {
             ];
             assert_eq!(shown(Editing::Order { carries, turns }), all);
         }
-        let buttons = ["Stick Choose", "B Back", "Menu Leave"];
+        let buttons = [
+            "Left stick+Stick Choose",
+            "A Save buttons",
+            "B Back without saving",
+            "Menu Leave without saving",
+        ];
         assert_eq!(shown(Editing::Buttons), buttons);
-        let asks = ["A Accept", "X Use a hold", "B Cancel"];
-        assert_eq!(shown(Editing::InUse { hold: true }), asks);
-        assert_eq!(shown(Editing::InUse { hold: false }), [asks[0], asks[2]]);
+        for (free, accept) in [(false, "A Accept"), (true, "A Use a press")] {
+            let asks = [accept, "X Use a hold", "B Cancel"];
+            assert_eq!(shown(Editing::Asks { free, hold: true }), asks);
+            let asks = [accept, "B Cancel"];
+            assert_eq!(shown(Editing::Asks { free, hold: false }), asks);
+        }
     }
 
     #[test]

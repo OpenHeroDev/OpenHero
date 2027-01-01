@@ -70,6 +70,9 @@ pub struct Wheel {
     /// What the player let go on: the entry, and its item if it holds any.
     /// Whoever uses it takes it out.
     pub chosen: Option<(usize, Option<usize>)>,
+    /// The lit entry stays lit when a stick at rest puts the pointer back in
+    /// the middle. Opening or closing the wheel switches this off.
+    pub stays_lit: bool,
     /// The pointer is out on the rim.
     on_rim: bool,
     /// The first item the rim shows.
@@ -271,8 +274,22 @@ impl Wheel {
         if self.rested >= rest {
             self.by_stick = false;
             self.pointer = [0.0; 2];
-            self.aim();
+            if !self.stays_lit {
+                self.aim();
+            }
         }
+    }
+
+    /// Lights an entry that the ring shows, with the pointer in the middle. It
+    /// stays lit until the pointer moves.
+    pub fn choose(&mut self, entry: usize) {
+        if !self.open || self.place_of(entry).is_none() {
+            return;
+        }
+        self.pointer = [0.0; 2];
+        self.by_stick = false;
+        self.pushed = false;
+        self.light(Some(entry));
     }
 
     /// The mouse wheel. It steps through the lit entry's items if it holds
@@ -729,6 +746,36 @@ mod tests {
         w.stick(0.0, 0.0);
         w.tick(10.0);
         assert_eq!(w.lit, Some(2));
+    }
+
+    #[test]
+    fn a_wheel_can_keep_its_entry_lit_with_the_pointer_in_the_middle() {
+        let mut w = Wheel::default();
+        w.set_entries(vec![12], vec![0; 12]);
+        w.open();
+        w.stays_lit = true;
+        w.stick(1.0, 0.0);
+        let lit = w.lit;
+        assert!(lit.is_some());
+        w.stick(0.0, 0.0);
+        w.tick(STICK_REST_SECS);
+        assert_eq!((w.pointer, w.lit), ([0.0; 2], lit));
+        // A step to another entry does not move the pointer either.
+        w.choose(7);
+        w.tick(10.0);
+        assert_eq!((w.pointer, w.lit), ([0.0; 2], Some(7)));
+        // The ring does not have this one.
+        w.choose(12);
+        assert_eq!(w.lit, Some(7));
+        // The stick and the mouse take over from there.
+        w.stick(1.0, 0.0);
+        assert_eq!(w.lit, lit);
+        w.choose(7);
+        w.point(0.01, 0.0);
+        assert_eq!(w.lit, None);
+        w.release();
+        w.open();
+        assert!(!w.stays_lit);
     }
 
     #[test]

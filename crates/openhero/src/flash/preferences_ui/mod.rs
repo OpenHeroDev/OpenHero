@@ -24,8 +24,9 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::options::OptionControlKind;
-use input::Modifiers;
+use input::Binding;
 use input::options::{self as opts, WantedSize};
+use openhero_state::menu_pad::ButtonChanges;
 use viewer::display::Display;
 
 use crate::Game;
@@ -46,11 +47,11 @@ use super::window_frame::{
 use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
-    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PadCatch, PreferencesDraft,
     PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
-    capture_key_binding, capture_mouse_binding, capture_pad_chord, clear_keybind_slot,
-    dispatch_custom_option_change, reset_action_to_default, sidebar_items, start_cancels,
-    window_mode_from_name, window_mode_name,
+    capture_key_binding, capture_mouse_binding, clear_keybind_slot, dispatch_custom_option_change,
+    held_on, reset_action_to_default, sidebar_items, start_cancels, window_mode_from_name,
+    window_mode_name,
 };
 
 /// Custom Flash menu ID for the Preferences window.
@@ -94,10 +95,18 @@ pub(super) fn default_question() -> String {
     format!("{PREFERENCES_ID}/default")
 }
 
-/// What is open above the page. Only one of the two can be open.
+/// So is the question whether a button's hold or its press is meant.
+pub(super) fn hold_question() -> String {
+    format!("{PREFERENCES_ID}/hold")
+}
+
+/// What is open above the page. Only one of them can be open.
 fn above(state: &PreferencesState) -> Option<OpenWindow> {
     if state.confirm_default {
         return Some(OpenWindow::question(&default_question()));
+    }
+    if state.held_button().is_some() {
+        return Some(OpenWindow::question(&hold_question()));
     }
     let id = state.open_dropdown.as_ref()?;
     Some(OpenWindow::new(&dropdown_window(id)).layer(Layer::List))
@@ -292,6 +301,8 @@ pub(crate) struct PreferencesState {
     pub open_dropdown: Option<DropdownId>,
     pub confirm_default: bool,
     pub capture: Option<KeyBindCapture>,
+    /// The gamepad button that the player holds down for it.
+    pub catch: PadCatch,
     pub keybind_warning: Option<String>,
     pub active_slider: Option<SliderId>,
     pub drawn: u64,
@@ -305,7 +316,19 @@ impl PreferencesState {
     /// Whether the window waits for a new binding, and if so, whether the
     /// Start button leaves that.
     pub(crate) fn waits_for_binding(&self) -> Option<bool> {
-        self.capture.as_ref().map(start_cancels)
+        self.capturing().map(start_cancels)
+    }
+
+    /// The row that waits for a new binding.
+    fn capturing(&self) -> Option<&KeyBindCapture> {
+        self.capture.as_ref().filter(|c| c.held.is_none())
+    }
+
+    /// The gamepad button that the player held down for a row, and the row.
+    /// The game asks whether a hold or a press is meant.
+    fn held_button(&self) -> Option<(&KeyBindCapture, &Binding)> {
+        let capture = self.capture.as_ref()?;
+        Some((capture, capture.held.as_ref()?))
     }
 }
 
@@ -324,6 +347,7 @@ impl Default for PreferencesState {
             open_dropdown: None,
             confirm_default: false,
             capture: None,
+            catch: PadCatch::default(),
             keybind_warning: None,
             active_slider: None,
             drawn: 0,
@@ -547,6 +571,12 @@ pub(super) enum PrefAction {
     BeginKeyBindCapture { action: input::Action, slot: usize },
     ClearKeyBindSlot { action: input::Action, slot: usize },
     ResetKeyBindRow(input::Action),
+    /// The action gets a hold of the button that the player held down, or a
+    /// press of it.
+    TakeHeldButton {
+        hold: bool,
+    },
+    DropHeldButton,
     Testing(TestingAction),
     /// Take their own sizes from the windows that have one.
     OneWindowSize,
@@ -579,6 +609,7 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     /// The gamepads themselves, for a capture of their buttons only.
     pub gamepads: Query<'w, 's, &'static Gamepad>,
+    pub time: Res<'w, Time<Real>>,
     pub rust_frames: ResMut<'w, RustWindowFrames>,
     pub menu_settings: Option<ResMut<'w, MenuFocusSettings>>,
 }
@@ -845,8 +876,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     env.state.own_sizes = own_sizes;
 
     // 1. Keybind capture mode intercepts key/mouse/gamepad input before normal UI.
-    if let Some(capture) = env.state.capture.clone() {
+    if let Some(capture) = env.state.capturing().cloned() {
         let mut captured_binding = None;
+        let mut held_button = None;
         let mut cancelled = false;
         let shift = env
             .keys
@@ -895,30 +927,29 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             && captured_binding.is_none()
             && capture.profile == KeyBindProfileKind::Gamepad
         {
-            for pad in &env.gamepads {
-                let held = Modifiers {
-                    lt: pad.pressed(GamepadButton::LeftTrigger2),
-                    rt: pad.pressed(GamepadButton::RightTrigger2),
-                    lb: pad.pressed(GamepadButton::LeftTrigger),
-                    rb: pad.pressed(GamepadButton::RightTrigger),
-                };
-                let Some(draft) = env.state.draft.as_ref() else {
-                    break;
-                };
-                for btn in pad.get_just_pressed() {
-                    if let Some(b) = capture_pad_chord(&draft.draft.pad_profile, *btn, held) {
-                        captured_binding = Some(b);
-                        break;
-                    }
-                }
-                if captured_binding.is_some() {
-                    break;
-                }
+            let changes = ButtonChanges::read(env.gamepads);
+            let held = held_on(env.gamepads);
+            let seconds = env.time.delta_secs().min(0.25);
+            let state = &mut *env.state;
+            let caught = state.draft.as_ref().and_then(|draft| {
+                let pad = &draft.draft.pad_profile;
+                state.catch.step(&changes, held, pad, seconds)
+            });
+            match caught {
+                Some(caught) if caught.long => held_button = Some(caught.press),
+                Some(caught) => captured_binding = Some(caught.press),
+                None => {}
             }
         }
 
         if cancelled {
             env.state.capture = None;
+            force_rebuild = true;
+        } else if held_button.is_some() {
+            env.state.capture = Some(KeyBindCapture {
+                held: held_button,
+                ..capture
+            });
             force_rebuild = true;
         } else if let Some(binding) = captured_binding {
             let mut warning = None;
@@ -950,11 +981,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     for press in env.menus.presses(PREFERENCES_ID) {
         let in_page = press.is_for(PREFERENCES_ID);
         match press.act {
-            // The list or the question. The window itself closes as with the
+            // The list or a question. The window itself closes as with the
             // Escape key.
             MenuAct::Close if !in_page => {
                 env.state.open_dropdown = None;
                 env.state.confirm_default = false;
+                env.state.capture = None;
                 force_rebuild = true;
             }
             MenuAct::LeaveText => {
@@ -1186,7 +1218,28 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     profile: env.state.kb_profile,
                     action,
                     slot,
+                    held: None,
                 });
+                env.state.catch = PadCatch::default();
+                force_rebuild = true;
+            }
+            PrefAction::TakeHeldButton { hold } => {
+                let state = &mut *env.state;
+                if let Some(capture) = state.capture.take()
+                    && let Some(press) = capture.held
+                    && let Some(draft) = state.draft.as_mut()
+                {
+                    let held = press.held().filter(|_| hold);
+                    let pad = &mut draft.draft.pad_profile;
+                    let binding = held.unwrap_or(press);
+                    state.keybind_warning =
+                        assign_keybind(pad, capture.action, capture.slot, binding);
+                    draft.recompute_dirty();
+                }
+                force_rebuild = true;
+            }
+            PrefAction::DropHeldButton => {
+                env.state.capture = None;
                 force_rebuild = true;
             }
             PrefAction::ClearKeyBindSlot { action, slot } => {
@@ -1307,7 +1360,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         }
     }
 
-    overlay.prefs_typing = env.state.addons.typing || env.state.capture.is_some();
+    overlay.prefs_typing = env.state.addons.typing || env.state.capturing().is_some();
 
     if page_before != (env.state.tab, env.state.sidebar.clone())
         && let Some(id) =
@@ -1414,6 +1467,7 @@ fn compute_fingerprint(
     if let Some(c) = &state.capture {
         c.action.hash(&mut h);
         c.slot.hash(&mut h);
+        c.held.is_some().hash(&mut h);
     }
     state.keybind_warning.hash(&mut h);
     // The Key Bindings page names the buttons of the gamepad in use.

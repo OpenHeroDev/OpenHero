@@ -7,10 +7,11 @@
 //! tab strip (`GAME`, `KEY BINDINGS`, `ADDONS`).
 
 use bevy::prelude::*;
+use bevy::ui::FocusPolicy;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
 use input::options::ActionRule;
-use input::{PadButton, Source};
+use input::{Binding, PadButton, Profile, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -18,14 +19,15 @@ use super::super::ui_theme::{self, ButtonKind};
 use super::addons_page;
 use super::menubar_ui;
 use super::model::{
-    FeatureCategory, GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot,
-    PrefsTab, SidebarItem, action_slots, format_binding, keybind_rows, sidebar_items,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindCategory, KeyBindProfileKind,
+    PreferencesSnapshot, PrefsTab, SidebarItem, action_name, action_slots, format_binding,
+    hold_for, keybind_rows, sidebar_items,
 };
 use super::{
     BoolId, DropdownId, PREFERENCES_ID, PrefAction, PreferencesState, PrefsContentScroll,
     PrefsRoot, PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, default_question,
-    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
-    sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
+    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, hold_question,
+    page_target, sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
 use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
@@ -126,7 +128,131 @@ pub(super) fn rebuild(
 
         // Bottom tab strip (GAME, KEY BINDINGS, ADDONS).
         build_tab_strip(parent, &ctx);
+
+        if let Some((capture, press)) = state.held_button() {
+            build_hold_question(parent, &ctx, capture, press, &snap.pad_profile);
+        }
     });
+}
+
+/// Covers the window and asks whether an action gets a hold of the gamepad
+/// button that the player held down for it, or a press of that button.
+fn build_hold_question(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    capture: &KeyBindCapture,
+    press: &Binding,
+    pad: &Profile,
+) {
+    let (action, button) = (action_name(capture.action), format_binding(press));
+    let other = |binding: &Binding| {
+        let other = pad.binds.get(binding).filter(|a| **a != capture.action);
+        other.map(|other| action_name(*other))
+    };
+    let hold = hold_for(pad, capture.action, press);
+    let mut text = match &hold {
+        Ok(_) => format!("{action} can start with a hold of {button}, or with a press of it."),
+        Err(other) => format!(
+            "You held {button} down for longer. It has no room for a hold, because {} starts \
+             at the press.",
+            action_name(*other)
+        ),
+    };
+    if let Ok(hold) = &hold {
+        if let Some(other) = other(press) {
+            text += &format!(" A press is {other} now, and stays that if you choose the hold.");
+        }
+        if let Some(other) = other(hold) {
+            text += &format!(" A hold is {other} now.");
+        }
+    }
+    let answer = |label| answer_target(&hold_question(), label);
+    parent
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.65)),
+            // The page behind it takes no clicks.
+            FocusPolicy::Block,
+        ))
+        .with_children(|cover| {
+            cover
+                .spawn((
+                    Node {
+                        width: ctx.px(430.0),
+                        max_width: Val::Percent(92.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: ctx.px(10.0),
+                        padding: UiRect::all(ctx.px(16.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.03, 0.07, 0.11)),
+                    BorderColor::all(ui_theme::BORDER_GOLD),
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        Text::new("Hold or press?"),
+                        ctx.tf_bold(15.0),
+                        TextColor(ui_theme::TEXT_HEADER_GOLD),
+                    ));
+                    panel.spawn((
+                        Text::new(text),
+                        ctx.tf(12.5),
+                        TextColor(ui_theme::TEXT_PRIMARY),
+                        TextLayout::justify(Justify::Center),
+                    ));
+                    panel
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: ctx.px(8.0),
+                            margin: UiRect::top(ctx.px(4.0)),
+                            ..default()
+                        })
+                        .with_children(|btns| {
+                            if hold.is_ok() {
+                                spawn_footer_btn(
+                                    btns,
+                                    ctx,
+                                    &format!("HOLD {button}"),
+                                    ButtonKind::Gold,
+                                    true,
+                                    PrefAction::TakeHeldButton { hold: true },
+                                    answer("hold").click("Use a hold").first(),
+                                );
+                            }
+                            let press = answer("press").click("Use a press");
+                            spawn_footer_btn(
+                                btns,
+                                ctx,
+                                &format!("PRESS {button}"),
+                                ButtonKind::Secondary,
+                                true,
+                                PrefAction::TakeHeldButton { hold: false },
+                                if hold.is_ok() { press } else { press.first() },
+                            );
+                            spawn_footer_btn(
+                                btns,
+                                ctx,
+                                "CANCEL",
+                                ButtonKind::Secondary,
+                                true,
+                                PrefAction::DropHeldButton,
+                                answer("cancel").click("Cancel"),
+                            );
+                        });
+                });
+        });
 }
 
 /// The focus starts on the page that is open.
@@ -145,9 +271,9 @@ fn footer_target(ctx: &DrawCtx, label: &str) -> MenuTarget {
         .neighbour(Dir::Down, Neighbour::To(tab_target_id(ctx.state.tab)))
 }
 
-/// An answer to the question whether the page should be reset.
-fn answer_target(label: &str) -> MenuTarget {
-    MenuTarget::new(default_question().as_str(), TargetId::of("answers", label)).in_list("answers")
+/// An answer to the question with this window.
+fn answer_target(question: &str, label: &str) -> MenuTarget {
+    MenuTarget::new(question, TargetId::of("answers", label)).in_list("answers")
 }
 
 fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[SidebarItem]) {
@@ -374,7 +500,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 ButtonKind::Gold,
                                 true,
                                 PrefAction::FooterConfirmDefaultYes,
-                                answer_target("yes").click("Reset the page"),
+                                answer_target(&default_question(), "yes").click("Reset the page"),
                             );
                             spawn_footer_btn(
                                 btns,
@@ -383,7 +509,9 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 ButtonKind::Secondary,
                                 true,
                                 PrefAction::FooterConfirmDefaultNo,
-                                answer_target("no").click("Cancel").first(),
+                                answer_target(&default_question(), "no")
+                                    .click("Cancel")
+                                    .first(),
                             );
                         });
                     });
@@ -2517,10 +2645,16 @@ fn build_keybinds_page(
             });
 
             let start = symbols::source_name(&Source::Pad(PadButton::Start));
+            let holds = match ctx.state.kb_profile {
+                KeyBindProfileKind::Gamepad => {
+                    " Hold the button longer to choose between a hold and a press."
+                }
+                KeyBindProfileKind::KeyboardMouse => "",
+            };
             bar.spawn((
                 Text::new(format!(
                     "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel. \
-                     If another action uses the new key, the two actions swap their keys.",
+                     If another action uses the new key, the two actions swap their keys.{holds}",
                 )),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
@@ -2584,7 +2718,7 @@ fn build_keybinds_page(
                             ctx.tf(11.5),
                             TextColor(ui_theme::TEXT_HEADER_GOLD),
                         ));
-                        let capturing = ctx.state.capture.as_ref().is_some_and(|c| {
+                        let capturing = ctx.state.capturing().is_some_and(|c| {
                             c.profile == ctx.state.kb_profile
                                 && c.action == action
                                 && c.slot == slot
@@ -2889,6 +3023,36 @@ mod tests {
             let start = assert_all_reached("the question", window.id.as_str(), &parts);
             // The safe answer.
             assert_eq!(start, Some(TargetId::of("answers", "no")));
+
+            state.confirm_default = false;
+            let press = |button| Binding {
+                source: Source::Pad(button),
+                when: input::Modifiers::NONE,
+            };
+            // An attack starts with the press of its button, so there is no
+            // room for a hold.
+            let pad = &mut state.draft.as_mut().unwrap().draft.pad_profile;
+            let attacks = press(PadButton::RightTrigger);
+            pad.binds.insert(attacks, input::Action::Attack);
+            for (button, first) in [
+                (PadButton::RightStick, "hold"),
+                (PadButton::RightTrigger, "press"),
+            ] {
+                state.capture = Some(KeyBindCapture {
+                    profile: KeyBindProfileKind::Gamepad,
+                    action: input::Action::AbilityWheel,
+                    slot: 0,
+                    held: Some(press(button)),
+                });
+                assert!(state.waits_for_binding().is_none());
+                let window = above(state).unwrap();
+                assert!(window.keeps_pad);
+                let parts = drawn(state);
+                let start = assert_all_reached("the hold", window.id.as_str(), &parts);
+                assert_eq!(start, Some(TargetId::of("answers", first)));
+            }
+            state.capture = None;
+            assert!(above(state).is_none());
         });
     }
 
@@ -2907,6 +3071,7 @@ mod tests {
                 profile,
                 action,
                 slot: 0,
+                held: None,
             };
             assert_eq!(start_cancels(&capture), cancels, "{profile:?} {action:?}");
         }

@@ -920,11 +920,12 @@ fn middle(radius: f32) -> f32 {
     (radius + REACH) * TALL
 }
 
-/// Where the pointer is. In the very middle it would cover what the middle says
-/// while nothing is lit, so it is not shown there.
+/// Where the pointer is. In the very middle it would cover what the middle
+/// says, so it is not shown there.
 fn dot_node(paint: &Paint, v: &View, [x, y]: [f32; 2]) -> Node {
     let at = |to: f32| middle(v.ring.radius) + to * TALL - DOT * 0.5;
-    let covers = v.idle.is_some() && x.hypot(y) < 0.01;
+    let says = v.idle.is_some() || v.ring.entries.iter().any(|place| place.lit);
+    let covers = says && x.hypot(y) < 0.01;
     Node {
         display: if covers { Display::None } else { Display::Flex },
         border: UiRect::all(Val::Px((1.5 * paint.scale).max(1.0))),
