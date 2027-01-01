@@ -427,6 +427,7 @@ fn main() {
     #[cfg(windows)]
     keep_window_during_builds();
     viewer::setup::apply_saved_game_dir();
+    viewer::display::use_game_mode_scale();
     if let Some(dir) = input::settings_dir()
         && let Err(error) = swtor_world::save::migrate_legacy_saves(&dir)
     {

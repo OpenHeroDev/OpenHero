@@ -32,6 +32,26 @@ use bevy::window::{
 /// bloom passes for textures outside GPU limits.
 pub const SMALLEST_WINDOW: Vec2 = Vec2::new(320.0, 240.0);
 
+/// Has the window start at the screen's own size in SteamOS's Game Mode, which
+/// shows a program on the whole screen.
+///
+/// A Steam Deck's small screen reports a display scale of about 2. The first
+/// window was therefore made twice as wide and as high as the screen, and
+/// everything was drawn with four times the pixels until the first area had
+/// loaded. `WINIT_X11_SCALE_FACTOR` still sets another scale.
+///
+/// Must be called early in `main` before spawning background threads.
+pub fn use_game_mode_scale() {
+    const SCALE: &str = "WINIT_X11_SCALE_FACTOR";
+    let in_game_mode = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
+    if cfg!(target_os = "linux") && in_game_mode && std::env::var_os(SCALE).is_none() {
+        // SAFETY: called once at startup before any worker threads exist.
+        unsafe {
+            std::env::set_var(SCALE, "1");
+        }
+    }
+}
+
 /// Resize constraints enforcing `SMALLEST_WINDOW`.
 pub fn window_limits() -> WindowResizeConstraints {
     WindowResizeConstraints {
