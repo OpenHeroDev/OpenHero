@@ -69,6 +69,9 @@ impl ChunkBuffers {
 #[derive(Clone, Debug)]
 pub enum DrawVertices<'a> {
     CustomPosUvQuad(&'a [u8]),
+    /// OpenHero patch: a square that `ChunkBufferBuilder::add_quad` can add
+    /// others to.
+    FirstOfQuads(&'a [u8]),
     PosUvQuad,
     PosColorQuad,
     PosQuad,
@@ -228,6 +231,16 @@ impl ChunkBufferBuilder {
                 indices: quad.indices_quad.clone(),
                 instances,
             },
+            DrawVertices::FirstOfQuads(vertex_bytes) => DrawOffsets {
+                vertex_buffer: None,
+                index_buffer: quad.index_buffer.clone(),
+                vertices: self
+                    .vertices
+                    .add(vertex_bytes)
+                    .map_err(|_| (BufferFull, vertices))?,
+                indices: quad.indices_quads.start..quad.indices_quads.start + 6,
+                instances,
+            },
             DrawVertices::PosQuad => DrawOffsets {
                 vertex_buffer: None,
                 index_buffer: quad.index_buffer.clone(),
@@ -276,6 +289,21 @@ impl ChunkBufferBuilder {
                 instances,
             },
         })
+    }
+
+    /// OpenHero patch: adds a square to a draw that began with `FirstOfQuads`
+    /// and is the last one of this chunk. Answers `false` when it is full.
+    pub fn add_quad(&mut self, quad: &Quad, draw: &mut DrawOffsets, vertex_bytes: &[u8]) -> bool {
+        if draw.indices.end >= quad.indices_quads.end {
+            return false;
+        }
+        let Ok(added) = self.vertices.add(vertex_bytes) else {
+            return false;
+        };
+        debug_assert_eq!(added.start, draw.vertices.end);
+        draw.vertices.end = added.end;
+        draw.indices.end += 6;
+        true
     }
 
     pub fn copy_to(

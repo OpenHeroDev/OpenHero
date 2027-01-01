@@ -1310,6 +1310,41 @@ pub struct PendingAreaNpcs {
     pub arrival: std::collections::HashSet<String>,
 }
 
+impl PendingAreaNpcs {
+    /// A list with nobody on it yet.
+    pub fn new(
+        install: std::sync::Arc<tor_vfs::Install>,
+        catalog: std::sync::Arc<viewer::talk::PrototypeCatalog>,
+        stream_radius: f32,
+    ) -> Self {
+        Self {
+            install,
+            catalog,
+            pending: Vec::new(),
+            stream_radius,
+            looks_enabled: true,
+            sets: Default::default(),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET),
+            mesh_cache: Default::default(),
+            reading: Default::default(),
+            read: Default::default(),
+            prepared: Default::default(),
+            first: Default::default(),
+            arrival: Default::default(),
+        }
+    }
+
+    /// Whether a spawner is near enough to `feet` to be dressed. Any farther
+    /// one waits until the player comes closer.
+    pub fn is_in_reach(&self, spawner: &viewer::model::Spawner, feet: Vec3) -> bool {
+        let reach = self.stream_radius * self.stream_radius;
+        Vec3::from(spawner.position).distance_squared(feet) <= reach
+    }
+}
+
 /// How long the arrival's build dresses NPCs in its own frame before
 /// leaving the rest to the streamer (`OPENHERO_ARRIVAL_DRESS_MS`, 15 ms).
 fn arrival_dress_budget() -> std::time::Duration {
@@ -9657,9 +9692,49 @@ pub fn hold_back_loading_in_play(loading: Query<(), With<LoadingScreen>>) {
     tor_vfs::priority::set_playing(loading.is_empty());
 }
 
+/// When a person's turn to be dressed comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    /// A scene or the loading screen waits for this person.
+    Awaited,
+    InSight,
+    /// The player's missions hide this person. The body is still made, because
+    /// a scene can use it and the next step of a mission can show it.
+    Hidden,
+}
+
+impl Turn {
+    /// The turn of `spawner`. `first` has the names of those somebody waits for.
+    fn of(
+        spawner: &viewer::model::Spawner,
+        first: &std::collections::HashSet<String>,
+        game: &Game,
+    ) -> Self {
+        if first.contains(&spawner.name) {
+            return Self::Awaited;
+        }
+        let place = move_points::NpcPlace::of(spawner).0;
+        let hidden = game
+            .npcs
+            .iter()
+            .any(|npc| npc.phased_out && npc.position == place && npc.record == spawner.fqn);
+        if hidden { Self::Hidden } else { Self::InSight }
+    }
+
+    /// How many workers may read looks at the same time when this person's
+    /// look is next. Nobody misses a hidden person, so those are read one
+    /// after the other.
+    fn workers(self) -> usize {
+        match self {
+            Self::Awaited | Self::InSight => 3,
+            Self::Hidden => 1,
+        }
+    }
+}
+
 /// Streams deferred creature spawners into the scene as the player approaches
 /// them, dressing at most a small budget per frame so large hubs and planets
-/// stay smooth while walking.
+/// stay smooth while walking. People whom the player's missions hide come last.
 #[allow(clippy::too_many_arguments)]
 pub fn stream_area_npcs(
     mut commands: Commands,
@@ -9698,13 +9773,14 @@ pub fn stream_area_npcs(
         return;
     };
     let r2 = pending.stream_radius * pending.stream_radius;
-    let mut ready_indices: Vec<(usize, f32)> = pending
+    let first = &pending.first;
+    let mut ready_indices: Vec<(usize, f32, Turn)> = pending
         .pending
         .iter()
         .enumerate()
         .filter_map(|(idx, s)| {
             let d2 = Vec3::from(s.position).distance_squared(origin);
-            (d2 <= r2).then_some((idx, d2))
+            (d2 <= r2).then(|| (idx, d2, Turn::of(s, first, &game)))
         })
         .collect();
     // The loading screen waits for the arrival's NPCs. One that the player
@@ -9713,7 +9789,7 @@ pub fn stream_area_npcs(
     if !pending.arrival.is_empty() {
         let near: std::collections::HashSet<&str> = ready_indices
             .iter()
-            .map(|(idx, _)| pending.pending[*idx].name.as_str())
+            .map(|(idx, ..)| pending.pending[*idx].name.as_str())
             .collect();
         pending.arrival.retain(|name| near.contains(name.as_str()));
     }
@@ -9721,14 +9797,8 @@ pub fn stream_area_npcs(
         release_look_textures(pending);
         return;
     }
-    // A waiting cutscene's cast first, then the nearest.
-    let first = &pending.first;
-    let cast_first = |idx: usize| !first.contains(&pending.pending[idx].name);
-    ready_indices.sort_by(|a, b| {
-        cast_first(a.0)
-            .cmp(&cast_first(b.0))
-            .then(a.1.total_cmp(&b.1))
-    });
+    // By their turn, and the nearest first.
+    ready_indices.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)));
     // One a frame: with its look read on a worker, dressing an NPC still
     // costs 30-50 ms (its meshes, images and handles), so two a frame
     // doubled the hitch.
@@ -9798,10 +9868,10 @@ pub fn stream_area_npcs(
         // Listed for the first worker of the frame, and not at all in a frame
         // that starts none.
         let mut cached_mesh_keys: Option<std::collections::HashSet<(String, String)>> = None;
-        for (idx, _) in ready_indices.iter().take(8) {
+        for (idx, _, turn) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
             let key = spawner_look_key(spawner);
-            if reading.contains_key(&key) || reading.len() >= 3 {
+            if reading.contains_key(&key) || reading.len() >= turn.workers() {
                 continue;
             }
             if let Some(existing) = read.get(&key) {
@@ -9946,7 +10016,7 @@ pub fn stream_area_npcs(
         }
     }
     steps.mark("starting reads");
-    for (idx, _) in ready_indices.into_iter().take(8) {
+    for (idx, ..) in ready_indices.into_iter().take(8) {
         if to_remove.len() >= MAX_PER_FRAME {
             break;
         }
@@ -12192,6 +12262,94 @@ mod m4_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// On Korriban the missions hid 3 of the 12 people who were dressed while
+    /// the player walked into the hall.
+    #[test]
+    fn people_hidden_by_the_missions_are_dressed_last() {
+        let dir = std::env::temp_dir().join(format!("openhero-turns-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let spawner = |name: &str, metres: f32| Spawner {
+            name: name.into(),
+            path: name.into(),
+            fqn: format!("spn.test.{name}"),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [metres, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let people = [
+            spawner("hidden_and_near", 1.0),
+            spawner("hidden_guard", 2.0),
+            // A second place of the same record, where he is in sight.
+            Spawner {
+                position: [30.0, 0.0, 0.0],
+                ..spawner("hidden_guard", 0.0)
+            },
+            spawner("in_sight", 20.0),
+            spawner("hidden_in_the_scene", 40.0),
+        ];
+        let mut game = crate::config::new_game(false);
+        game.npcs = people
+            .iter()
+            .map(|s| viewer::Npc {
+                name: s.name.clone(),
+                record: s.fqn.clone(),
+                position: move_points::NpcPlace::of(s).0,
+                conversation: None,
+                screen_name: None,
+                phased_out: s.name.starts_with("hidden") && s.position[0] != 30.0,
+                vendor_packages: vec![],
+                vendor_repair: false,
+            })
+            .collect();
+        let pending = PendingAreaNpcs {
+            install,
+            catalog: Default::default(),
+            pending: people.to_vec(),
+            stream_radius: 65.0,
+            looks_enabled: false,
+            sets: Default::default(),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET),
+            mesh_cache: Default::default(),
+            reading: Default::default(),
+            read: Default::default(),
+            prepared: Default::default(),
+            first: ["hidden_in_the_scene".to_string()].into(),
+            arrival: Default::default(),
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(game)
+            .insert_resource(pending)
+            .add_systems(Update, stream_area_npcs);
+        app.world_mut().spawn((MainCamera, Transform::IDENTITY));
+        let mut order = Vec::new();
+        while order.len() < people.len() {
+            let waiting = |app: &App| {
+                let pending = app.world().resource::<PendingAreaNpcs>();
+                let places = pending.pending.iter().map(|s| s.position[0]);
+                places.collect::<Vec<f32>>()
+            };
+            let before = waiting(&app);
+            app.update();
+            let after = waiting(&app);
+            assert_eq!(before.len(), after.len() + 1, "one person in each frame");
+            order.extend(before.into_iter().filter(|at| !after.contains(at)));
+        }
+        assert_eq!(order, [40.0, 20.0, 30.0, 1.0, 2.0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The player ran off while the loading screen was still up.

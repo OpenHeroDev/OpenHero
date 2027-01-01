@@ -98,6 +98,17 @@ impl BitmapAtlas {
         handle
     }
 
+    /// The handle, like [`BitmapAtlas::handle`], but without pushing the
+    /// changes made since it was registered. `handle` has to be called once
+    /// more before anything is drawn with it. (OpenHero patch.)
+    pub fn handle_before_update(&self, renderer: &mut dyn RenderBackend) -> Option<BitmapHandle> {
+        let registered = self.0.borrow().handle.get().cloned();
+        match registered {
+            Some(handle) => handle,
+            None => self.handle(renderer),
+        }
+    }
+
     pub fn format(&self) -> BitmapFormat {
         self.0.borrow().bitmap.format()
     }

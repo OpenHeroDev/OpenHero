@@ -1772,7 +1772,7 @@ fn avm1_get_bool<'gc>(
         .unwrap_or(false)
 }
 
-fn avm1_get_obj<'gc>(
+pub(crate) fn avm1_get_obj<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     obj: Avm1Object<'gc>,
     name: &str,
@@ -2083,7 +2083,8 @@ const READABLE_SCALE: f64 = 0.8;
 /// SWTOR shrinks its interface by the screen's size compared with 1920 by
 /// 1080. This gives back what the shrink takes below [`READABLE_SCALE`], but
 /// never more than keeps the whole window on the screen. It is 1 on every
-/// screen of 1536 by 864 pixels or more.
+/// screen of 1536 by 864 pixels or more, and less for a window that is larger
+/// than the screen.
 ///
 /// `stage` is the screen and `window` is the window at SWTOR's own size, both
 /// in logical pixels. `scale_factor` is the display's pixels for each of those.
@@ -2095,32 +2096,30 @@ pub fn window_raise(stage: (f64, f64), scale_factor: f64, window: (f64, f64)) ->
     }
     let shrink = (stage.0 / 1920.0).min(stage.1 / 1080.0).min(1.0) * scale_factor.max(1.0);
     let fits = (stage.0 / window.0).min(stage.1 / window.1);
-    (READABLE_SCALE / shrink).min(fits).max(1.0)
+    (READABLE_SCALE / shrink).max(1.0).min(fits)
 }
 
 /// Movable windows that work out their own size from the screen.
-const SCREEN_SIZED_WINDOWS: [&str; 3] = [
+pub(crate) const SCREEN_SIZED_WINDOWS: [&str; 3] = [
     "GalaxyMapWindow",
     "MacrobinocularsWindow",
     "PreferencesWindow",
 ];
 
-/// Whether this is one of the windows a player opens and closes, such as the
-/// mission log or a vendor's. The parts of the HUD are not.
-fn is_opened_window<'gc>(
+/// SWTOR's name for one of the windows a player opens and closes, such as the
+/// mission log or a vendor's. The parts of the HUD have none.
+pub(crate) fn opened_window_name<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     window: Avm1Object<'gc>,
-) -> bool {
+) -> Option<String> {
     let panel_key = AvmString::new_utf8(activation.gc(), "_ohWindowKey");
-    if matches!(window.get(panel_key, activation), Ok(Avm1Value::String(_))) {
-        return true;
+    if let Ok(Avm1Value::String(key)) = window.get(panel_key, activation) {
+        return Some(key.to_utf8_lossy().into_owned());
     }
-    let Some(layouts) = avm1_object_at_path(
+    let layouts = avm1_object_at_path(
         activation,
         "as.UI.Window.LayoutManager.LayoutManager.m_layoutManager.m_movableWindowLayouts",
-    ) else {
-        return false;
-    };
+    )?;
     for key in layouts.get_keys(activation, false) {
         let Some(layout) = layouts
             .get(key, activation)
@@ -2133,10 +2132,18 @@ fn is_opened_window<'gc>(
             .is_some_and(|w| Avm1Object::ptr_eq(w, window))
         {
             let name = key.to_utf8_lossy();
-            return !SCREEN_SIZED_WINDOWS.contains(&name.as_ref());
+            return (!SCREEN_SIZED_WINDOWS.contains(&name.as_ref())).then(|| name.into_owned());
         }
     }
-    false
+    None
+}
+
+/// Whether this is one of the windows a player opens and closes.
+fn is_opened_window<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    window: Avm1Object<'gc>,
+) -> bool {
+    opened_window_name(activation, window).is_some()
 }
 
 /// `scaleWindow` of SWTOR's window managers, which they call each time they lay
@@ -2170,6 +2177,11 @@ fn scale_window_readably<'gc>(
         window.get(raised_key, activation),
         Ok(Avm1Value::Bool(true))
     );
+    if crate::window_sizes::apply(activation, window)? {
+        // Marked, so that the scale is taken back when no size is wanted.
+        window.set(raised_key, Avm1Value::Bool(true), activation)?;
+        return Ok(result);
+    }
     // The smallest window there is tells whether this screen needs any of it.
     let small_screen = window_raise(stage, scale_factor, (1.0, 1.0)) > 1.0;
     if !raised && (!small_screen || !is_opened_window(activation, window)) {
@@ -2191,10 +2203,10 @@ fn scale_window_readably<'gc>(
     } else {
         1.0
     };
-    if raise > 1.0 {
+    if raise != 1.0 {
         window.call_method(set_scale, &[Avm1Value::Number(raise)], activation, special)?;
     }
-    window.set(raised_key, Avm1Value::Bool(raise > 1.0), activation)?;
+    window.set(raised_key, Avm1Value::Bool(raise != 1.0), activation)?;
     Ok(result)
 }
 
@@ -3028,6 +3040,210 @@ pub fn hide_unused_conversation_wheel(context: &mut UpdateContext<'_>, count: us
         let visible_k = AvmString::new_utf8(activation.gc(), "visible");
         let _ = wheel.set(visible_k, Avm1Value::Bool(false), &mut activation);
     }
+}
+
+/// Where the replies of an open conversation are, in the pixels of the picture.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ReplyPlaces {
+    /// The middle of the reply wheel and its radius. A list of replies has none.
+    pub wheel: Option<([f64; 2], f64)>,
+    /// Each reply's text: its left, top, right and bottom edge. In a list of
+    /// replies the sign beside the text belongs to it.
+    pub replies: Vec<[f64; 4]>,
+    /// The sign in the middle of the wheel. [`dress_replies`] says which it is.
+    ///
+    /// [`dress_replies`]: crate::reply_wheel::dress_replies
+    pub sign: Option<crate::reply_wheel::SideSign>,
+}
+
+/// Finds the text fields on the screen that hold `replies`, in their order, and
+/// the wheel they belong to. The wheel is the largest thing about as wide as it
+/// is high that is beside them. `None` until every reply is there.
+pub fn reply_places(context: &mut UpdateContext<'_>, replies: &[String]) -> Option<ReplyPlaces> {
+    use crate::display_object::{
+        BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer,
+    };
+    use ruffle_render::matrix::Matrix;
+
+    /// Deeper than any window of the interface.
+    const DEEPEST: usize = 40;
+    /// How wide a wheel can be, in pixels.
+    const WHEEL: std::ops::RangeInclusive<f64> = 60.0..=600.0;
+
+    fn edges(d: DisplayObject<'_>, view: Matrix) -> [f64; 4] {
+        let b = view * d.world_bounds(BoundsMode::Engine);
+        [b.x_min, b.y_min, b.x_max, b.y_max].map(|n| n.to_pixels())
+    }
+
+    /// The smallest box around both.
+    fn around(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    }
+
+    /// The sign that a list of replies has beside this text. It is a clip of its
+    /// own there and has nothing to do with the text field.
+    fn sign_of(inside: &[DisplayObject<'_>], view: Matrix) -> Option<[f64; 4]> {
+        let sign = inside
+            .iter()
+            .rev()
+            .take(4)
+            .find_map(|row| crate::reply_wheel::child(*row, "mc_alignmentIcon"))?;
+        let shown = sign.visible() && sign.world_bounds(BoundsMode::Engine).is_valid();
+        shown.then(|| edges(sign, view))
+    }
+
+    fn plain(text: &str) -> String {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ").to_lowercase()
+    }
+
+    /// The fields on the screen that say one of `wanted`, each with the clips
+    /// it is in, outermost first.
+    fn find<'gc>(
+        d: DisplayObject<'gc>,
+        view: Matrix,
+        inside: &mut Vec<DisplayObject<'gc>>,
+        wanted: &[String],
+        found: &mut Vec<Option<([f64; 4], Vec<DisplayObject<'gc>>)>>,
+    ) {
+        if inside.len() > DEEPEST || !d.visible() {
+            return;
+        }
+        // The line that is being spoken can be the same as a reply.
+        if d.name()
+            .is_some_and(|n| n.to_string().to_lowercase().contains("subtitle"))
+        {
+            return;
+        }
+        if let Some(field) = d.as_edit_text() {
+            let text = plain(&field.text().to_string());
+            let at = (0..wanted.len()).find(|i| {
+                found[*i].is_none()
+                    && (text == wanted[*i] || text.ends_with(&format!(" {}", wanted[*i])))
+            });
+            if let Some(at) = at {
+                found[at] = Some((edges(d, view), inside.clone()));
+            }
+            return;
+        }
+        if let Some(children) = d.as_container() {
+            inside.push(d);
+            for child in children.iter_render_list() {
+                find(child, view, inside, wanted, found);
+            }
+            inside.pop();
+        }
+    }
+
+    /// The largest round thing in `d` with its middle inside `near`.
+    fn wheel_in(
+        d: DisplayObject<'_>,
+        view: Matrix,
+        near: [f64; 4],
+        depth: usize,
+        best: &mut Option<([f64; 2], f64)>,
+    ) {
+        if depth > DEEPEST || !d.visible() || d.as_edit_text().is_some() {
+            return;
+        }
+        let [left, top, right, bottom] = edges(d, view);
+        let (width, height) = (right - left, bottom - top);
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let round = WHEEL.contains(&width) && (0.8..=1.25).contains(&(width / height));
+        let beside = near[0] <= middle[0]
+            && middle[0] <= near[2]
+            && near[1] <= middle[1]
+            && middle[1] <= near[3];
+        let radius = (width + height) / 4.0;
+        if round && beside && best.is_none_or(|(_, r)| radius > r) {
+            *best = Some((middle, radius));
+        }
+        if let Some(children) = d.as_container() {
+            for child in children.iter_render_list() {
+                wheel_in(child, view, near, depth + 1, best);
+            }
+        }
+    }
+
+    let wanted: Vec<String> = replies.iter().map(|r| plain(r)).collect();
+    if wanted.is_empty() || wanted.iter().any(String::is_empty) {
+        return None;
+    }
+    let view = context.stage.view_matrix();
+    let mut found = vec![None; wanted.len()];
+    find(
+        context.stage.into(),
+        view,
+        &mut Vec::new(),
+        &wanted,
+        &mut found,
+    );
+    // SWTOR's own wheel is known by its class. Its buttons stand for the replies
+    // whose texts are not found, which can be cut short or written otherwise.
+    let own = crate::reply_wheel::find(context, wanted.len());
+    let round = own.as_ref().and_then(|wheel| wheel.round);
+    let Some(found) = found.into_iter().collect::<Option<Vec<_>>>() else {
+        let buttons = own.map(|wheel| wheel.buttons).unwrap_or_default();
+        return (buttons.len() >= wanted.len()).then(|| ReplyPlaces {
+            wheel: round,
+            replies: buttons[..wanted.len()].to_vec(),
+            sign: None,
+        });
+    };
+    let replies: Vec<[f64; 4]> = found.iter().map(|(place, _)| *place).collect();
+    if round.is_some() {
+        return Some(ReplyPlaces {
+            wheel: round,
+            replies,
+            sign: None,
+        });
+    }
+    let replies: Vec<[f64; 4]> = found
+        .iter()
+        .map(|(place, inside)| match sign_of(inside, view) {
+            Some(sign) => around(*place, sign),
+            None => *place,
+        })
+        .collect();
+
+    // What the replies share, and the two clips around that.
+    let (_, first) = found.first()?;
+    let shared = found
+        .iter()
+        .map(|(_, inside)| {
+            first
+                .iter()
+                .zip(inside)
+                .take_while(|(a, b)| DisplayObject::ptr_eq(**a, **b))
+                .count()
+        })
+        .min()?;
+    // Somewhere among the replies or right beside them.
+    const BESIDE: f64 = 260.0;
+    let near = replies.iter().copied().reduce(around)?;
+    let near = [
+        near[0] - BESIDE,
+        near[1] - BESIDE / 2.0,
+        near[2] + BESIDE,
+        near[3] + BESIDE / 2.0,
+    ];
+    let mut wheel = None;
+    for around in first[..shared].iter().rev().take(3) {
+        wheel_in(*around, view, near, 0, &mut wheel);
+        if wheel.is_some() {
+            break;
+        }
+    }
+    Some(ReplyPlaces {
+        wheel,
+        replies,
+        sign: None,
+    })
 }
 
 pub struct MenubarEntrySpec {

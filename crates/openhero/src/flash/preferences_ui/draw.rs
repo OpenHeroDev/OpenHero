@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
 use input::options::ActionRule;
+use input::{PadButton, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -26,6 +27,7 @@ use super::{
     dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
     sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
+use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
 
 const FOOTER: &str = "footer";
@@ -1348,6 +1350,27 @@ fn build_controls_page(
 }
 
 fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "CONVERSATION REPLIES", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Highlight Reply Text",
+                    BoolId::ReplyHighlight,
+                    true,
+                    "The words of the selected reply turn gold. The lit piece of the reply wheel always shows which reply is selected, with and without this option.",
+                ),
+                (
+                    "Light and Dark Side Signs",
+                    BoolId::ReplySigns,
+                    true,
+                    "A reply that gives light or dark side points has the sign of that side in front of it. The middle of the reply wheel shows the sign of the selected reply.",
+                ),
+            ],
+        );
+    });
     section_card(parent, ctx, "HUD & FLYTEXT", |card| {
         control_row(card, ctx, |r| {
             draw_dropdown(
@@ -1366,6 +1389,57 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             snap,
             &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
         );
+    });
+    section_card(parent, ctx, "WINDOW SIZE", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Own Size for Windows",
+                BoolId::OwnMenuScale,
+                true,
+                "The mission log, the inventory, the character sheet and the other windows get a scale apart from the HUD's. Without this option they follow the HUD scale.",
+            )],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Window Scale",
+                SliderId::MenuScale,
+                snap.gameplay.menu_scale != 0,
+            );
+        });
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Show Window Size Bars",
+                BoolId::WindowSizeBars,
+                true,
+                "Adds a small size bar beside the close button of each window except the Options menu so you can drag to resize that window alone. Windows keep their saved sizes even when you turn the bars off. No window grows past the edge of the screen.",
+            )],
+        );
+        let own = match ctx.state.own_sizes {
+            _ if snap.one_window_size => return,
+            0 => return,
+            1 => "One window has a size of its own from that bar. It keeps it when the scale above changes.".to_string(),
+            n => format!("{n} windows have a size of their own from that bar. They keep it when the scale above changes."),
+        };
+        note(card, ctx, &own);
+        action_grid(card, ctx, 2, |r| {
+            spawn_btn(
+                r,
+                ctx,
+                "Give All Windows the Same Size",
+                ButtonKind::Secondary,
+                PrefAction::OneWindowSize,
+                true,
+            );
+        });
     });
     section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
         control_row(card, ctx, |r| {
@@ -1387,12 +1461,6 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             control_row(card, ctx, |r| {
                 draw_dimmed_stub(r, ctx, "Show Cooldown Text", "Not Implemented");
                 draw_dimmed_stub(r, ctx, "Enable Movable Secondary Window", "Not Implemented");
-                draw_dimmed_stub(
-                    r,
-                    ctx,
-                    "Show Alignment Gain in Conversation",
-                    "Not Implemented",
-                );
             });
         },
     );
@@ -1471,6 +1539,7 @@ fn build_feature_page(
 }
 
 fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    let played = !ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     section_card(parent, ctx, "COMBAT STYLE", |card| {
         note(
             card,
@@ -1512,19 +1581,45 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             ],
         );
     });
-    section_card(parent, ctx, "DAMAGE", |card| {
+    section_card(parent, ctx, "ABILITIES", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Learn Abilities by Level",
+                BoolId::AbilitiesByLevel,
+                played,
+                "A character has the abilities of their level and gets the others by levelling up, as in SWTOR. Without this option a character has every ability of their class from the start. Every character keeps their own choice, which you also make in the character creator.",
+            )],
+        );
+    });
+    section_card(parent, ctx, "DIFFICULTY", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Difficulty", DropdownId::Difficulty, played);
+        });
+        let whose = if played {
+            "This is the difficulty of the character you are playing. Every character has their own."
+        } else {
+            "Every character has their own difficulty. You choose it in the character creator, and you change it here while you play the character."
+        };
         note(
             card,
             ctx,
-            "These sliders change how much damage attacks deal, from 50% to 500% of the normal amount. Your damage does not include your companion's. Enemy damage includes attacks on your companion.",
+            &format!(
+                "{whose} It sets the sliders below, and you can still move each one. They change how much damage attacks deal, from {}% to {}% of the normal amount. The less you and your companion deal, the longer enemies last. Damage from enemies includes attacks on your companion.",
+                input::options::DAMAGE_SHARE_MIN,
+                input::options::DAMAGE_SHARE_MAX,
+            ),
         );
         control_row(card, ctx, |r| {
             for (label, id) in [
                 ("Your Weapon Damage", SliderId::WeaponDamage),
                 ("Your Force and Tech Damage", SliderId::PowerDamage),
+                ("Your Companion's Damage", SliderId::CompanionDamage),
                 ("Damage From Enemies", SliderId::EnemyDamage),
             ] {
-                draw_slider(r, ctx, snap, label, id, true);
+                draw_slider(r, ctx, snap, label, id, played);
             }
         });
     });
@@ -2027,7 +2122,7 @@ fn build_gamepad_menus_page(
                     "Use Windows With the Gamepad",
                     BoolId::MenuFocus,
                     true,
-                    "The gamepad moves a marker from button to button in the open window. While this is off, the gamepad keeps controlling your character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window, character select and the character creator always work with a gamepad, so you can turn this on again.",
+                    "The gamepad moves a marker from button to button in the open window. While this is off, the gamepad keeps controlling your character when a window opens, and the ring of windows does not open. The Escape menu, Preferences, the defeat window, character select and the character creator always work with a gamepad, so you can turn this on again.",
                 ),
                 (
                     "Swap A and B",
@@ -2036,6 +2131,26 @@ fn build_gamepad_menus_page(
                     "In menus, the B button selects and the A button goes back. On a PlayStation gamepad, the Circle button selects and the Cross button goes back. The buttons keep their use in combat.",
                 ),
             ],
+        );
+    });
+    section_card(parent, ctx, "RING OF WINDOWS", |card| {
+        let [start, accept] = [Role::Start, Role::Accept].map(symbols::role_name);
+        described(
+            card,
+            ctx,
+            &format!(
+                "Hold the {start} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
+            ),
+            |cell| {
+                draw_dropdown(
+                    cell,
+                    ctx,
+                    snap,
+                    "Window Ring",
+                    DropdownId::MenuWindowRing,
+                    true,
+                );
+            },
         );
     });
     section_card(parent, ctx, "D-PAD AND POINTER", |card| {
@@ -2293,6 +2408,24 @@ fn spawn_action_btn(
 ) {
     let at_select = ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     let enabled = !(at_select && action.needs_character());
+    spawn_btn(
+        parent,
+        ctx,
+        label,
+        kind,
+        PrefAction::Testing(action),
+        enabled,
+    );
+}
+
+fn spawn_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    kind: ButtonKind,
+    action: PrefAction,
+    enabled: bool,
+) {
     let (bg, border, text) = ui_theme::button_colors(kind, enabled);
     let mut btn = parent.spawn((
         Node {
@@ -2312,8 +2445,8 @@ fn spawn_action_btn(
     if enabled {
         btn.insert((
             Button,
-            page_target(TargetId::of("tool", format!("{action:?}"))),
-            PrefAction::Testing(action),
+            page_target(TargetId::of("tool", label)),
+            action,
             ui_theme::button_gradient(kind),
         ));
     }
@@ -2372,10 +2505,11 @@ fn build_keybinds_page(
                 }
             });
 
+            let start = symbols::source_name(&Source::Pad(PadButton::Start));
             bar.spawn((
-                Text::new(
-                    "Click Key 1 or Key 2 to bind. Press Escape, or Start on a gamepad, to cancel.",
-                ),
+                Text::new(format!(
+                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel.",
+                )),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
             ));
@@ -2752,8 +2886,10 @@ mod tests {
         for (profile, action, cancels) in [
             (Gamepad, input::Action::Jump, true),
             (Gamepad, input::Action::Menu, false),
+            (Gamepad, input::Action::WindowRing, false),
             (KeyboardMouse, input::Action::Jump, true),
             (KeyboardMouse, input::Action::Menu, true),
+            (KeyboardMouse, input::Action::WindowRing, true),
         ] {
             let capture = KeyBindCapture {
                 profile,

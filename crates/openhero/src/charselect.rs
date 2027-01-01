@@ -594,6 +594,7 @@ fn put_loadouts(toon: &mut Toon, game: &Game) {
     toon.second_style_unlocked = state.second_style_unlocked;
     toon.active_loadout = state.active_loadout;
     toon.loadouts = state.slots;
+    toon.rules = Some(g.rules());
 }
 
 /// Writes the level and experience into `toon`, once they are the character's
@@ -686,9 +687,20 @@ pub(crate) struct Toon {
     pub active_loadout: u8,
     /// Saved loadout slots.
     pub loadouts: Vec<LoadoutSlot>,
+    /// How hard their fights are and how they come by their abilities. `None`
+    /// for a character who has not been played since these are per character
+    /// (see [`Toon::own_rules`]).
+    pub rules: Option<input::options::Rules>,
 }
 
 impl Toon {
+    /// Their rules, or for a character without any the ones that every
+    /// character shared before, which are the options' saved ones.
+    pub(crate) fn own_rules(&self) -> input::options::Rules {
+        self.rules
+            .unwrap_or_else(|| crate::config::load_gameplay().rules())
+    }
+
     /// Their kit as the options' indices: (loadout, discipline). A
     /// character saved before kits were per character keeps the one every
     /// character shared then (the options' saved kit), and has it as their
@@ -758,6 +770,7 @@ impl Toon {
         profile.second_style_unlocked = self.second_style_unlocked;
         profile.active_loadout = self.active_loadout;
         profile.loadouts = self.loadouts.clone();
+        profile.rules = self.rules.map(input::options::Rules::to_text);
         profile
     }
 
@@ -781,6 +794,10 @@ impl Toon {
             second_style_unlocked: p.second_style_unlocked,
             active_loadout: p.active_loadout,
             loadouts: p.loadouts,
+            rules: p
+                .rules
+                .as_deref()
+                .and_then(input::options::Rules::from_text),
         };
         if toon.name.is_empty() {
             toon.name = toon.info().label.to_string();
@@ -905,6 +922,7 @@ pub(crate) fn roster() -> Vec<Toon> {
             second_style_unlocked: false,
             active_loadout: 1,
             loadouts: Vec::new(),
+            rules: None,
         };
         save(&toon);
         toons.push(toon);
@@ -1052,6 +1070,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         second_style_unlocked: false,
         active_loadout: 1,
         loadouts: Vec::new(),
+        rules: None,
     });
     Some(id)
 }
@@ -1283,6 +1302,9 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
     if let Some(mut game) = world.get_resource_mut::<Game>() {
         game.world.quests = Default::default();
         take_up_kit(&mut game, toon);
+        // Not part of the kit, which a loaded save brings back: whoever loads
+        // one after lowering the difficulty wants to keep it low.
+        game.menu.gameplay.set_rules(toon.own_rules());
     }
     world.insert_resource(crate::LoadoutRequest);
     // Their origin is their class, whatever combat style they fight with:
@@ -1785,12 +1807,14 @@ fn text(v: Option<&Value>) -> Option<String> {
 /// Adds a character made in the creator to the list, under `name`, with
 /// `look` (a saved look's text) as theirs. Answers their id.
 /// `style` is the combat style picked on the Origin page (an advanced
-/// class, `sorcerer`), which becomes their kit; `mode` the game mode.
+/// class, `sorcerer`), which becomes their kit; `mode` the game mode, and
+/// `rules` the difficulty and the way of learning picked with it.
 pub(crate) fn create_toon(
     name: &str,
     class: &str,
     style: &str,
     mode: u32,
+    rules: input::options::Rules,
     look: &str,
 ) -> Result<u32, String> {
     let dir = input::settings_dir().ok_or("no settings folder")?;
@@ -1829,6 +1853,7 @@ pub(crate) fn create_toon(
         second_style_unlocked: false,
         active_loadout: 1,
         loadouts: Vec::new(),
+        rules: Some(rules),
     };
     save(&toon);
     eprintln!(
@@ -3019,6 +3044,7 @@ mod origin_tests {
             second_style_unlocked: false,
             active_loadout: 1,
             loadouts: Vec::new(),
+            rules: None,
         }
     }
 
@@ -3291,5 +3317,26 @@ mod origin_tests {
         assert_eq!(saved, t);
         assert_eq!(saved.active_loadout, 3);
         assert_eq!(saved.loadouts[2].name, "PvP Burst");
+    }
+
+    #[test]
+    fn each_character_keeps_their_own_difficulty() {
+        use input::options::{Difficulty, Rules};
+        let mut t = toon(12);
+        assert_eq!(t.rules, None, "one from an older build");
+        let mut game = crate::new_game(true);
+        let hard = Rules::new(Difficulty::Hard, false);
+        game.menu.gameplay.set_rules(hard);
+        put_loadouts(&mut t, &game);
+        let text = t.write();
+        assert!(text.contains("rules 75 75 75 200 0\n"), "{text}");
+        let back = Toon::read(12, &text).unwrap();
+        assert_eq!(back.own_rules(), hard);
+        // A save that was loaded brings the kit back and not the difficulty.
+        game.menu
+            .gameplay
+            .set_rules(Rules::new(Difficulty::Story, false));
+        take_up_kit(&mut game, &back);
+        assert_eq!(game.menu.gameplay.difficulty(), Difficulty::Story);
     }
 }

@@ -18,6 +18,7 @@ use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 
 use super::GameUiFontBold;
+use super::size_bar::SizeRange;
 use crate::menu_focus::{
     Layer, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTarget, MenuTargets,
     MenuWindows, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits,
@@ -82,6 +83,17 @@ struct FrameEntry {
     open: bool,
     pos: Option<[f32; 2]>,
     user_moved: bool,
+    /// What the bar that sizes the window goes over, once the window has been
+    /// fitted to the screen. A window without a bar never has it.
+    range: Option<SizeRange>,
+}
+
+/// An open window as its size bar needs it.
+pub(crate) struct FramedWindow<'a> {
+    pub id: &'a str,
+    pub range: SizeRange,
+    /// The frame's left, top, right and bottom edge, in logical pixels.
+    pub rect: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +110,9 @@ pub(crate) struct RustWindowFrames {
     /// Back-to-front focus stack of currently open window IDs.
     focus_order: Vec<String>,
     dragging: Option<DragState>,
+    /// The window that is being sized. It keeps its upper right corner, where
+    /// the size bar is, so that the bar stays under the mouse.
+    sizing: Option<String>,
     closed_events: Vec<String>,
     moved_events: Vec<(String, [f32; 2])>,
     focused_events: Vec<String>,
@@ -128,6 +143,7 @@ impl RustWindowFrames {
                     open: false,
                     pos,
                     user_moved,
+                    range: None,
                 },
             );
         }
@@ -194,13 +210,56 @@ impl RustWindowFrames {
         }
     }
 
+    /// Gives a window the size it has on this screen, and its size bar what it
+    /// goes over.
+    pub(crate) fn fit(&mut self, id: &str, size: Vec2, range: SizeRange, stage: Vec2) {
+        self.set_size(id, size.x, size.y, stage);
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.range = Some(range);
+        }
+    }
+
+    /// The open windows that can be sized, from the back to the front.
+    pub(crate) fn sizable(&self) -> impl Iterator<Item = FramedWindow<'_>> {
+        self.focus_order.iter().filter_map(|id| {
+            Some(FramedWindow {
+                id,
+                range: self.entries.get(id)?.range?,
+                rect: self.outer_rect(id)?,
+            })
+        })
+    }
+
+    /// Says which window is being sized, if any. The one that was keeps its
+    /// place.
+    pub(crate) fn set_sizing(&mut self, id: Option<&str>) {
+        if self.sizing.as_deref() == id {
+            return;
+        }
+        if let Some(was) = self.sizing.take()
+            && let Some(pos) = self.entries.get(&was).and_then(|e| e.pos)
+        {
+            self.moved_events.push((was, pos));
+        }
+        self.sizing = id.map(str::to_string);
+        if let Some(entry) = id.and_then(|id| self.entries.get_mut(id)) {
+            entry.user_moved = true;
+        }
+    }
+
     /// Updates the size of a registered frame and clamps its position to `stage`.
     pub(crate) fn set_size(&mut self, id: &str, width: f32, height: f32, stage: Vec2) {
         let Some(entry) = self.entries.get_mut(id) else {
             return;
         };
+        let was = entry.spec.width;
         entry.spec.width = width.max(32.0);
         entry.spec.height = height.max(32.0);
+        if self.sizing.as_deref() == Some(id)
+            && let Some([x, _]) = &mut entry.pos
+        {
+            *x += was - entry.spec.width;
+        }
         if entry.user_moved {
             if let Some([x, y]) = entry.pos {
                 entry.pos = Some(clamp_to_stage(
@@ -1074,6 +1133,37 @@ pub(crate) fn sync_rust_window_frames(
     }
 }
 
+/// Puts the frames where the windows have asked for them since
+/// [`sync_rust_window_frames`] ran, so that a frame never differs from its
+/// inside while the window is sized.
+pub(crate) fn follow_size(
+    frames: Res<RustWindowFrames>,
+    ui_scale: Res<UiScale>,
+    mut roots: Query<(&RustFrameRoot, &mut Node)>,
+    mut strips: Query<(&ChildOf, &mut Node), (With<RustFrameHeaderStrip>, Without<RustFrameRoot>)>,
+) {
+    let px = |n: f32| Val::Px(n / ui_scale.0.max(0.1));
+    for (root, mut node) in &mut roots {
+        let Some([left, top, right, bottom]) = frames.outer_rect(&root.id) else {
+            continue;
+        };
+        let place = [left, top, right - left, bottom - top].map(px);
+        if [node.left, node.top, node.width, node.height] != place {
+            [node.left, node.top, node.width, node.height] = place;
+        }
+    }
+    for (parent, mut node) in &mut strips {
+        if let Ok((root, _)) = roots.get(parent.parent())
+            && let Some([left, _, right, _]) = frames.outer_rect(&root.id)
+        {
+            let width = px((right - left - 40.71).max(0.0));
+            if node.width != width {
+                node.width = width;
+            }
+        }
+    }
+}
+
 fn spawn_frame(
     commands: &mut Commands,
     spec: &RustFrameSpec,
@@ -1787,9 +1877,8 @@ pub(crate) mod pad_tests {
     use super::*;
     use crate::menu_focus::{Dir, MenuFocusPlugin, Reported};
 
-    /// Lays the nodes out that `draw` spawns, on a screen of `size` pixels,
-    /// and gives the targets among them.
-    pub(crate) fn laid_out(size: UVec2, draw: impl FnOnce(&mut Commands)) -> Vec<Reported> {
+    /// Lays the nodes out that `draw` spawns, on a screen of `size` pixels.
+    pub(crate) fn drawn(size: UVec2, draw: impl FnOnce(&mut Commands)) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1821,6 +1910,12 @@ pub(crate) mod pad_tests {
         for _ in 0..4 {
             app.update();
         }
+        app
+    }
+
+    /// Lays out what `draw` spawns, and gives the targets among it.
+    pub(crate) fn laid_out(size: UVec2, draw: impl FnOnce(&mut Commands)) -> Vec<Reported> {
+        let mut app = drawn(size, draw);
         let world = app.world_mut();
         world
             .query::<(

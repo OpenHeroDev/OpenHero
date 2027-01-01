@@ -86,6 +86,10 @@ struct WgpuCommandHandler<'a, 'encoder, 'global: 'encoder> {
     chunk_buffer_builder: ChunkBufferBuilder,
     needs_stencil: bool,
     mask_state: MaskState,
+
+    /// OpenHero patch: the color of the pictures in the last command of
+    /// `current`, when it can take more of them. See `render_flat_picture`.
+    pictures: Option<ColorTransform>,
 }
 
 impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> {
@@ -126,6 +130,7 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
             chunk_buffer_builder,
             needs_stencil: false,
             mask_state: MaskState::empty(),
+            pictures: None,
         }
     }
 
@@ -366,7 +371,59 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
         }
     }
 
+    /// OpenHero patch: draws a part of a texture that is neither turned nor
+    /// resized, such as a letter. Those that follow each other with the same
+    /// texture and color share one draw call. `uv` and the square at `x`, `y`
+    /// are given as left, right, top and bottom.
+    fn render_flat_picture(
+        &mut self,
+        texture: &crate::Texture,
+        binds: &wgpu::BindGroup,
+        color: &ColorTransform,
+        [left, right, top, bottom]: [f32; 4],
+        [u0, u1, v0, v1]: [f32; 4],
+    ) {
+        let vertices = &[
+            PosUvVertex::new(left, top, u0, v0, 1.0),
+            PosUvVertex::new(right, top, u1, v0, 1.0),
+            PosUvVertex::new(right, bottom, u1, v1, 1.0),
+            PosUvVertex::new(left, bottom, u0, v1, 1.0),
+        ];
+        let vertices = bytemuck::cast_slice(vertices);
+        if self.pictures.as_ref() == Some(color)
+            && let Some(DrawCommand::RenderTexture {
+                binds: last,
+                draw_offsets,
+                ..
+            }) = self.current.last_mut()
+            && last == binds
+            && (self.chunk_buffer_builder).add_quad(&self.descriptors.quad, draw_offsets, vertices)
+        {
+            return;
+        }
+        self.add_to_current(
+            &Transform {
+                color_transform: *color,
+                ..Default::default()
+            },
+            &mut None,
+            DrawVertices::FirstOfQuads(vertices),
+            |draw_offsets| DrawCommand::RenderTexture {
+                _texture: Some(PoolOrArcTexture::Manual((
+                    texture.texture.clone(),
+                    texture.view.clone(),
+                ))),
+                binds: binds.clone(),
+                draw_offsets,
+                blend_mode: TrivialBlend::Normal,
+                render_stage3d: false,
+            },
+        );
+        self.pictures = Some(*color);
+    }
+
     fn push_command(&mut self, command: DrawCommand) {
+        self.pictures = None;
         if let Some(existing) = self.current.last_mut()
             && existing.try_merge(&command)
         {
@@ -434,6 +491,10 @@ impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
         let texture = as_texture(&bitmap);
 
         pixel_snapping.apply(&mut transform.matrix);
+        let matrix = transform.matrix;
+        let is_flat = (matrix.a, matrix.b, matrix.c, matrix.d) == (1.0, 0.0, 0.0, 1.0)
+            && transform.tz == 0.0
+            && transform.perspective_projection.is_none();
         transform.matrix *= Matrix::scale(region.width() as f32, region.height() as f32);
 
         let binds = texture.bind_group(
@@ -478,6 +539,18 @@ impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
                 region.y_min as f32 / texture_height as f32,
                 region.y_max as f32 / texture_height as f32,
             );
+            if is_flat {
+                let (x, y) = (matrix.tx.to_pixels() as f32, matrix.ty.to_pixels() as f32);
+                let (right, bottom) = (x + region.width() as f32, y + region.height() as f32);
+                self.render_flat_picture(
+                    texture,
+                    &binds.bind_group,
+                    &transform.color_transform,
+                    [x, right, y, bottom],
+                    [u0, u1, v0, v1],
+                );
+                return;
+            }
             let vertices = &[
                 PosUvVertex::new(0.0, 0.0, u0, v0, 1.0),
                 PosUvVertex::new(1.0, 0.0, u1, v0, 1.0),

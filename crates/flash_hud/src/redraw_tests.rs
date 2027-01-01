@@ -695,13 +695,17 @@ mod compared {
         }
     }
 
-    /// The corners of every line rectangle in the list, at any depth. With more
-    /// than one sample a pixel, the ends of two lines meet there on the edge of
-    /// a sample. The GPU may count that sample or not, depending on the size of
-    /// the target, so these pixels are not compared.
+    /// The corners of every line rectangle and the ends of every line in the
+    /// list, at any depth. With more than one sample a pixel, a line ends there
+    /// on the edge of a sample. The GPU may count that sample or not, depending
+    /// on the size of the target, so these pixels are not compared.
     fn outline_corners(commands: &CommandList, out: &mut Vec<(f64, f64)>) {
         for command in &commands.commands {
             match command {
+                Command::DrawLine { matrix, .. } => {
+                    let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
+                    out.extend([(x, y), (x + f64::from(matrix.a), y + f64::from(matrix.d))]);
+                }
                 Command::DrawLineRect { matrix, .. } => {
                     let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
                     let (right, below) = (x + f64::from(matrix.a), y + f64::from(matrix.d));
@@ -950,6 +954,7 @@ mod small_targets {
     use ruffle_render::commands::{Command, CommandHandler, CommandList};
     use ruffle_render::matrix::Matrix;
     use ruffle_render::quality::StageQuality;
+    use ruffle_render_wgpu::backend::DrawnFrame;
 
     use super::compared::*;
 
@@ -979,6 +984,7 @@ mod small_targets {
                 let [_, _, w, h] = compared.draw_part(&what, &scene(changed));
                 assert!(w <= 20 && h <= 20, "{what}: {w} by {h}");
             }
+            compared.draw("all the spots at once", &scene(0));
         });
     }
 
@@ -1335,6 +1341,61 @@ mod small_targets {
         });
     }
 
+    /// Letters are parts of one texture, side by side, and share a draw call.
+    /// They look the same as when each one has its own, which it gets when it is
+    /// enlarged by a ten-millionth.
+    #[test]
+    fn letters_that_share_a_draw_call() {
+        use ruffle_core::swf::ColorTransform;
+        use ruffle_render::transform::Transform;
+        at_each_quality(|compared| {
+            let (one, other) = (compared.new_picture(1), compared.new_picture(2));
+            let page = |step: u32, scale: f32| {
+                list(|c| {
+                    backdrop(c);
+                    for at in 0..1500 {
+                        let picture = if at % 400 < 390 { &one } else { &other };
+                        let part = PixelRegion::for_region(at % 13, at % 7, 9, 8);
+                        // Some of them lie between pixels.
+                        let shift = if at % 97 == 0 { 0.35 } else { 0.0 };
+                        let place = moved(
+                            f64::from(at % 55) * 9.0 + shift,
+                            f64::from(at / 55) * 18.0 + shift,
+                        );
+                        c.render_bitmap(
+                            picture.clone(),
+                            Transform {
+                                matrix: Matrix {
+                                    a: scale,
+                                    ..place.matrix
+                                },
+                                color_transform: ColorTransform::multiply_from(tint(at / 90, 200)),
+                                ..place
+                            },
+                            false,
+                            PixelSnapping::Never,
+                            part,
+                        );
+                        if at % 300 == 299 {
+                            rect(
+                                c,
+                                tint(at + step, 120),
+                                [f64::from(at) / 4.0, 90.0, 60.0, 200.0],
+                            );
+                        }
+                    }
+                })
+            };
+            compared.draw_full("one call each", &page(0, 1.0 + f32::EPSILON));
+            let wanted = compared.picture();
+            compared.draw("shared calls", &page(0, 1.0));
+            assert!(wanted == compared.picture(), "the letters look different");
+            for step in 1..4 {
+                compared.draw_part(&format!("step {step}"), &page(step, 1.0));
+            }
+        });
+    }
+
     #[test]
     fn bitmaps_between_pixels() {
         at_each_quality(|compared| {
@@ -1541,7 +1602,14 @@ mod small_targets {
         let place = random_place(numbers);
         let colour = random_colour(numbers);
         match numbers.below(8) {
-            0 => picture_at(c, &art.picture, place[0], place[1]),
+            0 if numbers.one_in(2) => picture_at(c, &art.picture, place[0], place[1]),
+            0 => c.render_bitmap(
+                art.picture.clone(),
+                moved(place[0], place[1]),
+                false,
+                PixelSnapping::Never,
+                PixelRegion::for_region(3, 2, 1 + numbers.below(20), 1 + numbers.below(12)),
+            ),
             1 => {
                 let mut transform = moved(place[0], place[1]);
                 if numbers.one_in(20) {
@@ -1628,11 +1696,22 @@ mod small_targets {
         }
     }
 
-    /// Draws random lists, each changed a few times at random. The time limit
-    /// only matters for a very slow GPU.
     #[test]
     fn random_lists_changed_at_random() {
-        const SEEDS: u32 = 120;
+        random_lists(0..120, 1);
+    }
+
+    /// Between two frames a list changes in up to four places, which then are
+    /// drawn as several parts.
+    #[test]
+    fn random_lists_changed_in_several_places() {
+        random_lists(1000..1120, 4);
+    }
+
+    /// Draws random lists, each changed a few times at random, in up to
+    /// `at_once` places between two frames. The time limit only matters for a
+    /// very slow GPU.
+    fn random_lists(seeds: std::ops::Range<u32>, at_once: u32) {
         const STEPS: u32 = 8;
         const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
         let started = std::time::Instant::now();
@@ -1640,10 +1719,12 @@ mod small_targets {
             return;
         };
         let mut high = Compared::new(StageQuality::High).unwrap();
-        let (mut frames, mut parts) = (0, 0);
-        for seed in 0..SEEDS {
+        let (mut frames, mut parts, mut several) = (0, 0, 0);
+        let mut all = true;
+        for seed in seeds {
             if started.elapsed() > TIME_LIMIT {
                 println!("stopped before seed {seed} because of the time");
+                all = false;
                 break;
             }
             let compared = if seed % 2 == 0 { &mut low } else { &mut high };
@@ -1662,7 +1743,12 @@ mod small_targets {
                 .map(|_| list(|c| random_command(&mut numbers, &art, 3, c)))
                 .collect();
             for step in 0..STEPS {
-                if step > 0 {
+                let changes = match step {
+                    0 => 0,
+                    _ if at_once == 1 => 1,
+                    _ => 1 + numbers.below(at_once),
+                };
+                for _ in 0..changes {
                     let at = numbers.below(items.len() as u32) as usize;
                     let new = list(|c| random_command(&mut numbers, &art, 3, c));
                     match numbers.below(8) {
@@ -1684,16 +1770,20 @@ mod small_targets {
                 });
                 let drawn = compared.draw(&format!("seed {seed}, step {step}"), &commands);
                 frames += u32::from(drawn.is_some());
-                parts += u32::from(matches!(
-                    drawn,
-                    Some(ruffle_render_wgpu::backend::DrawnFrame::Part(_))
-                ));
+                if let Some(DrawnFrame::Part(drawn)) = drawn {
+                    parts += 1;
+                    several += u32::from(drawn.as_slice().len() > 1);
+                }
             }
         }
         println!(
-            "{parts} of {frames} random frames drew a part, in {:?}",
+            "{parts} of {frames} random frames drew a part and {several} of them several, in {:?}",
             started.elapsed()
         );
+        // They are rare, so a slow GPU may not get to that many in time.
+        if at_once > 1 && all {
+            assert!(several > 20, "only {several} frames drew several parts");
+        }
         assert!(frames > 100, "only {frames} frames were compared");
         assert!(parts * 4 > frames, "only {parts} of {frames} drew a part");
     }
@@ -2064,5 +2154,102 @@ mod small_damage {
             let shown = over_a_change(0, |c| rect(c, tint(1, 255), [20.0, 20.0, 50.0, 50.0]));
             compared.draw_part("on the stage", &shown);
         });
+    }
+}
+
+/// Draws the movie `OPENHERO_TEXT_SWF` with its letters as shapes and from
+/// pictures, at each quality, and writes the pixels next to it.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn text_both_ways() {
+    let Some(path) = std::env::var_os("OPENHERO_TEXT_SWF").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let data = SwfMovieData::from_data(&bytes, "file:///text.swf".into(), None, None).unwrap();
+    let (w, h) = (
+        data.width().to_pixels() as u32,
+        data.height().to_pixels() as u32,
+    );
+    for (name, quality) in [("2x", StageQuality::Medium), ("4x", StageQuality::High)] {
+        for pictures in [false, true] {
+            let (renderer, _) = build_renderer(w, h, None, "text").unwrap();
+            let player = PlayerBuilder::new()
+                .with_renderer(renderer)
+                .with_movie(data.clone())
+                .with_viewport_dimensions(w, h, 1.0)
+                .with_quality(quality)
+                .with_autoplay(true)
+                .build();
+            let mut player = player.lock().unwrap();
+            player.set_window_mode("transparent");
+            player.mutate_with_update_context(|ctx| ctx.library.small_text().turn(pictures));
+            player.tick(FloatDuration::from_std(FRAME));
+            let started = Instant::now();
+            assert!(player.render());
+            let took = started.elapsed();
+            let way = if pictures { "pictures" } else { "shapes" };
+            eprintln!("{name} {way}: {took:?}");
+            let out = path.with_file_name(format!("{name}-{way}-{w}x{h}.rgba"));
+            std::fs::write(out, picture(&mut player)).unwrap();
+        }
+    }
+}
+
+/// Plays the movie `OPENHERO_BUSY_SWF`, a page of still text on which little
+/// moves, and prints what a frame costs the processor.
+#[test]
+#[ignore = "prints timings"]
+fn frame_cost_of_small_changes_on_a_page_of_text() {
+    use ruffle_render::backend::RenderBackend as _;
+    let Some(path) = std::env::var_os("OPENHERO_BUSY_SWF") else {
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let data = SwfMovieData::from_data(&bytes, "file:///busy.swf".into(), None, None).unwrap();
+    let (w, h) = (1280, 800);
+    for pictures in [false, true] {
+        for whole in [true, false] {
+            let (renderer, _) = build_renderer(w, h, None, "busy").unwrap();
+            let player = PlayerBuilder::new()
+                .with_renderer(renderer)
+                .with_movie(data.clone())
+                .with_viewport_dimensions(w, h, 1.0)
+                .with_quality(StageQuality::High)
+                .with_autoplay(true)
+                .build();
+            let mut player = player.lock().unwrap();
+            player.set_window_mode("transparent");
+            player.mutate_with_update_context(|ctx| ctx.library.small_text().turn(pictures));
+            let (mut took, mut pixels) = (Vec::new(), 0);
+            for frame in 0..34 {
+                player.tick(FloatDuration::from_std(FRAME));
+                if whole {
+                    crate::hud_renderer(&mut player).unwrap().invalidate_frame();
+                }
+                let started = Instant::now();
+                assert!(player.render());
+                let spent = started.elapsed();
+                picture_ready(&mut player);
+                let drawn = match crate::hud_renderer(&mut player).unwrap().take_drawn_frame() {
+                    Some(ruffle_render_wgpu::backend::DrawnFrame::Part(parts)) => parts.pixels(),
+                    Some(ruffle_render_wgpu::backend::DrawnFrame::Full) => u64::from(w * h),
+                    None => 0,
+                };
+                if frame >= 4 {
+                    took.push(spent);
+                    pixels += drawn;
+                }
+            }
+            took.sort();
+            eprintln!(
+                "letters as {}, {}: {:?} a frame (median), {:?} at worst, {:.1}% of the pixels",
+                if pictures { "pictures" } else { "shapes" },
+                if whole { "all drawn" } else { "small parts" },
+                took[took.len() / 2],
+                took[took.len() - 1],
+                100.0 * pixels as f64 / (30.0 * f64::from(w * h)),
+            );
+        }
     }
 }

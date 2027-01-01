@@ -69,6 +69,15 @@ pub(crate) const TEXT_DANGER: Color = Color::srgb(0.98, 0.46, 0.42);
 pub(crate) const TEXT_SUCCESS: Color = Color::srgb(0.42, 0.88, 0.58);
 
 // ---------------------------------------------------------------------------
+// The two sides of the Force
+// ---------------------------------------------------------------------------
+
+/// Light side standing and choices.
+pub(crate) const LIGHT_SIDE: Color = Color::srgb(0.15, 0.50, 0.95);
+/// Dark side standing and choices.
+pub(crate) const DARK_SIDE: Color = Color::srgb(0.88, 0.16, 0.18);
+
+// ---------------------------------------------------------------------------
 // Corner radii (logical px)
 // ---------------------------------------------------------------------------
 

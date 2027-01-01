@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use input::PadButton;
 
 use super::device::{DeviceSwitch, MenuDevice, MenuPad, Role, StartButton, StartPress};
 use super::nav::{self, Dir, Origin, Repeat, Scope, Step, modal_floor};
@@ -12,8 +13,9 @@ use super::targets::{LiveTarget, MenuTargets, Name, TargetKey};
 use super::windows::{Layer, MenuContext, MenuWindows, OpenWindow, WindowId};
 use super::{MenuAct, MenuFocusSettings, MenuPress, MenuScroll, ScrollBy};
 
-/// How long A has to be held before the D-pad picks an item up, in seconds. A
-/// shorter overlap of the two buttons is a click and then a move.
+/// How long A has to be held before the D-pad picks an item up that A also
+/// clicks, in seconds. A shorter overlap of the two buttons is a click and then
+/// a move.
 const PICK_UP: f32 = 0.15;
 /// How many frames a target may be missing before the focus goes elsewhere.
 /// A window that redraws may need them.
@@ -61,6 +63,8 @@ pub(crate) struct MenuFocus {
     switch: DeviceSwitch,
     repeat: Repeat,
     start: StartButton,
+    /// A button of the ring of windows that has no role in menus.
+    ring: StartButton,
     window: Option<WindowId>,
     page: Option<Name>,
     place: Option<Place>,
@@ -230,7 +234,7 @@ impl MenuFocus {
             (self.window, self.page, self.place) = (None, None, None);
             self.history.clear();
             self.fresh = None;
-            self.start.stop();
+            self.stop_holds();
             self.let_go(pointer);
             return out;
         };
@@ -239,8 +243,8 @@ impl MenuFocus {
         self.fresh = opened.or(self.fresh.take());
         let list = f.windows.list();
         let window_reads = modal_floor(list).is_none() && list.iter().any(|w| w.reads_pad);
-        if f.context.other_reader || window_reads {
-            self.start.stop();
+        if f.context.other_reader.is_some() || window_reads {
+            self.stop_holds();
             self.let_go(pointer);
             return out;
         }
@@ -259,21 +263,24 @@ impl MenuFocus {
         } else if has_opened && f.context.in_combat && self.window.is_none() {
             self.suspended = true;
         }
+        let start_ring = f.settings.ring_on(PadButton::Start);
         if self.suspended && !top.keeps_pad {
             self.let_go(pointer);
-            self.start.stop();
+            self.stop_holds();
             if f.pad.has(Role::Start) {
                 // The game must not see this press, so it is the menus' from
                 // this frame on.
                 self.suspended = false;
-                self.start.begin(true);
+                if start_ring == Some(true) {
+                    self.start.begin(true);
+                }
                 (out.owns_pad, self.has_pad) = (true, true);
             }
             return out;
         }
         (out.owns_pad, self.has_pad) = (true, true);
         if self.switch.device == MenuDevice::Mouse {
-            self.start.stop();
+            self.stop_holds();
             self.let_go(pointer);
             return out;
         }
@@ -299,14 +306,27 @@ impl MenuFocus {
         // that still ends the one before.
         let woke = device_before == MenuDevice::Mouse;
         let waking = woke || self.anchor.is_some();
+        let mut ring = f.pad.ring.pressed;
         if f.pad.has(Role::Start) {
-            self.start.begin(false);
+            match start_ring {
+                // Only then does Start have to tell a tap from a hold.
+                Some(true) => self.start.begin(false),
+                Some(false) => ring = true,
+                None => out.close_all = true,
+            }
         }
         let start_up = f.pad.released.contains(&Role::Start);
         match self.start.step(start_up, f.seconds) {
             Some(StartPress::Tap) => out.close_all = true,
-            Some(StartPress::Hold) => out.presses.push(self.press(MenuAct::Ring)),
+            Some(StartPress::Hold) => ring = true,
             None => {}
+        }
+        if f.pad.ring.began {
+            self.ring.begin(true);
+        }
+        ring |= self.ring.step(f.pad.ring.ended, f.seconds).is_some();
+        if ring {
+            out.presses.push(self.press(MenuAct::Ring));
         }
 
         let held = |dir| f.pad.held.contains(&Role::Move(dir));
@@ -321,6 +341,11 @@ impl MenuFocus {
         for role in &f.pad.pressed {
             match role {
                 Role::Accept if !waking => self.accept(f, pointer),
+                Role::Second if self.is_windows_second(f, pointer) => {
+                    if self.grip == Grip::Open {
+                        out.presses.push(self.press(MenuAct::Second));
+                    }
+                }
                 Role::Second if !waking => self.second(f, pointer),
                 Role::Options if !waking && self.grip == Grip::Open => {
                     if let Some(t) = self.live(f).filter(|t| t.actions.options.is_some()) {
@@ -376,6 +401,11 @@ impl MenuFocus {
         pointer.on_movie = pointer.free.is_none() && live.is_some_and(|t| t.entity.is_none());
         pointer.carrying = self.is_carrying();
         out
+    }
+
+    fn stop_holds(&mut self) {
+        self.start.stop();
+        self.ring.stop();
     }
 
     fn press(&self, act: MenuAct) -> MenuPress {
@@ -512,7 +542,11 @@ impl MenuFocus {
         let any_seen = inside.iter().any(|t| !nav::is_buried(t, list));
         let all = || {
             let seen = |t: &&LiveTarget| !any_seen || !nav::is_buried(t, list);
-            inside.iter().copied().filter(seen)
+            inside
+                .iter()
+                .copied()
+                .filter(|t| !t.marks.aside)
+                .filter(seen)
         };
         let last = self
             .memory
@@ -611,7 +645,15 @@ impl MenuFocus {
             }
             return;
         }
-        let Some(target) = self.live(f) else { return };
+        let Some(target) = self.live(f) else {
+            // The window has nothing but a part at its edge.
+            let mut all = f.targets.live().iter();
+            let first = all.find(|t| Some(&t.key.window) == self.window.as_ref() && t.marks.aside);
+            if let Some(t) = first.filter(|_| self.place.is_none()) {
+                self.focus(t, f, out);
+            }
+            return;
+        };
         if !self.is_carrying() && target.actions.adjust.is_some_and(|a| a.has(dir)) {
             out.presses.push(self.press(MenuAct::Adjust(dir)));
             return;
@@ -694,13 +736,25 @@ impl MenuFocus {
                     return;
                 };
                 pointer.left.press();
-                self.grip = Grip::Held {
-                    from,
-                    since: 0.0,
-                    drag,
+                let lifts = target.is_some_and(|t| t.actions.lifts());
+                self.grip = if lifts && pointer.free.is_none() {
+                    Grip::Carrying { from }
+                } else {
+                    Grip::Held {
+                        from,
+                        since: 0.0,
+                        drag,
+                    }
                 };
             }
         }
+    }
+
+    /// Whether X is for the whole window. The free pointer still right-clicks
+    /// with it.
+    fn is_windows_second(&self, f: &Frame, pointer: &MenuPointer) -> bool {
+        let traits = self.window.as_ref().and_then(|w| f.targets.traits(w));
+        pointer.free.is_none() && traits.is_some_and(|t| t.second.is_some())
     }
 
     fn second(&mut self, f: &Frame, pointer: &mut MenuPointer) {

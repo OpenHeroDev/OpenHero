@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use flash_hud::Value;
 
 use super::exit_prompt::{self, Question};
-use super::{Overlay, PLAYER_ID, SLOT_ABILITY, SavedProfiles, flytext_ui, inventory_ui};
+use super::{Overlay, PLAYER_ID, SLOT_ABILITY, flytext_ui, inventory_ui};
 
 /// The host toggle a HUD window's close reports to. The HUD names its windows
 /// in `as.Loader.MainHudLoader.m_mainHudInstance._newWindows`, and a longer name
@@ -252,7 +252,6 @@ pub(super) fn drain_hud_commands(
     commands: &mut Commands,
     o: &mut Overlay,
     game: &mut crate::Game,
-    profiles: Option<&SavedProfiles>,
     flytext: &mut flytext_ui::FlytextState,
     inventory: &mut inventory_ui::PlayerInventory,
     ctx: &mut CommandContext,
@@ -1289,19 +1288,15 @@ pub(super) fn drain_hud_commands(
                 };
                 match id {
                     "openhero_hud_layout" => {
-                        if let Some(idx) = game.menu.hud_profiles.iter().position(|n| n == val) {
-                            game.menu.hud_profile = idx;
-                        }
-                        let xml = profiles
-                            .and_then(|p| p.0.iter().find(|item| item.name == val))
-                            .and_then(|p| std::fs::read_to_string(&p.path).ok());
-                        o.thread.set_profile(xml);
+                        o.thread.load_preset(val.to_string());
                     }
                     "openhero_hud_scale" => {
                         if let Ok(s) = val.parse::<f64>() {
                             game.menu.hud_scale = s as f32;
                             o.thread.set_scale(s);
                             crate::save_hud_scale(game.menu.hud_scale);
+                            o.thread
+                                .set_window_sizes(super::size_bar::movie_sizes(&game.menu));
                         }
                     }
                     "GUI_MiniMapZoom" => {

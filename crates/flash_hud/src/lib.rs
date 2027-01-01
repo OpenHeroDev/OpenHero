@@ -44,12 +44,14 @@ mod backends;
 mod bridge;
 mod census;
 mod draw_quality;
+mod editor;
 mod focus_parts;
 mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
 mod open_windows;
 pub mod options;
+mod presets;
 mod redraw_cause;
 #[cfg(test)]
 mod redraw_tests;
@@ -101,18 +103,19 @@ pub use front_end::{
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
-pub use open_windows::{MovieWindows, OpenKind, OpenWindow};
+pub use open_windows::{MovieWindows, OpenKind, OpenWindow, is_clicked_window};
 pub use options::{
     CustomOptionDef, CustomOptionPage, GraphicsOptions, OpenHeroOptions, OptionControlKind,
     OptionPageProvider, OptionPageRegistry, register_option_page_provider,
 };
+pub use presets::PresetNews;
 pub use thread::{Frame, HudThread, Status};
 
 pub use draw_quality::gpu_ms_per_second;
 
 use backends::{ClipboardBridge, Log, SwtorFsCommands, SwtorUiBackend};
 use bridge::{Bridge, Game};
-use options::{find_user_profile_path, initial_profile_xml};
+use presets::{Preset, Step};
 
 /// Logical (DPI-independent) stage pixels.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
@@ -638,10 +641,30 @@ impl MovieHost {
     }
 }
 
+/// The open windows of SWTOR's that the player can size, for the host.
+pub(crate) type SharedSizedWindows = Arc<Mutex<Arc<Vec<SizedWindow>>>>;
+pub use ruffle_core::window_sizes::{SizedWindow, WindowSizes};
+
 /// Pictures of the character sheet's 3D preview the HUD has taken in, and
 /// frames the HUD has drawn, since start (for the preview's frame rate).
 pub static PREVIEW_IMAGES_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static HUD_FRAMES_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Where the replies that are up are on the screen, for the host.
+pub(crate) type SharedReplyPlaces = Arc<Mutex<Option<ReplyPlaces>>>;
+pub use ruffle_core::external::ReplyPlaces;
+pub use ruffle_core::reply_wheel::SideSign;
+
+/// The replies of a conversation that the player can choose from now.
+struct Replies {
+    texts: Vec<String>,
+    /// The side that each of them gives points for.
+    sides: Vec<dialog::ForceRewardType>,
+    /// Whether the words of the one that the mouse is on are gold.
+    highlight: bool,
+    /// In how many ticks to look where they are.
+    wait: u8,
+}
 
 /// The interface profile's names of the windows OpenHero draws itself. The
 /// movie keeps them loaded, so the Interface Editor can still move them, but
@@ -657,6 +680,8 @@ pub const HOST_DRAWN_WINDOWS: [&str; 5] = [
 /// The options the movie was given for the [`HOST_DRAWN_WINDOWS`], and its
 /// global scale, in order. The host takes them once a frame.
 pub(crate) type LayoutChanges = Arc<Mutex<Vec<game::ProfileOption>>>;
+/// The presets as they are now, until the host takes them.
+pub(crate) type SharedPresetNews = Arc<Mutex<Option<PresetNews>>>;
 
 /// One visible element in the Flash HUD's Ruffle display tree.
 #[derive(Debug, Clone, PartialEq)]
@@ -741,7 +766,10 @@ pub fn load_game_ttf(
 /// `handleGUIOptionChange` the game calls once per saved option.
 const PROFILE_MANAGER: &str = "as.UI.Managers.GUIProfileManager.GUIProfileManager";
 
-type SavedLayout = std::collections::BTreeMap<(String, String), String>;
+type SavedLayout = presets::Options;
+
+/// The profile's option for the scale of the whole HUD.
+const SCALE: (&str, &str) = ("Global", "GlobalScale");
 
 /// What the player's layout has for an option that is overridden for now, in
 /// the kind of value `like` is. `None` when the layout does not say.
@@ -851,6 +879,19 @@ const SETTLE_FRAMES: u32 = 6;
 
 /// The client's starting values for HUD settings (`as.UI.GUIOptions` keys).
 const DEFAULT_GUI_OPTIONS: &[(&str, bool)] = &[("GUI_TrackerQuestVisible", true)];
+
+/// How many ticks after the Interface Editor closes to look whether the parts
+/// that are switched off are out of sight.
+const LOOKS: [u32; 3] = [2, 15, 60];
+
+/// See [`FlashHud::look_for_switched_off`].
+#[derive(Default)]
+struct SwitchedOff {
+    /// The parts that were out of sight before the editor opened.
+    hidden: Vec<String>,
+    /// The ticks left until each look.
+    look_in: Vec<u32>,
+}
 
 /// Every kind of map icon a map's filter can hide (`MapUtility.NOTE_TYPE_*`,
 /// one bit each, vendor `1 << 0` to exploration missions `1 << 17`): a map
@@ -985,13 +1026,33 @@ pub struct FlashHud {
     queued: VecDeque<QueuedCommand>,
     /// Options that hold for now, whatever the player's layout says.
     layout_overrides: Vec<game::ProfileOption>,
-    /// The layout to start with in place of the install's current one:
-    /// `Some(None)` is SWTOR's default layout.
-    starting_profile: Option<Option<String>>,
+    /// The interface preset to start with in place of the one that was written
+    /// down: the one that the movie before this one had.
+    starting_preset: Option<String>,
+    switched_off: SwitchedOff,
+    /// Follows the Interface Editor while it is open.
+    editor: editor::Watch,
+    /// The HUD scale as the host or the editor set it last.
+    global_scale: Option<f64>,
+    /// The presets, for the host. It outlives a change of root movie.
+    preset_news: SharedPresetNews,
     /// Options the host has not taken yet. It outlives a change of root movie.
     layout_changes: LayoutChanges,
+    /// The replies the conversation asks for.
+    replies: Option<Replies>,
+    /// How often they were looked for, and whether the log has the wheel's parts.
+    reply_looks: (u32, bool),
+    /// Where they are, for the host. It outlives a change of root movie.
+    reply_places: SharedReplyPlaces,
     /// The host draws the [`HOST_DRAWN_WINDOWS`], so the movie must not.
     host_draws_windows: bool,
+    /// The sizes the player wants SWTOR's windows at, such as the mission log.
+    window_sizes: WindowSizes,
+    /// The windows that are open and can be sized, for the host. It outlives a
+    /// change of root movie.
+    sized_windows: SharedSizedWindows,
+    /// The ticks until they are looked for again.
+    window_look: u8,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -1293,15 +1354,40 @@ impl FlashHud {
                 .and_then(|g| g.clone())
                 .ok_or("no HUD has started yet to share its game data")?,
         };
-        let scaleform_config = front_end::scaleform_config(root_name);
-
         let (width, height) = (width.max(1), height.max(1));
         let scale_factor = sanitize_scale_factor(scale_factor);
         let live_blitter = shared_gpu
             .as_ref()
             .map(|gpu| live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone()));
         let (renderer, gpu_blitter) = build_renderer(width, height, shared_gpu, root_name)?;
+        Self::on_renderer(
+            Box::new(renderer),
+            gpu_blitter,
+            live_blitter,
+            game,
+            (width, height, scale_factor),
+            font_cache,
+            font_swf,
+            root_name,
+            clipboard,
+        )
+    }
 
+    /// Start the HUD on a renderer that is there already. A test gives it one
+    /// that draws nothing, so it needs no GPU.
+    #[allow(clippy::too_many_arguments)]
+    fn on_renderer(
+        renderer: Box<dyn ruffle_render::backend::RenderBackend>,
+        gpu_blitter: Option<gpu_blit::GpuBlitter>,
+        live_blitter: Option<live_image::LiveBlitter>,
+        game: Arc<GameData>,
+        (width, height, scale_factor): (u32, u32, f64),
+        font_cache: Option<Arc<SwfFontCache>>,
+        font_swf: Option<Vec<u8>>,
+        root_name: &str,
+        clipboard: ClipboardBridge,
+    ) -> Result<Self, String> {
+        let scaleform_config = front_end::scaleform_config(root_name);
         game.register_custom_movie(
             manifest_swf::WIDGET_MANIFEST_NAME,
             Arc::new(manifest_swf::build_widget_manifest_swf()),
@@ -1324,7 +1410,7 @@ impl FlashHud {
         let bridge = Rc::new(RefCell::new(bridge_val));
         let trace_enabled = std::env::var_os("OPENHERO_FLASH_TRACE").is_some();
         let player = PlayerBuilder::new()
-            .with_renderer(renderer)
+            .with_boxed_renderer(renderer)
             .with_navigator(navigator)
             .with_ui(SwtorUiBackend::new(clipboard))
             .with_log(Log(trace_enabled))
@@ -1381,9 +1467,19 @@ impl FlashHud {
             stage: Stage::Loading,
             queued: VecDeque::new(),
             layout_overrides: Vec::new(),
-            starting_profile: None,
+            starting_preset: None,
+            switched_off: SwitchedOff::default(),
+            editor: editor::Watch::default(),
+            global_scale: None,
+            preset_news: SharedPresetNews::default(),
             layout_changes: LayoutChanges::default(),
+            replies: None,
+            reply_looks: (0, false),
+            reply_places: SharedReplyPlaces::default(),
             host_draws_windows: false,
+            window_sizes: WindowSizes::default(),
+            sized_windows: SharedSizedWindows::default(),
+            window_look: 0,
             pending_dialog: None,
             gpu_blitter,
             live_blitter,
@@ -1699,6 +1795,7 @@ impl FlashHud {
         self.executor.run();
         self.advance();
         self.hide_host_drawn_windows();
+        self.look_for_windows();
         // The host never answered the dragger: the held input goes on.
         if self
             .awaiting_dragger
@@ -1709,6 +1806,118 @@ impl FlashHud {
         if self.tracker_stale && self.stage == Stage::Ready && self.tracker_awake() {
             self.tracker_stale = false;
             self.call(MISSION_TRACKER, "updateList", Vec::new());
+        }
+        self.look_for_replies();
+        self.dress_replies();
+    }
+
+    /// Follows the replies on the screen, which take a moment to come up and
+    /// may still move while they do.
+    fn look_for_replies(&mut self) {
+        const LOOK_EVERY: u8 = 5;
+        let Some(replies) = &mut self.replies else {
+            return;
+        };
+        if replies.wait > 0 {
+            replies.wait -= 1;
+            return;
+        }
+        replies.wait = LOOK_EVERY;
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let texts = &replies.texts;
+        let mut places = player
+            .mutate_with_update_context(|ctx| ruffle_core::external::reply_places(ctx, texts));
+        // The log says once what the wheel is made of when it is not found.
+        self.reply_looks.0 += 1;
+        let round = places.as_ref().is_some_and(|p| p.wheel.is_some());
+        if self.reply_looks.0 == 8 && !round && !std::mem::replace(&mut self.reply_looks.1, true) {
+            let count = texts.len();
+            let parts = player
+                .mutate_with_update_context(|ctx| ruffle_core::reply_wheel::describe(ctx, count));
+            eprintln!(
+                "SWTOR HUD replies: no wheel for {count} replies, {places:?}. It is made of:\n{}",
+                parts.join("\n")
+            );
+        }
+        drop(player);
+        let Ok(mut shared) = self.reply_places.lock() else {
+            return;
+        };
+        if let (Some(places), Some(before)) = (&mut places, &*shared) {
+            places.sign = before.sign;
+        }
+        if *shared != places {
+            // They go on moving by hundredths of a pixel for a while.
+            if shared.is_none()
+                && let Some(places) = &places
+            {
+                eprintln!("SWTOR HUD replies: {places:?}");
+            }
+            *shared = places;
+        }
+    }
+
+    /// Colours the reply that the mouse is on and puts the sign of the light or
+    /// the dark side into the middle of the wheel. It comes after everything that
+    /// lets the movie change the replies, so that no picture shows them without
+    /// this.
+    fn dress_replies(&mut self) {
+        let Some(replies) = &self.replies else {
+            return;
+        };
+        let pieces: Vec<[f32; 3]> = replies.sides.iter().map(|side| side.color()).collect();
+        // Gold stays readable on a dark scene, where red and blue do not.
+        let gold = dialog::ForceRewardType::None.color();
+        let words = replies.highlight.then_some(gold);
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let dress = |player: &mut ruffle_core::Player| {
+            let dressed = player.mutate_with_update_context(|ctx| {
+                ruffle_core::reply_wheel::dress_replies(ctx, &pieces, words)
+            });
+            if dressed.changed {
+                player.ask_for_frame();
+            }
+            dressed
+        };
+        let mut dressed = dress(&mut player);
+        // A wheel can come up below a mouse that lies still. The gamepad puts the
+        // mouse on its reply as soon as the words are there, and SWTOR's buttons
+        // do not take it yet then.
+        if dressed.missed && player.mouse_in_stage() {
+            player.look_below_mouse();
+            dressed = dress(&mut player);
+        }
+        drop(player);
+        if let Ok(mut shared) = self.reply_places.lock()
+            && let Some(places) = shared.as_mut()
+        {
+            places.sign = dressed.sign;
+        }
+    }
+
+    /// Takes what is asked for now, and forgets where the replies before were.
+    fn ask_for_replies(&mut self, next: &dialog::DialogState) {
+        let choices = if next.active { &next.choices[..] } else { &[] };
+        let replies = Replies {
+            texts: choices.iter().map(|c| c.text.clone()).collect(),
+            sides: choices.iter().map(|c| c.force_reward).collect(),
+            highlight: next.reply_highlight,
+            wait: 0,
+        };
+        if let Some(now) = &mut self.replies
+            && (&now.texts, &now.sides) == (&replies.texts, &replies.sides)
+        {
+            now.highlight = replies.highlight;
+            return;
+        }
+        self.replies = (!choices.is_empty()).then_some(replies);
+        self.reply_looks.0 = 0;
+        if let Ok(mut shared) = self.reply_places.lock() {
+            *shared = None;
         }
     }
 
@@ -1757,6 +1966,7 @@ impl FlashHud {
             // frames for the layouts. It was counted in ticks when the HUD
             // ticked at 62.5 Hz.
             Stage::Settling(n) if n >= SETTLE_FRAMES => {
+                self.tell_window_sizes();
                 if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
                     let already_ready = self.custom_functions_ready;
                     let mut ready_now = already_ready;
@@ -1769,11 +1979,7 @@ impl FlashHud {
                     });
                     self.custom_functions_ready = ready_now;
                 }
-                self.apply_profile("default");
-                let chosen = self.starting_profile.take();
-                if let Some(xml) = chosen.unwrap_or_else(|| initial_profile_xml(&self.game)) {
-                    self.apply_profile_xml(&xml);
-                }
+                self.start_with_preset();
                 self.enable_movable_windows();
                 self.hide_empty_party_frames();
                 self.send_default_gui_options();
@@ -1882,6 +2088,12 @@ impl FlashHud {
                     continue;
                 }
                 self.record_layout_change(&bucket, &opt, &val);
+                if (bucket.as_str(), opt.as_str()) == SCALE
+                    && let Value::Number(scale) = val
+                {
+                    self.global_scale = Some(scale);
+                    self.tell_presets(Some(scale));
+                }
                 self.call(
                     PROFILE_MANAGER,
                     "handleGUIOptionChange",
@@ -1898,32 +2110,9 @@ impl FlashHud {
             if !pending_hud_opts.is_empty() {
                 self.dispatch("onChangedGUIOptions", vec![Value::List(pending_hud_opts)]);
             }
-            let pending_saved = self.bridge.borrow_mut().pending_profile_saved.take();
-            if let Some(name) = pending_saved {
-                self.invoke("onChangedGUIProfileName", vec![Value::String(name)]);
-            }
-            let pending_load = self.bridge.borrow_mut().pending_profile_load.take();
-            if let Some(name) = pending_load {
-                let builtin_stem = self
-                    .game
-                    .default_profiles()
-                    .into_iter()
-                    .find(|(d, f)| f.eq_ignore_ascii_case(&name) || d.eq_ignore_ascii_case(&name))
-                    .map(|(_, f)| f);
-                if let Some(stem) = builtin_stem {
-                    self.apply_profile(&stem);
-                } else if let Some(xml) = self.game.profile_raw(&name) {
-                    self.apply_profile("default");
-                    self.apply_profile_xml(&xml);
-                    self.invoke("onChangedGUIProfileName", vec![Value::String(name)]);
-                } else if let Some(path) = find_user_profile_path(&self.game, &name)
-                    && let Ok(xml) = std::fs::read_to_string(path)
-                {
-                    self.apply_profile("default");
-                    self.apply_profile_xml(&xml);
-                    self.invoke("onChangedGUIProfileName", vec![Value::String(name)]);
-                }
-            }
+            self.follow_editor();
+            self.follow_presets();
+            self.look_for_switched_off();
         }
         if let Some((state, wait)) = self.pending_dialog.take() {
             if wait == 0 {
@@ -1942,27 +2131,327 @@ impl FlashHud {
     /// Replay a shipped GUI profile (with version migrations), as the game's
     /// `loadGUIProfile` does.
     pub fn apply_profile(&mut self, name: &str) {
+        self.apply_shipped(name);
+        self.announce_preset(name);
+    }
+
+    fn apply_shipped(&mut self, name: &str) {
         self.bridge.borrow_mut().profile_edits.clear();
         if let Some(xml) = self.game.profile_raw(name) {
             self.apply_profile_xml(&xml);
         } else {
             self.apply_profile_options(self.game.profile(name));
         }
+    }
+
+    /// Tells the movie which preset is in use. Its editor shows the name, and
+    /// its X goes back to that preset.
+    fn announce_preset(&mut self, name: &str) {
+        self.dispatch(
+            "onChangedGUIProfileName",
+            vec![Value::String(name.to_string())],
+        );
         if let Ok(mut player) = self.player.lock() {
             player.mutate_with_update_context(|ctx| {
                 ruffle_core::external::set_current_gui_profile_name(ctx, name);
             });
         }
-        self.invoke(
-            "onChangedGUIProfileName",
-            vec![Value::String(name.to_string())],
-        );
+    }
+
+    /// Gives the interface everything that a preset holds. `false` when there
+    /// is no such preset.
+    fn apply_preset(&mut self, name: &str) -> bool {
+        let found = self.bridge.borrow().presets.find(name);
+        let file = match found {
+            Some(Preset::Own(file) | Preset::Client(file)) => file,
+            Some(Preset::Shipped(file)) => {
+                self.apply_shipped(&file);
+                self.keep_scale("");
+                return true;
+            }
+            None if self.game.profile_raw(name).is_some() => {
+                self.apply_shipped(name);
+                self.keep_scale("");
+                return true;
+            }
+            None => return false,
+        };
+        match std::fs::read_to_string(&file) {
+            Ok(xml) => {
+                self.apply_shipped(presets::DEFAULT);
+                self.apply_profile_xml(&xml);
+                self.keep_scale(&xml);
+                true
+            }
+            Err(error) => {
+                eprintln!("SWTOR HUD interface preset: {name} cannot be read: {error}");
+                false
+            }
+        }
+    }
+
+    /// A preset has the HUD scale that was in force when it was saved. Those
+    /// from before OpenHero saved it, and SWTOR's own, all say 100%, which says
+    /// nothing about this screen. The scale stays as it is with them.
+    fn keep_scale(&mut self, xml: &str) {
+        let scale = self
+            .preset_scale()
+            .filter(|scale| xml.contains(presets::HAS_SCALE) || (scale - 1.0).abs() > 1e-4);
+        if let Some(scale) = scale.or(self.global_scale) {
+            self.set_global_scale(scale);
+        }
+    }
+
+    /// The HUD scale that the options have now, within what the setting allows.
+    fn preset_scale(&self) -> Option<f64> {
+        let key = (SCALE.0.to_string(), SCALE.1.to_string());
+        let bridge = self.bridge.borrow();
+        let scale: f64 = bridge.profile_edits.get(&key)?.parse().ok()?;
+        scale.is_finite().then(|| scale.clamp(0.5, 1.5))
+    }
+
+    /// Begins with the preset that was in use last, at the host's HUD scale.
+    fn start_with_preset(&mut self) {
+        let scale = self.global_scale;
+        if let Ok(file) = std::env::var("OPENHERO_PROFILE")
+            && let Ok(xml) = std::fs::read_to_string(&file)
+        {
+            self.apply_shipped(presets::DEFAULT);
+            self.apply_profile_xml(&xml);
+            self.announce_preset(presets::DEFAULT);
+        } else {
+            let name = match self.starting_preset.take() {
+                Some(name) => name,
+                None => {
+                    let bridge = self.bridge.borrow();
+                    bridge.presets.bring_back();
+                    bridge.presets.to_start_with()
+                }
+            };
+            let name = if self.apply_preset(&name) {
+                name
+            } else {
+                self.apply_shipped(presets::DEFAULT);
+                presets::DEFAULT.to_string()
+            };
+            eprintln!("SWTOR HUD interface preset: starts with {name}");
+            self.bridge.borrow_mut().use_preset(&name);
+            self.announce_preset(&name);
+        }
+        if let Some(scale) = scale {
+            self.set_global_scale(scale);
+        }
+        self.bridge.borrow_mut().forget_wanted_preset();
+        self.tell_presets(None);
+    }
+
+    /// Loads a preset, by the name that SWTOR or the player gave it. It is the
+    /// one in use from then on.
+    pub fn load_preset(&mut self, name: &str) {
+        let before = self.global_scale;
+        let name = presets::tidy(name);
+        if !self.apply_preset(&name) {
+            return;
+        }
+        eprintln!("SWTOR HUD interface preset: {name} loaded");
+        // The movie knows SWTOR's own by the names of their files.
+        let name = match self.bridge.borrow().presets.find(&name) {
+            Some(Preset::Shipped(file)) => file,
+            _ => name,
+        };
+        self.bridge.borrow_mut().use_preset(&name);
+        self.announce_preset(&name);
+        self.tell_presets(self.global_scale.filter(|now| Some(*now) != before));
+    }
+
+    /// The preset in use, for the movie that follows this one.
+    pub(crate) fn preset_in_use(&self) -> Option<String> {
+        if self.stage == Stage::Ready {
+            Some(self.bridge.borrow().preset.name.clone())
+        } else {
+            self.starting_preset.clone()
+        }
+    }
+
+    /// Goes back to the preset in use, as it was when it was saved or loaded.
+    fn go_back_to_preset(&mut self) {
+        let presets::InUse { name, options } = self.bridge.borrow().preset.clone();
+        eprintln!("SWTOR HUD interface preset: back to {name} as it was saved or loaded");
+        let before = self.global_scale;
+        self.bridge.borrow_mut().profile_edits.clear();
+        self.apply_profile_options(presets::typed(&options));
+        self.global_scale = self.preset_scale().or(before);
+        self.announce_preset(&name);
+        self.tell_presets(self.global_scale.filter(|now| Some(*now) != before));
+    }
+
+    /// Tells the host when the player closed the Interface Editor with its X,
+    /// and closes what is still open from it.
+    fn follow_editor(&mut self) {
+        if self.editor.is_over() {
+            return;
+        }
+        let place = lock_player_slot(&self.player, &mut self.poison_error)
+            .map(|mut player| player.mutate_with_update_context(|ctx| editor::place(ctx)));
+        let there = match place {
+            Some(editor::Place::OnScreen) | None => true,
+            // It is still open when the whole HUD is out of sight, as in a
+            // conversation.
+            Some(editor::Place::Hidden) => self.shown_parts().is_empty(),
+            Some(editor::Place::Gone) => false,
+        };
+        let said = self.bridge.borrow().was_closed_by_x();
+        let mut watch = std::mem::take(&mut self.editor);
+        let act = watch.tick(said, there, || self.open_windows());
+        self.editor = watch;
+        match act {
+            None => {}
+            Some(editor::Act::MovieSaidIt) => {
+                eprintln!("SWTOR HUD interface editor: closed with its X");
+            }
+            Some(editor::Act::TellHost) => {
+                eprintln!(
+                    "SWTOR HUD interface editor: closed with its X, which the movie did not say"
+                );
+                self.bridge.borrow_mut().answer("cmdEditWindowClosed", &[]);
+            }
+            Some(editor::Act::Close(window)) => {
+                eprintln!(
+                    "SWTOR HUD interface editor: {} is still open after the X and gets closed",
+                    window.id
+                );
+                if window.kind == OpenKind::ContextMenu {
+                    self.call(open_windows::MENU_MANAGER, "clearContextMenu", Vec::new());
+                } else {
+                    self.invoke_function("onHandleGUICancel", Vec::new());
+                }
+            }
+        }
+    }
+
+    /// Does what the movie's editor wants with the presets.
+    fn follow_presets(&mut self) {
+        if self.bridge.borrow().was_closed_by_x() {
+            self.switched_off.look_in = LOOKS.to_vec();
+        }
+        let step = self.bridge.borrow_mut().preset_step();
+        if let Some(step) = step {
+            match step {
+                Step::Load(name) => self.load_preset(&name),
+                Step::Back => self.go_back_to_preset(),
+                Step::Saved => {
+                    let name = self.bridge.borrow().preset.name.clone();
+                    self.announce_preset(&name);
+                }
+            }
+            self.bridge.borrow_mut().forget_wanted_preset();
+        }
+        if self.bridge.borrow().presets_changed {
+            self.tell_presets(None);
+        }
+    }
+
+    /// The parts of the HUD that the interface as it is now has switched off.
+    fn switched_off_parts(&self) -> Vec<String> {
+        let held = |part: &str| {
+            self.layout_overrides
+                .iter()
+                .any(|o| o.bucket == part && o.option == "enabled")
+        };
+        self.bridge
+            .borrow()
+            .profile_edits
+            .iter()
+            .filter(|((part, option), value)| {
+                option == "enabled" && *value == "false" && !held(part)
+            })
+            .map(|((part, _), _)| part.clone())
+            .collect()
+    }
+
+    fn shown_parts(&mut self) -> Vec<String> {
+        lock_player_slot(&self.player, &mut self.poison_error)
+            .map_or_else(Vec::new, |mut player| {
+                player.mutate_with_update_context(ruffle_core::hud_parts::shown_hud_parts)
+            })
+    }
+
+    /// The Interface Editor opens and shows every part. Notes those that are
+    /// switched off and out of sight until then.
+    fn note_switched_off(&mut self) {
+        let shown = self.shown_parts();
+        self.switched_off.hidden = self
+            .switched_off_parts()
+            .into_iter()
+            .filter(|part| !shown.contains(part))
+            .collect();
+        self.switched_off.look_in.clear();
+    }
+
+    /// Some parts, such as the overlay map (`HudWorldMap`), stayed in sight
+    /// after the editor closed, although the player's preset has them switched
+    /// off. The movie is told again to switch those off.
+    fn look_for_switched_off(&mut self) {
+        let mut due = false;
+        self.switched_off.look_in.retain_mut(|ticks| {
+            *ticks -= 1;
+            due |= *ticks == 0;
+            *ticks > 0
+        });
+        if !due {
+            return;
+        }
+        let off = self.switched_off_parts();
+        let hidden = self.switched_off.hidden.clone();
+        let mut back = self.shown_parts();
+        back.retain(|part| off.contains(part) && hidden.contains(part));
+        if back.is_empty() {
+            return;
+        }
+        eprintln!("SWTOR HUD interface preset: {back:?} came back though switched off");
+        for part in &back {
+            // It may count as switched off already, and then only a change does
+            // something.
+            for on in [true, false] {
+                self.change_gui_option(part.clone(), "enabled".to_string(), Value::Bool(on));
+            }
+        }
+        let mut left = self.shown_parts();
+        left.retain(|part| back.contains(part));
+        if !left.is_empty() {
+            eprintln!("SWTOR HUD interface preset: {left:?} taken out of sight");
+            if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+                player.mutate_with_update_context(|context| {
+                    ruffle_core::hud_parts::hide_hud_parts(context, &left);
+                });
+            }
+        }
+    }
+
+    /// Tells the host which presets there are and which one is in use, and the
+    /// HUD scale if that came from one of them or from the editor.
+    fn tell_presets(&mut self, scale: Option<f64>) {
+        let (names, used) = {
+            let mut bridge = self.bridge.borrow_mut();
+            bridge.presets_changed = false;
+            bridge.presets.choices(&bridge.preset.name)
+        };
+        if let Ok(mut news) = self.preset_news.lock() {
+            // One that the host has not taken yet can still say something of the
+            // scale.
+            let scale = scale.or_else(|| news.as_ref()?.scale);
+            *news = Some(PresetNews { names, used, scale });
+        }
     }
 
     /// Push conversation state changes into SWTOR's `ConversationState`,
     /// `ConversationSubtitles`, and `ConversationResponse` movies.
     pub fn apply_dialog(&mut self, prev: &dialog::DialogState, next: &dialog::DialogState) {
         self.bridge.borrow_mut().in_conversation = next.active;
+        self.ask_for_replies(next);
+        if let Some(options) = dialog::sign_options(prev, next) {
+            self.invoke("onChangedGUIOptions", vec![options]);
+        }
         let prev_type = effective_conversation_type(prev);
         let next_type = effective_conversation_type(next);
         if next.active && (!prev.active || prev_type != next_type) {
@@ -2041,6 +2530,8 @@ impl FlashHud {
             || prev.node_id != next.node_id
             || prev.choices != next.choices
             || prev.send_immediately != next.send_immediately
+            // The movie puts the signs in when it writes the replies.
+            || prev.reply_signs != next.reply_signs
         {
             if let Some(args) =
                 dialog::build_choices_args(next.node_id, &next.choices, next.send_immediately)
@@ -2099,13 +2590,84 @@ impl FlashHud {
         self.apply_profile_options(options);
     }
 
-    /// Update the HUD's `GlobalScale` option (`1.0` = 100%).
+    /// Update the HUD's `GlobalScale` option (`1.0` = 100%). The preset in use
+    /// is saved with it.
     pub fn set_global_scale(&mut self, scale: f64) {
+        self.global_scale = Some(scale);
+        self.bridge
+            .borrow_mut()
+            .set_by_host(SCALE.0, SCALE.1, format!("{scale}"));
         self.change_gui_option(
             "Global".to_string(),
             "GlobalScale".to_string(),
             Value::Number(scale),
         );
+    }
+
+    /// Sets the sizes SWTOR's windows are drawn at. None of them grows past the
+    /// edge of the screen.
+    pub fn set_window_sizes(&mut self, sizes: WindowSizes) {
+        if self.window_sizes == sizes {
+            return;
+        }
+        self.window_sizes = sizes;
+        if self.stage != Stage::Ready {
+            return;
+        }
+        self.tell_window_sizes();
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            player.mutate_with_update_context(ruffle_core::window_sizes::lay_out_again);
+        }
+        self.window_look = 0;
+    }
+
+    /// Gives the player the sizes, which it looks up as SWTOR lays a window out.
+    fn tell_window_sizes(&mut self) {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            let config = ScaleformConfig {
+                window_sizes: self.window_sizes.clone(),
+                ..player.scaleform_config().clone()
+            };
+            player.set_scaleform_config(config);
+        }
+    }
+
+    /// Finds the open windows and their close buttons for the host. While one is
+    /// open they are looked for at every tick, because the player can drag it.
+    fn look_for_windows(&mut self) {
+        const LOOK_EVERY: u8 = 5;
+        if self.stage != Stage::Ready {
+            return;
+        }
+        if self.window_look > 0 {
+            self.window_look -= 1;
+            return;
+        }
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let now = player.mutate_with_update_context(ruffle_core::window_sizes::sized_windows);
+        drop(player);
+        if now.is_empty() {
+            self.window_look = LOOK_EVERY;
+        }
+        let Ok(mut shared) = self.sized_windows.lock() else {
+            return;
+        };
+        if **shared == now {
+            return;
+        }
+        for window in &now {
+            if !shared.iter().any(|was| was.name == window.name) {
+                eprintln!(
+                    "SWTOR HUD window {} is open at {:.0}% and can have up to {:.0}%",
+                    window.name,
+                    window.now * 100.0,
+                    window.most * 100.0
+                );
+            }
+        }
+        *shared = Arc::new(now);
     }
 
     /// Update the OpenHero option values shown in `PreferencesWindow`.
@@ -2680,6 +3242,7 @@ impl FlashHud {
             _ => {}
         }
         self.mouse_event(input);
+        self.dress_replies();
         // A carried icon let go over the HUD where nothing takes it (a
         // window's background): the drag is cancelled, as dropping it back
         // on its own slot does. Only an icon picked up by this very click
@@ -2967,11 +3530,32 @@ impl FlashHud {
             self.start_panel_fixup();
         }
         let dragger = name == "setDragger";
+        // The host opens the Interface Editor, or closes it as with Escape.
+        let editor = (name == "asInvokeOnToggleEditMode")
+            .then(|| matches!(args.first(), Some(Value::Bool(true))));
+        if let Some(opens) = editor {
+            self.bridge.borrow_mut().host_closes_editor = !opens;
+            if opens {
+                self.note_switched_off();
+                self.editor = editor::Watch::start(&self.open_windows());
+            } else {
+                self.bridge.borrow_mut().note_switches();
+                self.editor = editor::Watch::default();
+            }
+        }
         self.call_now(
             INVOKES,
             "dispatchInvokeEvent",
             vec![Value::String(name.into()), Value::List(args)],
         );
+        if editor == Some(false) {
+            let changed = self.bridge.borrow_mut().give_back_switches();
+            for part in changed {
+                self.change_gui_option(part, "enabled".to_string(), Value::Bool(false));
+            }
+            self.bridge.borrow_mut().keep_preset_changes();
+            self.switched_off.look_in = LOOKS.to_vec();
+        }
         if dragger && self.awaiting_dragger.is_some() {
             self.release_held_mouse();
         }

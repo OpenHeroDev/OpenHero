@@ -2276,6 +2276,7 @@ fn the_damage_settings_scale_the_player_and_the_enemies_apart() {
         weapon: 200,
         power: 50,
         enemies: 300,
+        allies: 40,
     };
     let dealt = |by: EntityId, on: EntityId, attack: Attack, scale: DamageScale| {
         let mut w = world();
@@ -2299,7 +2300,8 @@ fn the_damage_settings_scale_the_player_and_the_enemies_apart() {
         (ME, FOE, Attack::Ranged, 200),
         (ME, FOE, Attack::Force, 50),
         (ME, FOE, Attack::Tech, 50),
-        (FRIEND, FOE, Attack::Melee, 100),
+        (FRIEND, FOE, Attack::Melee, 40),
+        (FRIEND, FOE, Attack::Tech, 40),
         (FOE, ME, Attack::Melee, 300),
         (FOE, ME, Attack::Force, 300),
         (FOE, FRIEND, Attack::Ranged, 300),

@@ -771,6 +771,7 @@ fn open_at(
             game.talk = Some(Talk {
                 walk,
                 selected: 0,
+                lit_at: None,
                 name: name.clone(),
                 bank,
                 voiced: None,
@@ -4287,11 +4288,12 @@ pub fn film(
     }
 }
 
-/// Keys and pad buttons while a conversation is open: 1-9 pick directly,
-/// arrows or the D-pad move the focus, Enter/Space/A pick it, and B/Menu
-/// closes. Space also skips a line with no choices. `pad` holds the gamepad
-/// presses that belong to the conversation (`openhero_state::PadFrame`). It is
-/// empty while a menu above the conversation has the gamepad.
+/// Keys and pad buttons while a conversation is open: 1-9 pick directly, the
+/// arrows move the focus and Enter/Space pick it. The D-pad (or the left stick,
+/// which the HUD reads) lights a reply and A picks the lit one. B/Menu closes.
+/// Space also skips a line with no choices. `pad` holds the gamepad presses that
+/// belong to the conversation (`openhero_state::PadFrame`). It is empty while a
+/// menu above the conversation has the gamepad.
 pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pad: &[PadButton]) -> bool {
     const DIGITS: [KeyCode; 9] = [
         KeyCode::Digit1,
@@ -4323,9 +4325,9 @@ pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pad: &[PadButton]) 
         }
         for b in pad {
             match b {
-                PadButton::DPadUp | PadButton::DPadLeft => step -= 1,
-                PadButton::DPadDown | PadButton::DPadRight => step += 1,
-                PadButton::South => pick = pick.or(Some(t.selected)),
+                PadButton::DPadUp | PadButton::DPadLeft => t.light_next(-1),
+                PadButton::DPadDown | PadButton::DPadRight => t.light_next(1),
+                PadButton::South => pick = pick.or(t.lit()),
                 PadButton::East | PadButton::Start => closed = true,
                 _ => {}
             }

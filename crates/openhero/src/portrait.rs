@@ -255,7 +255,9 @@ pub struct VirtualRoomState {
     pub height: u32,
     pub active: bool,
     pub rtt_name: String,
-    /// Turntable orbit angle in radians relative to facing the front of the player.
+    /// How far the player has turned the character from facing them, in
+    /// radians. A positive turn takes the side that faces the player to the
+    /// right ([`room_camera_side`]).
     pub yaw: f32,
     /// Camera distance from the player in meters.
     pub zoom: f32,
@@ -408,19 +410,21 @@ struct SnapshotState {
     player_refresh: f32,
     target_refresh: f32,
     companion_refresh: f32,
-    /// Each portrayed body's face, as a direction in its head joint's own
-    /// space ([`face_axis`]).
-    faces: std::collections::HashMap<Entity, Vec3>,
 }
 
-/// The direction a face looks in its head joint's space, from a moment the
-/// character stands at ease: then the face looks the way the body faces
-/// (the root's +Z, as models face +Z at rest). The head joint's own axes
-/// are not the face's, and in a fight the body's facing is not where the
-/// face looks (the chest turns to the foe, a swing turns the whole figure),
-/// so neither alone keeps the face in the disc.
-fn face_axis(head: &GlobalTransform, root: &GlobalTransform) -> Vec3 {
-    head.rotation().inverse() * (root.rotation() * Vec3::Z)
+/// The direction a face looks in its head joint's space. The head joint's own
+/// axes are not the face's, but at rest every model faces +Z, and the joint's
+/// inverse bind matrix is what carries the model at rest into its space.
+///
+/// So it does not matter how the character stands when the picture is taken. A
+/// new character comes into the world with the camera turned another way, and
+/// in Action mode the chest and the head follow the camera; a head can be
+/// turned to a target, and a swing turns the whole figure.
+fn face_axis(inverse_bind: &Mat4) -> Vec3 {
+    inverse_bind
+        .transform_vector3(Vec3::Z)
+        .try_normalize()
+        .unwrap_or(Vec3::Z)
 }
 
 /// Seconds between a portrait's snapshots.
@@ -1005,17 +1009,9 @@ fn aim(
             *frames_left = 30;
         }
         let head = head_joint(body).and_then(|joint| joints.get(joint).ok());
-        // At ease (out of combat, standing still), learn where its face
-        // looks in its head's space; a character without a unit (a vendor)
-        // is always at ease.
-        let at_ease = unit.is_none_or(|id| {
-            game.world.unit(id).is_some_and(|u| !u.in_combat)
-                && (id != viewer::PLAYER || game.movement == (0.0, 0.0))
-        });
-        if at_ease && let Some(head) = head {
-            snap.faces.insert(entity, face_axis(head, root));
-        }
-        if *frames_left == 0 {
+        // In a conversation the figures act, and the HUD is away. The picture
+        // is taken when it is over.
+        if *frames_left == 0 || (game.talk.is_some() && *kind != Portrait::Target) {
             camera.is_active = false;
             continue;
         }
@@ -1023,15 +1019,16 @@ fn aim(
             camera.is_active = false;
             continue;
         };
-        // The face looks along its learnt axis through the head as it is
-        // posed now, however the character turns or fights; the body's
-        // facing until one is learnt. Seen three-quarters on, as SWTOR's
-        // portraits are.
+        // The face looks along its axis through the head as it is posed now,
+        // however the character turns or fights. Seen three-quarters on, as
+        // SWTOR's portraits are.
         let level = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
-        let mut flat = snap
-            .faces
-            .get(&entity)
-            .map_or(Vec3::ZERO, |axis| level(head.rotation() * *axis));
+        let mut flat = body
+            .set
+            .compiled
+            .head
+            .and_then(|joint| body.inverse_bind.get(joint))
+            .map_or(Vec3::ZERO, |rest| level(head.rotation() * face_axis(rest)));
         if flat.length_squared() == 0.0 {
             flat = level(root.rotation() * Vec3::Z);
         }
@@ -1065,6 +1062,14 @@ fn aim(
             }
         }
     }
+}
+
+/// Which way the preview's camera lies from a character who faces `facing`,
+/// once the player has turned them by `yaw`. The character stands still and
+/// the camera goes round them the other way. So a turn to the right takes the
+/// side that faces the player to the right, as the hand does that drags it.
+fn room_camera_side(facing: Vec3, yaw: f32) -> Vec3 {
+    Quat::from_rotation_y(-yaw) * facing
 }
 
 /// Aims the full-body Virtual Room camera at the standalone preview rig
@@ -1141,7 +1146,7 @@ fn aim_virtual_room(
     } else {
         Vec3::Z
     };
-    let orbit = Quat::from_rotation_y(vr.yaw) * base_facing;
+    let orbit = room_camera_side(base_facing, vr.yaw);
 
     let foot_y = root.translation().y;
     let head_y = head_joint(body)
@@ -1206,6 +1211,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_preview_turns_the_way_the_player_pushes() {
+        // Where the character's front is in the picture, to the right of its
+        // middle, whichever way they stand.
+        for facing in [Vec3::Z, Vec3::NEG_X, Vec3::new(0.6, 0.0, -0.8)] {
+            let front = |room: &VirtualRoomState| {
+                let eye = room_camera_side(facing, room.yaw) * room.zoom;
+                let view = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+                (view.rotation.inverse() * facing).x
+            };
+            let mut room = VirtualRoomState::default();
+            assert!(front(&room).abs() < 1e-5);
+            room.rotate(0.3);
+            assert!(front(&room) > 0.2, "the stick or button to the right");
+            room.rotate(-0.6);
+            assert!(front(&room) < -0.2, "the stick or button to the left");
+            room.reset();
+            room.drag(20.0, 0.0);
+            assert!(front(&room) > 0.2, "a drag to the right");
+            room.drag(-40.0, 0.0);
+            assert!(front(&room) < -0.2, "a drag to the left");
+        }
+    }
+
+    #[test]
     fn in_first_person_the_player_leaves_the_worlds_layers_only() {
         let world = RenderLayers::from_layers(&[0, 2]);
         let preview = RenderLayers::layer(PORTRAIT_LAYER);
@@ -1227,19 +1256,18 @@ mod tests {
     }
 
     #[test]
-    fn a_learnt_face_axis_follows_the_head_not_the_body() {
-        // A head joint whose own axes point anywhere: at ease, the face
-        // looks the way the body faces.
-        let root = GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_y(1.2)));
+    fn the_face_is_found_however_the_head_is_turned() {
+        // A head joint whose own axes point anywhere, on a body that faces
+        // some way.
         let rest = Quat::from_euler(EulerRot::XYZ, 1.1, -0.4, 2.3);
-        let head = GlobalTransform::from(Transform::from_rotation(rest));
-        let axis = face_axis(&head, &root);
-        let facing = root.rotation() * Vec3::Z;
-        assert!((head.rotation() * axis - facing).length() < 1e-4);
-        // The head turns 90 degrees to the left in a swing while the body
-        // keeps its facing: the face turns with the head.
+        let place = Transform::from_xyz(0.02, 1.7, -0.05).with_rotation(rest);
+        let axis = face_axis(&place.to_matrix().inverse());
+        let root = Quat::from_rotation_y(1.2);
+        let facing = root * Vec3::Z;
+        assert!((root * rest * axis - facing).length() < 1e-4);
+        // The chest and the head follow the camera 90 degrees to the left,
+        // while the body keeps its facing: the face turns with the head.
         let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let swung = GlobalTransform::from(Transform::from_rotation(turn * rest));
-        assert!((swung.rotation() * axis - turn * facing).length() < 1e-4);
+        assert!((turn * root * rest * axis - turn * facing).length() < 1e-4);
     }
 }

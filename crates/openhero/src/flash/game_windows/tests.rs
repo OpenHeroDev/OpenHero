@@ -75,13 +75,41 @@ fn every_window_has_a_frame_that_fits_the_stage() {
             Vec2::new(2560.0, 1440.0),
             Vec2::new(3840.0, 2160.0),
         ] {
-            for hud in [0.5, 1.0, 1.5] {
-                let size = layout::frame_size(win, stage, hud);
+            for scale in [0.5, 1.0, 1.5, 2.0] {
+                let (size, _) = layout::frame_size(win, stage, scale.into());
                 assert!(size.x <= stage.x && size.y <= stage.y, "{win:?} on {stage}");
             }
         }
     }
     assert!(frame_spec("openhero_wardrobe").is_none());
+}
+
+#[test]
+fn the_escape_menu_has_no_size_bar_and_the_other_windows_have_one() {
+    let stage = Vec2::new(1280.0, 800.0);
+    let saved = format!("{ABILITIES_ID} 80\n");
+    let menu = input::options::Menu {
+        window_sizes: input::window_sizes::WindowSizes::from_text(&saved),
+        ..Default::default()
+    };
+    assert_eq!(menu.window_size(ESCAPE_ID), 1.0.into());
+    assert_eq!(menu.window_size(ABILITIES_ID).now, 0.8);
+
+    let mut frames = RustWindowFrames::default();
+    for win in Win::ALL {
+        frames.register(frame_spec(win.id()).expect("a frame"));
+        frames.open(win.id(), stage);
+        let wanted = menu.window_size(win.id());
+        fit(&mut frames, win, win.title(), stage, wanted);
+    }
+    let with_bar: Vec<_> = frames.sizable().map(|w| w.id).collect();
+    assert_eq!(with_bar, [ABILITIES_ID, VENDOR_ID]);
+
+    // The menu still has the size of all windows, in the middle of the screen.
+    let (size, _) = layout::frame_size(Win::Escape, stage, 1.0.into());
+    let [left, top, right, bottom] = frames.outer_rect(ESCAPE_ID).expect("the menu");
+    assert_eq!(Vec2::new(right - left, bottom - top), size);
+    assert_eq!(Vec2::new(left + right, top + bottom), stage);
 }
 
 #[test]
@@ -290,7 +318,8 @@ fn every_page_draws_inside_its_window() {
     }
     let menu = drawn(Win::Escape, &states[0].1, &vendor, &slots);
     let works = |p: &(Rect, Option<Act>)| matches!(p.1, Some(Act::Menu(_)));
-    assert_eq!(menu.iter().filter(|p| works(p)).count(), MENU.len() - 1);
+    // All but the latest update and the tutorials, which have nothing to show.
+    assert_eq!(menu.iter().filter(|p| works(p)).count(), MENU.len() - 2);
 }
 
 /// Three vendors of the game, from their records to the window's rows.

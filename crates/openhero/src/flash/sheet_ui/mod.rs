@@ -21,6 +21,7 @@ use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::hsl_enums as con;
+use input::options::WantedSize;
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
@@ -86,7 +87,7 @@ pub(crate) fn frame_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<R
         INVENTORY_ID => ("INVENTORY", RustFrameChrome::DockedPanel, false),
         _ => return None,
     };
-    let size = layout::frame_size(character, Vec2::new(1920.0, 1080.0), 1.0);
+    let (size, _) = layout::frame_size(character, Vec2::new(1920.0, 1080.0), 1.0.into());
     Some(rust_frame_spec_at(
         id,
         title,
@@ -103,9 +104,9 @@ pub(super) fn stage(o: &Overlay) -> Vec2 {
 }
 
 /// Sizes a window's frame for the stage.
-fn fit(rust_frames: &mut RustWindowFrames, which: Which, stage: Vec2, hud_scale: f32) {
-    let size = layout::frame_size(which == Which::Character, stage, hud_scale);
-    rust_frames.set_size(which.id(), size.x, size.y, stage);
+fn fit(rust_frames: &mut RustWindowFrames, which: Which, stage: Vec2, wanted: WantedSize) {
+    let (size, range) = layout::frame_size(which == Which::Character, stage, wanted);
+    rust_frames.fit(which.id(), size, range, stage);
 }
 
 fn is_open(o: &Overlay, which: Which) -> bool {
@@ -527,7 +528,12 @@ pub(super) fn update(
 
     // Hidden under the Escape menu and dialogs, and until the frame is up.
     let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    fit(&mut rust_frames, which, stage, game.menu.hud_scale_value());
+    fit(
+        &mut rust_frames,
+        which,
+        stage,
+        game.menu.window_size(which.id()),
+    );
     let dock = (!o.modal_open())
         .then(|| modern_window_dock_frac(&rust_frames, stage, which.id()))
         .flatten();
@@ -952,6 +958,7 @@ pub(super) fn update(
         own_stick: has_preview && !over_list,
         has_tabs: true,
         has_pages: which == Which::Character,
+        ..default()
     };
     menus.set_traits(which, traits);
 

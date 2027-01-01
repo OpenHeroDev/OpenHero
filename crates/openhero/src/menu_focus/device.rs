@@ -3,8 +3,9 @@
 
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
-use openhero_state::START_HOLD_SECONDS;
+use openhero_state::{ButtonChanges, START_HOLD_SECONDS, pad_button};
 
+use super::MenuFocusSettings;
 use super::nav::Dir;
 
 /// How far the mouse has to move, in the mouse's own units, before it takes
@@ -13,7 +14,7 @@ const MOUSE_DISTANCE: f32 = 12.0;
 /// The mouse has to cover that distance without a rest this long, in seconds.
 const MOUSE_REST: f32 = 0.3;
 /// The right stick's travel that counts as none.
-const STICK_DEAD: f32 = 0.2;
+pub(super) const STICK_DEAD: f32 = 0.2;
 
 /// What the player used last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,12 +70,26 @@ impl Role {
     }
 }
 
+/// What the buttons of the ring of windows did this frame. The player chooses
+/// them ([`MenuFocusSettings::ring_buttons`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct RingButtons {
+    /// One that has no role in menus went down, and opens the ring at once.
+    pub pressed: bool,
+    /// One that has no role in menus and opens the ring when it is held went
+    /// down.
+    pub began: bool,
+    /// Such a button came up.
+    pub ended: bool,
+}
+
 /// What the gamepads did this frame. All connected gamepads count as one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct MenuPad {
     pub pressed: Vec<Role>,
     pub released: Vec<Role>,
     pub held: Vec<Role>,
+    pub ring: RingButtons,
     /// The right stick, up positive, without its dead zone.
     pub stick: Vec2,
     /// Any button went down, also one that has no use in menus.
@@ -82,21 +97,35 @@ pub(crate) struct MenuPad {
 }
 
 impl MenuPad {
-    pub(super) fn read<'a>(pads: impl IntoIterator<Item = &'a Gamepad>, swap: bool) -> Self {
+    pub(super) fn read<'a>(
+        pads: impl IntoIterator<Item = &'a Gamepad>,
+        settings: &MenuFocusSettings,
+    ) -> Self {
+        let pads: Vec<&Gamepad> = pads.into_iter().collect();
+        let role = |b: &GamepadButton| Role::of(*b, settings.swap_a_and_b);
+        // How a button without a role opens the ring.
+        let ring = |b: &GamepadButton| settings.ring_on(pad_button(*b)?);
+        let changes = ButtonChanges::read(pads.iter().copied());
         let mut out = Self::default();
+        for b in &changes.down {
+            match role(b) {
+                Some(role) => out.pressed.push(role),
+                None => {
+                    out.ring.pressed |= ring(b) == Some(false);
+                    out.ring.began |= ring(b) == Some(true);
+                }
+            }
+        }
+        for b in &changes.up {
+            match role(b) {
+                Some(role) => out.released.push(role),
+                None => out.ring.ended |= ring(b) == Some(true),
+            }
+        }
         for pad in pads {
             let buttons = pad.digital();
             out.used |= buttons.get_just_pressed().next().is_some();
-            let roles = |list: &mut Vec<Role>, b: &GamepadButton| list.extend(Role::of(*b, swap));
-            for b in buttons.get_just_pressed() {
-                roles(&mut out.pressed, b);
-            }
-            for b in buttons.get_just_released() {
-                roles(&mut out.released, b);
-            }
-            for b in buttons.get_pressed() {
-                roles(&mut out.held, b);
-            }
+            out.held.extend(buttons.get_pressed().filter_map(role));
             let stick = pad.right_stick();
             if stick.length() > STICK_DEAD && stick.length() > out.stick.length() {
                 out.stick = stick;
@@ -117,7 +146,7 @@ impl MenuPad {
 
 /// Follows which device the player uses.
 #[derive(Debug, Clone, Default)]
-pub(super) struct DeviceSwitch {
+pub(crate) struct DeviceSwitch {
     pub device: MenuDevice,
     travelled: f32,
     rested: f32,
@@ -125,7 +154,7 @@ pub(super) struct DeviceSwitch {
 
 impl DeviceSwitch {
     /// `clicked` covers the mouse's buttons and its wheel.
-    pub(super) fn step(&mut self, moved: Vec2, clicked: bool, pad: bool, seconds: f32) {
+    pub(crate) fn step(&mut self, moved: Vec2, clicked: bool, pad: bool, seconds: f32) {
         if pad {
             (self.device, self.travelled) = (MenuDevice::Pad, 0.0);
             return;
@@ -145,7 +174,7 @@ impl DeviceSwitch {
     }
 }
 
-/// What the Start button did.
+/// What the Start button did, or a button of the ring of windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartPress {
     Tap,
@@ -153,11 +182,13 @@ pub(super) enum StartPress {
     Hold,
 }
 
-/// Tells a tap of the Start button from a hold.
+/// Tells a tap of the Start button from a hold, and does the same for the
+/// buttons of the ring of windows.
 #[derive(Debug, Clone, Default)]
 pub(super) struct StartButton {
     held: Option<f32>,
-    /// The press already gave the focus back, so its tap does nothing more.
+    /// The press already gave the focus back, or the button has no use for a
+    /// tap, so its tap does nothing more.
     used: bool,
 }
 

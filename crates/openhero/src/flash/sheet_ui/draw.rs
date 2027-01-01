@@ -28,8 +28,6 @@ const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
 const SLOT_EDGE: Color = Color::srgba(0.12, 0.38, 0.50, 0.55);
 const FAINT: Color = Color::srgba(0.42, 0.62, 0.74, 0.30);
 const GREEN: Color = Color::srgb(0.28, 0.92, 0.36);
-const LIGHT_SIDE: Color = Color::srgb(0.15, 0.50, 0.95);
-const DARK_SIDE: Color = Color::srgb(0.88, 0.16, 0.18);
 const DIM: f32 = 0.45;
 
 /// Everything one drawing of the window shows.
@@ -884,8 +882,8 @@ impl View<'_> {
         ));
         let tier = standing.tier_id;
         for (mirror, colour, reached) in [
-            (-1.0, LIGHT_SIDE, tier.max(0)),
-            (1.0, DARK_SIDE, (-tier).max(0)),
+            (-1.0, ui_theme::LIGHT_SIDE, tier.max(0)),
+            (1.0, ui_theme::DARK_SIDE, (-tier).max(0)),
         ] {
             for (i, angle) in [160.0f32, 130.0, 100.0, 69.0, 43.0].into_iter().enumerate() {
                 let turn = (mirror * angle).to_radians();
@@ -918,7 +916,7 @@ impl View<'_> {
             Right,
             credits_text(*light),
             12.5,
-            LIGHT_SIDE,
+            ui_theme::LIGHT_SIDE,
             false,
         );
         self.write(
@@ -927,7 +925,7 @@ impl View<'_> {
             Left,
             credits_text(*dark),
             12.5,
-            DARK_SIDE,
+            ui_theme::DARK_SIDE,
             false,
         );
     }

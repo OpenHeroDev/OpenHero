@@ -372,6 +372,8 @@ pub struct DamageScale {
     pub power: u32,
     /// Every attack of an enemy on the player's side.
     pub enemies: u32,
+    /// Every attack of the player's companions and other allies on an enemy.
+    pub allies: u32,
 }
 
 impl Default for DamageScale {
@@ -380,6 +382,7 @@ impl Default for DamageScale {
             weapon: 100,
             power: 100,
             enemies: 100,
+            allies: 100,
         }
     }
 }
@@ -6570,8 +6573,9 @@ impl World {
                 weapon,
                 power,
                 enemies,
+                allies,
             } = self.damage_scale;
-            for share in [weapon, power, enemies] {
+            for share in [weapon, power, enemies, allies] {
                 eat(i64::from(share));
             }
         }

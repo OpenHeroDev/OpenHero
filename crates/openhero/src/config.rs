@@ -201,6 +201,13 @@ pub(crate) fn save_hud_scale(scale: f32) {
     let _ = std::fs::write(path, format!("{val:.4}\n"));
 }
 
+/// Keeps the sizes that single windows have.
+pub(crate) fn save_window_sizes(g: &mut Game) {
+    if let Err(e) = g.menu.window_sizes.save() {
+        g.log.push(format!("window sizes not saved: {e}"));
+    }
+}
+
 pub(crate) fn gameplay_path() -> Option<std::path::PathBuf> {
     Some(input::settings_dir()?.join("gameplay.txt"))
 }
@@ -259,7 +266,14 @@ pub(crate) fn save_gameplay(g: &mut Game) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, g.menu.gameplay.to_text()) {
+    let mut shared = g.menu.gameplay;
+    // A character's difficulty is kept in their own file. Here it would become
+    // that of every character who has none yet. On character select it is still
+    // the one of whoever was played last.
+    if crate::story::current_toon().is_some() || crate::charselect::active() {
+        shared.set_rules(load_gameplay().rules());
+    }
+    if let Err(e) = std::fs::write(&path, shared.to_text()) {
         g.log
             .push(format!("play settings not saved: {}: {e}", path.display()));
     }

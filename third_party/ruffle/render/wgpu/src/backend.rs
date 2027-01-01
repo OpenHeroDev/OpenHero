@@ -5,8 +5,8 @@ use crate::filters::FilterSource;
 use crate::mesh::{BitmapRef, CommonGradient, Mesh, PendingDraw, as_mesh};
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
-use crate::surface::damage::common_runs;
 pub use crate::surface::damage::{DrawnParts, MAX_PARTS};
+use crate::surface::damage::{Run, common_runs};
 use crate::surface::mask::{MaskMode, MaskState};
 use crate::surface::region::{
     ContentBounds, drawn_bounds, has_layer_in_mask_shape, has_shader_blend, needs_whole_stage,
@@ -2280,6 +2280,60 @@ mod offscreen_pool_tests {
         );
     }
 
+    #[test]
+    fn a_change_in_a_layer_damages_only_what_changed() {
+        use ruffle_render::commands::RenderBlendMode;
+        let window = |hand: Color, mode| {
+            list(|c| {
+                let layer = list(|c| {
+                    square(c, Color::BLUE, 0, 0, 1000.0);
+                    masked(c, 300, |c| square(c, hand, 320, 120, 10.0));
+                    square(c, Color::RED, 700, 700, 100.0);
+                });
+                c.blend(layer, RenderBlendMode::Builtin(mode));
+            })
+        };
+        let layer = swf::BlendMode::Layer;
+        assert_eq!(
+            area(
+                &window(Color::RED, layer),
+                &window(Color::GREEN, layer),
+                &[]
+            ),
+            around(320, 120, 10, 10)
+        );
+        // Put on in another way, all of it changes.
+        assert_eq!(
+            area(
+                &window(Color::RED, layer),
+                &window(Color::RED, swf::BlendMode::Add),
+                &[],
+            ),
+            exactly([0, 0, 1004, 1004])
+        );
+        // The same for what an alpha mask shows, and for the mask itself.
+        let shown = |inside: Color, mask: Color| {
+            list(|c| {
+                let of = |color: Color, x: i32| {
+                    list(|c| {
+                        square(c, Color::BLUE, 0, 0, 1000.0);
+                        square(c, color, x, 200, 10.0);
+                    })
+                };
+                c.render_alpha_mask(of(inside, 200), of(mask, 600));
+            })
+        };
+        let before = shown(Color::RED, Color::RED);
+        assert_eq!(
+            area(&before, &shown(Color::GREEN, Color::RED), &[]),
+            around(200, 200, 10, 10)
+        );
+        assert_eq!(
+            area(&before, &shown(Color::RED, Color::GREEN), &[]),
+            around(600, 200, 10, 10)
+        );
+    }
+
     /// Stands in for a texture, because only its handle matters here.
     #[derive(Debug)]
     struct NoTexture;
@@ -2413,6 +2467,10 @@ fn changed_area(
 ///
 /// Two commands that swap places change only pixels that both of them touch. One
 /// of the two is outside the runs, and its bounds hold those pixels.
+///
+/// A layer that took the place of another one is not counted as a whole when both
+/// are put on in the same way. A pixel of a layer only changes the same pixel of
+/// what is around it, so the commands in the two layers are compared instead.
 fn changed_bounds(
     prev: &CommandList,
     curr: &CommandList,
@@ -2431,15 +2489,33 @@ fn changed_bounds(
     if has_shader_blend(curr) {
         return Err(FullReason::ShaderBlend);
     }
+    bounds_outside(&runs, a, b, changed)
+}
 
+/// OpenHero patch: adds the bounds of the commands that stand outside the runs
+/// of two lists.
+fn bounds_outside(
+    runs: &[Run],
+    a: &[Command],
+    b: &[Command],
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
     let (mut a_masks, mut b_masks) = (MaskState::empty(), MaskState::empty());
     let (mut a_at, mut b_at) = (0, 0);
     for run in runs {
-        for command in &a[a_at..run.a] {
-            add_changed(command, &mut a_masks, changed)?;
-        }
-        for command in &b[b_at..run.b] {
-            add_changed(command, &mut b_masks, changed)?;
+        let (a_gap, b_gap) = (&a[a_at..run.a], &b[b_at..run.b]);
+        if a_masks == b_masks && is_one_for_one(a_gap, b_gap) {
+            for (a, b) in a_gap.iter().zip(b_gap) {
+                add_replaced(a, b, &mut a_masks, changed)?;
+            }
+            b_masks = a_masks;
+        } else {
+            for command in a_gap {
+                add_changed(command, &mut a_masks, changed)?;
+            }
+            for command in b_gap {
+                add_changed(command, &mut b_masks, changed)?;
+            }
         }
         (a_at, b_at) = (run.a + run.len, run.b + run.len);
         for command in &a[run.a..a_at] {
@@ -2458,6 +2534,65 @@ fn changed_bounds(
     Ok(())
 }
 
+/// OpenHero patch: whether each command of one list stands in the place of one
+/// in the other. The mask commands have to be the same ones.
+fn is_one_for_one(a: &[Command], b: &[Command]) -> bool {
+    let mask = |command: &Command| match command {
+        Command::PushMask => 1,
+        Command::ActivateMask => 2,
+        Command::DeactivateMask => 3,
+        Command::PopMask => 4,
+        _ => 0,
+    };
+    a.len() == b.len() && a.iter().map(mask).eq(b.iter().map(mask))
+}
+
+/// OpenHero patch: adds what differs when `b` stands in the place of `a`. `masks`
+/// is the state in front of both, and afterwards the one behind them.
+fn add_replaced(
+    a: &Command,
+    b: &Command,
+    masks: &mut MaskState,
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
+    use ruffle_render::commands::RenderBlendMode::Builtin;
+    let mut look_into = |a: &CommandList, b: &CommandList| {
+        let (a, b) = (&a.commands, &b.commands);
+        bounds_outside(&common_runs(a, b), a, b, changed)
+    };
+    match (a, b) {
+        _ if draws_mask(masks) => {}
+        (Command::Blend(a, Builtin(mode)), Command::Blend(b, Builtin(same))) if mode == same => {
+            return look_into(a, b);
+        }
+        (
+            Command::RenderAlphaMask {
+                maskee_commands: a,
+                mask_commands: a_mask,
+            },
+            Command::RenderAlphaMask {
+                maskee_commands: b,
+                mask_commands: b_mask,
+            },
+        ) => {
+            look_into(a, b)?;
+            return look_into(a_mask, b_mask);
+        }
+        _ => {}
+    }
+    let mut before = *masks;
+    add_changed(a, &mut before, changed)?;
+    add_changed(b, masks, changed)
+}
+
+/// OpenHero patch: whether what is drawn now goes into the shape of a mask.
+fn draws_mask(masks: &MaskState) -> bool {
+    matches!(
+        masks.mode,
+        MaskMode::DrawMaskStencil | MaskMode::ClearMaskStencil
+    )
+}
+
 /// OpenHero patch: adds the bounds of a changed command to `changed`. `masks` is
 /// the state in front of the command, and afterwards the one behind it.
 fn add_changed(
@@ -2465,11 +2600,7 @@ fn add_changed(
     masks: &mut MaskState,
     changed: &mut Vec<[f32; 4]>,
 ) -> Result<(), FullReason> {
-    let draws_mask = matches!(
-        masks.mode,
-        MaskMode::DrawMaskStencil | MaskMode::ClearMaskStencil
-    );
-    if draws_mask
+    if draws_mask(masks)
         && matches!(
             command,
             Command::Blend(..) | Command::RenderAlphaMask { .. }

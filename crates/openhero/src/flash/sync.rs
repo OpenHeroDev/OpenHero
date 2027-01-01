@@ -5,9 +5,24 @@ use flash_hud::{HudThread, Value};
 
 use super::{
     CAST_STOPPED, Clock, EffectSlot, Feed, LayoutRequest, MAIN_BAR, Overlay, PLAYER_ID,
-    SLOT_ABILITY, SLOT_EFFECT, SavedProfiles, ScaleRequest, Slot, TARGET_BASE,
-    TIMER_ABILITY_CHARGE_RECHARGE, TIMER_ABILITY_COOLDOWN, Unit,
+    SLOT_ABILITY, SLOT_EFFECT, ScaleRequest, Slot, TARGET_BASE, TIMER_ABILITY_CHARGE_RECHARGE,
+    TIMER_ABILITY_COOLDOWN, Unit,
 };
+
+/// Takes over which interface presets there are, which one is in use, and the
+/// HUD scale if it came from a preset or from SWTOR's Interface Editor. The
+/// scale is kept like one that was set in the preferences.
+fn follow_presets(menu: &mut input::options::Menu, news: flash_hud::PresetNews) {
+    menu.hud_profiles = news.names;
+    menu.hud_profile = news.used;
+    if let Some(scale) = news.scale {
+        let scale = (scale as f32).clamp(0.5, 1.5);
+        if (scale - menu.hud_scale_value()).abs() > 1e-4 {
+            menu.hud_scale = scale;
+            crate::save_hud_scale(scale);
+        }
+    }
+}
 
 /// Send the HUD what changed since the last frame.
 pub(super) fn send(
@@ -15,7 +30,6 @@ pub(super) fn send(
     mut overlay: ResMut<Overlay>,
     feed: Res<Feed>,
     mut game: Option<ResMut<viewer::Game>>,
-    profiles: Option<Res<SavedProfiles>>,
     layout_req: Option<Res<LayoutRequest>>,
     scale_req: Option<Res<ScaleRequest>>,
     active_comp: Option<Res<crate::companions::ActiveCompanion>>,
@@ -27,26 +41,16 @@ pub(super) fn send(
     if crate::ccs::active() && !game.as_deref().is_some_and(|g| g.flash_prefs_open) {
         return;
     }
-    if let (Some(g), Some(profiles)) = (game.as_deref_mut(), profiles.as_deref())
-        && g.menu.hud_profiles.is_empty()
+    if let Some(g) = game.as_deref_mut()
+        && let Some(news) = overlay.thread.take_preset_news()
     {
-        let mut names = vec!["Default".to_string()];
-        names.extend(profiles.0.iter().map(|p| p.name.clone()));
-        let active_idx = tor_vfs::Install::find()
-            .and_then(|root| flash_hud::game::discover_profiles(&root).1)
-            .and_then(|cur| names.iter().position(|n| n == &cur))
-            .unwrap_or(0);
-        g.menu.hud_profiles = names;
-        g.menu.hud_profile = active_idx;
+        follow_presets(&mut g.menu, news);
     }
     if let Some(req) = layout_req {
         commands.remove_resource::<LayoutRequest>();
-        let xml = req
-            .0
-            .checked_sub(1)
-            .and_then(|idx| profiles.as_deref().and_then(|p| p.0.get(idx)))
-            .and_then(|p| std::fs::read_to_string(&p.path).ok());
-        overlay.thread.set_profile(xml);
+        if let Some(name) = game.as_deref().and_then(|g| g.menu.hud_profiles.get(req.0)) {
+            overlay.thread.load_preset(name.clone());
+        }
     }
     if overlay.shown && !overlay.applied_initial_scale {
         overlay.applied_initial_scale = true;

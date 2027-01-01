@@ -11,6 +11,9 @@ const WINDOW_STACK: &str =
     "_global.as.UI.Window.WindowManager.WindowManager.m_windowManager.m_openWindowStack";
 const CONTEXT_MENU: &str = "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager\
 .m_treeContextMenuManager.m_currentMenu";
+/// What opens and closes that menu.
+pub(crate) const MENU_MANAGER: &str =
+    "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager.m_treeContextMenuManager";
 
 /// The dialog manager's list of dialogs. A closed dialog leaves a hole in it.
 const DIALOG_STACK: &str =
@@ -131,6 +134,12 @@ const CLICKED_WINDOWS: &[&str] = &[
     "WorldMap",
     "legacybank",
 ];
+
+/// Whether this is the name of one of the movie's own windows that the player
+/// clicks in.
+pub fn is_clicked_window(name: &str) -> bool {
+    CLICKED_WINDOWS.contains(&name)
+}
 
 /// What the movie has open that the player clicks in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

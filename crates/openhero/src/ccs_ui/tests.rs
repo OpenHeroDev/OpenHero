@@ -39,13 +39,38 @@ fn state_machine_transitions_and_guards() {
     let _guard = CreatorState::hold();
     reset_ccs();
 
+    // It opens on the page with the difficulty.
     let s0 = ccs::snapshot();
-    assert_eq!(s0.step, CcsStep::Allegiance);
+    assert_eq!(s0.step, CcsStep::GameMode);
     assert_eq!(s0.game_mode, CAMPAIGN);
     assert_eq!(s0.faction, REPUBLIC);
     assert!(!s0.zoomed);
 
+    // The difficulty and the way of learning stay as chosen on the other pages,
+    // and the next character starts from the usual ones again.
+    use input::options::Difficulty;
+    assert_eq!(
+        (s0.difficulty, s0.abilities_by_level),
+        (Difficulty::Normal, true)
+    );
+    ccs::push_action(CcsAction::SetDifficulty(Difficulty::Veteran));
+    ccs::push_action(CcsAction::SetAbilitiesByLevel(false));
+    ccs::push_action(CcsAction::StepForward);
+    let s1 = ccs::snapshot();
+    assert_eq!(
+        (s1.difficulty, s1.abilities_by_level),
+        (Difficulty::Veteran, false)
+    );
+    assert!(s1.revision > s0.revision, "the page is drawn again");
+    reset_ccs();
+    let s2 = ccs::snapshot();
+    assert_eq!(
+        (s2.difficulty, s2.abilities_by_level),
+        (Difficulty::Normal, true)
+    );
+
     // Back from Allegiance reaches GameMode.
+    ccs::push_action(CcsAction::StepForward);
     ccs::push_action(CcsAction::StepBack);
     assert_eq!(ccs::snapshot().step, CcsStep::GameMode);
 
@@ -1122,6 +1147,87 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
     );
 }
 
+/// Draws the creator's first page to pictures without the game: to look at, not
+/// to pass or fail.
+///
+/// `CCS_OUT=<folder> CCS_FONT=<a .ttf file> cargo test -p openhero
+/// first_page_pictures -- --ignored`
+#[test]
+#[ignore = "draws pictures; needs a graphics driver"]
+fn first_page_pictures() {
+    use bevy::render::render_resource::{TextureFormat, TextureUsages};
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+    use input::options::Difficulty;
+
+    let out = std::env::var("CCS_OUT").expect("CCS_OUT");
+    let _guard = CreatorState::hold();
+    reset_ccs();
+
+    #[derive(Resource)]
+    struct Picture(Handle<Image>);
+
+    let mut app = App::new();
+    #[cfg(target_os = "linux")]
+    crate::insert_dlss_project_id(&mut app);
+    app.add_plugins(
+        DefaultPlugins
+            .set(bevy::window::WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>(),
+    );
+    let font = std::env::var("CCS_FONT").ok().map(|path| {
+        let font = Font::from_bytes(std::fs::read(path).expect("the font"));
+        app.world_mut().resource_mut::<Assets<Font>>().add(font)
+    });
+    app.insert_resource(GameUiFont(font.clone()))
+        .insert_resource(GameUiFontBold(font))
+        .init_resource::<CcsUiState>()
+        .init_resource::<CcsIconCache>()
+        .init_resource::<crate::flash::window_frame::RustWindowFrames>()
+        .add_systems(Update, sync_ui);
+    app.finish();
+    app.cleanup();
+    // A Steam Deck's screen, and the lowest one the pages are laid out for.
+    for (name, wide, tall) in [("deck", 1280, 800), ("720p", 1280, 720)] {
+        let mut image = Image::new_target_texture(wide, tall, TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.world_mut().insert_resource(Picture(image.clone()));
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera2d,
+                bevy::camera::RenderTarget::Image(image.into()),
+                IsDefaultUiCamera,
+            ))
+            .id();
+        for (page, difficulty, by_level) in [
+            ("usual", Difficulty::Normal, true),
+            ("chosen", Difficulty::Master, false),
+        ] {
+            ccs::push_action(CcsAction::SetDifficulty(difficulty));
+            ccs::push_action(CcsAction::SetAbilitiesByLevel(by_level));
+            for _ in 0..30 {
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let picture = app.world().resource::<Picture>().0.clone();
+            app.world_mut()
+                .spawn(Screenshot::image(picture))
+                .observe(save_to_disk(format!("{out}/creator_{name}_{page}.png")));
+            for _ in 0..12 {
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+        app.world_mut().despawn(camera);
+    }
+}
+
 // --- The gamepad ----------------------------------------------------------
 
 /// Twelve sliders, more than fit on a small screen.
@@ -1169,6 +1275,18 @@ fn the_dpad_reaches_every_part_of_every_step() {
                 CcsStep::Customize => TargetId::of("species", snap.background_id),
             };
             assert_eq!(start, Some(first), "{name}");
+            if step == CcsStep::GameMode {
+                use game_mode::{Choice, DIFFICULTIES};
+                let levels = DIFFICULTIES.map(Choice::Difficulty);
+                let ours = levels.into_iter();
+                for choice in ours.chain([true, false].map(Choice::AbilitiesByLevel)) {
+                    let is_it = |p: &crate::menu_focus::Reported| p.target.key.id == choice.id();
+                    assert!(
+                        parts.iter().any(is_it),
+                        "{name}: {choice:?} is out of reach"
+                    );
+                }
+            }
             // B must reach the creator from everywhere.
             assert!(
                 parts.iter().all(|p| p.target.marks.own_cancel),

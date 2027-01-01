@@ -1,6 +1,9 @@
 //! Layout box structure
 pub mod context;
+#[cfg(test)]
+mod tests;
 
+use crate::bitmap::bitmap_data::BitmapData;
 use crate::drawing::Drawing;
 use crate::font::{DefaultFont, EvalParameters, Font, FontLike, FontSet, FontType};
 use crate::html::dimensions::{BoxBounds, Position, Size};
@@ -16,6 +19,25 @@ use std::mem;
 use std::ops::Range;
 use std::slice::Iter;
 use swf::{Rectangle, Twips};
+
+/// OpenHero patch: the pictures that are drawn inside a line of text. They are
+/// SWTOR's signs for the light and the dark side, which stand in front of a reply
+/// in a conversation. Any other picture stays the small space that stood for it.
+const TEXT_PICTURES: [&str; 2] = [
+    "img://gfx/symbols/light_side.dds",
+    "img://gfx/symbols/dark_side.dds",
+];
+
+/// OpenHero patch: a picture inside a line of text.
+#[derive(Clone, Copy, Debug, Collect)]
+#[collect(no_drop)]
+pub struct TextPicture<'gc> {
+    pub bitmap: BitmapData<'gc>,
+
+    /// How large it is drawn.
+    #[collect(require_static)]
+    pub size: Size<Twips>,
+}
 
 #[derive(Clone)]
 pub struct LayoutParams<'gc> {
@@ -152,6 +174,10 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
     fn lay_out_span(&mut self, span_start: usize, span_text: &'a WStr, span: &TextSpan) {
         let font_set = self.resolve_font(span);
         self.font_set = Some(font_set);
+        if let Some(picture) = self.picture_of(span) {
+            self.append_picture(span_text, span_start, picture, span);
+            return;
+        }
         self.newspan(span);
 
         let params = EvalParameters::from_span(span);
@@ -305,7 +331,10 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
                 linebox.as_renderable_text(self.text).expect("text");
 
             // Flash ignores trailing spaces when aligning lines, so should we
-            if self.movie.version() >= 8 && self.current_line_span.align != swf::TextAlign::Left {
+            if self.movie.version() >= 8
+                && self.current_line_span.align != swf::TextAlign::Left
+                && linebox.picture.is_none()
+            {
                 linebox.bounds = linebox
                     .bounds
                     .with_width(font_set.measure(text.trim_end(), params));
@@ -498,7 +527,8 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         let ascent = metrics.ascent(font_size);
         let descent = metrics.descent(font_size);
         let leading = Twips::from_pixels(first_span.leading);
-        if self.is_start_of_line() {
+        // OpenHero patch: a picture leaves the line's height to the text after it.
+        if self.boxes.iter().all(|b| b.picture.is_some()) {
             self.current_line_span = first_span.clone();
             self.max_font_size = font_size;
             self.max_ascent = ascent;
@@ -693,6 +723,61 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         self.append_box(new_box);
     }
 
+    /// OpenHero patch: the picture that `span` stands for, if it is one of
+    /// [`TEXT_PICTURES`] and the player's files have it.
+    fn picture_of(&mut self, span: &TextSpan) -> Option<TextPicture<'gc>> {
+        let image = span.image.as_deref()?;
+        let address = image.src.to_utf8_lossy();
+        if !TEXT_PICTURES
+            .iter()
+            .any(|known| address.eq_ignore_ascii_case(known))
+        {
+            return None;
+        }
+        let (width, height) = (image.width?, image.height?);
+        let bitmap = self
+            .context
+            .picture(&format!("{address}:{width},{height}"))?;
+        let size = Size::from((Twips::from_pixels(width), Twips::from_pixels(height)));
+        Some(TextPicture { bitmap, size })
+    }
+
+    /// OpenHero patch: puts a picture in the line, where the text has a space for
+    /// it. It makes the line wider and never higher, which is what SWTOR wants
+    /// from the `vspace` of its signs.
+    fn append_picture(
+        &mut self,
+        text: &'a WStr,
+        start: usize,
+        picture: TextPicture<'gc>,
+        span: &TextSpan,
+    ) {
+        let width = picture.size.width();
+        if self.is_word_wrap && !self.is_start_of_line() {
+            let (room, offset) = self.wrap_dimensions(span);
+            if offset + width > room {
+                self.newline(start, span, false);
+            }
+        }
+        if self.is_start_of_line() {
+            self.newspan(span);
+        }
+        let font_set = self.font_set.expect("a picture requires a font");
+        let mut new_box = LayoutBox::from_text(text, start, start + text.len(), font_set, span);
+        new_box.set_picture(picture);
+        let params = EvalParameters::from_span(span);
+        let metrics = font_set.metrics();
+        let ascent = metrics.ascent(params.height());
+        let descent = metrics.descent(params.height());
+        new_box.bounds = BoxBounds::from_position_and_size(
+            self.cursor - (Twips::ZERO, ascent).into(),
+            Size::from((width, ascent + descent)),
+        );
+
+        self.cursor += (width, Twips::ZERO).into();
+        self.append_box(new_box);
+    }
+
     /// Append a bullet to the start of the current line.
     ///
     /// The bullet will always be placed at the start of the current line. It
@@ -786,10 +871,13 @@ impl<'a, 'gc> LayoutBuilder<'a, 'gc> {
         self.fixup_line(true, true, fs.displayed_text().len(), last_span);
 
         let text_size = self.text_size_bounds.unwrap_or_default();
+        let boxes = self.lines.iter().flat_map(|line| line.boxes_iter());
+        let has_pictures = boxes.clone().any(|b| b.picture.is_some());
         Layout {
             bounds: self.bounds.unwrap_or_default(),
             text_size: Size::from((text_size.width(), text_size.height())),
             lines: self.lines,
+            has_pictures,
         }
     }
 
@@ -843,6 +931,9 @@ pub struct Layout<'gc> {
     text_size: Size<Twips>,
 
     lines: Vec<LayoutLine<'gc>>,
+
+    /// OpenHero patch: whether any of the boxes has a [`TextPicture`].
+    has_pictures: bool,
 }
 
 impl<'gc> Layout<'gc> {
@@ -858,6 +949,31 @@ impl<'gc> Layout<'gc> {
 
     pub fn lines(&self) -> &Vec<LayoutLine<'gc>> {
         &self.lines
+    }
+
+    /// OpenHero patch: the pictures inside the text and where each one is drawn.
+    /// Its middle is on the middle of its line.
+    pub fn pictures(&self) -> Vec<(TextPicture<'gc>, Rectangle<Twips>)> {
+        if !self.has_pictures {
+            return Vec::new();
+        }
+        let in_line = |line: &LayoutLine<'gc>| {
+            let middle = (line.offset_y() + line.extent_y()) / 2;
+            line.boxes_iter()
+                .filter_map(|b| {
+                    let picture = b.picture?;
+                    let (left, top) = (b.bounds.offset_x(), middle - picture.size.height() / 2);
+                    let place = Rectangle {
+                        x_min: left,
+                        x_max: left + picture.size.width(),
+                        y_min: top,
+                        y_max: top + picture.size.height(),
+                    };
+                    Some((picture, place))
+                })
+                .collect::<Vec<_>>()
+        };
+        self.lines.iter().flat_map(in_line).collect()
     }
 
     pub fn boxes_iter(&self) -> LayoutBoxIter<'_, 'gc> {
@@ -1076,6 +1192,10 @@ pub struct LayoutBox<'gc> {
     content: LayoutContent<'gc>,
 
     last_in_line: bool,
+
+    /// OpenHero patch: the picture to draw in place of the text, which is then a
+    /// single space.
+    picture: Option<TextPicture<'gc>>,
 }
 
 /// Represents different content modes of a given `LayoutBox`.
@@ -1209,6 +1329,7 @@ impl<'gc> LayoutBox<'gc> {
                 underline: span.style.underline,
             },
             last_in_line: false,
+            picture: None,
         }
     }
 
@@ -1225,6 +1346,7 @@ impl<'gc> LayoutBox<'gc> {
                 params,
             },
             last_in_line: false,
+            picture: None,
         }
     }
 
@@ -1238,7 +1360,21 @@ impl<'gc> LayoutBox<'gc> {
             bounds: Default::default(),
             content: LayoutContent::Drawing { position, drawing },
             last_in_line: false,
+            picture: None,
         }
+    }
+
+    /// OpenHero patch: makes this box of one space hold a picture.
+    fn set_picture(&mut self, picture: TextPicture<'gc>) {
+        if let LayoutContent::Text { char_end_pos, .. } = &mut self.content {
+            *char_end_pos = vec![picture.size.width()];
+        }
+        self.picture = Some(picture);
+    }
+
+    /// OpenHero patch: the picture in this box, which has no text then.
+    pub fn picture(&self) -> Option<TextPicture<'gc>> {
+        self.picture
     }
 
     pub fn bounds(&self) -> BoxBounds<Twips> {

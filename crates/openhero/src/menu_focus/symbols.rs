@@ -1,13 +1,14 @@
 //! The buttons of the gamepad in use, as small drawings and as words.
 //!
 //! OpenHero draws them itself from circles, bars and letters. The hint bar
-//! uses [`draw`], and a tooltip that names a button uses [`press_to`]. The
-//! Xbox names are those of [`input::options::source_name`], which the key
-//! binding page shows too.
+//! uses [`draw`], and a tooltip that names a button uses [`press_to`]. A text
+//! about the game's controls uses [`source_name`]. The Xbox names are those of
+//! [`input::options::source_name`].
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
 
 use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
@@ -15,6 +16,7 @@ use input::{PadButton, Source};
 
 pub(crate) use super::device::Role;
 use super::nav::Dir;
+use super::steam_pads::{self, RealPad, SteamPads, VALVE};
 use super::targets::{Actions, Axis};
 use super::{MenuFocus, MenuFocusSet, MenuFocusSettings, Symbols};
 use crate::flash::ui_theme;
@@ -30,13 +32,27 @@ const YELLOW: Color = Color::srgb(0.97, 0.80, 0.33);
 const PINK: Color = Color::srgb(0.93, 0.60, 0.80);
 
 /// Whose buttons are shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Family {
     #[default]
     Xbox,
     PlayStation,
     Nintendo,
     SteamDeck,
+    /// A Nintendo gamepad behind Steam. Steam goes by the letters there and
+    /// not by the places, so the button on the right is the game's A button.
+    NintendoBySteam,
+}
+
+#[cfg(test)]
+impl Family {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Xbox,
+        Self::PlayStation,
+        Self::Nintendo,
+        Self::SteamDeck,
+        Self::NintendoBySteam,
+    ];
 }
 
 /// One thing on the gamepad that a hint can show.
@@ -45,6 +61,7 @@ pub(crate) enum Symbol {
     Button(PadButton),
     /// The whole D-pad, or the half of it that runs along the axis.
     DPad(Option<Axis>),
+    LeftStick,
     RightStick,
 }
 
@@ -56,6 +73,8 @@ pub(crate) struct PadSymbols {
     pub swap: bool,
     /// What the gamepad used last looks like.
     detected: Family,
+    /// It is one that Steam passes on.
+    by_steam: bool,
 }
 
 impl PadSymbols {
@@ -70,6 +89,7 @@ pub(crate) struct SymbolsPlugin;
 impl Plugin for SymbolsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PadSymbols>()
+            .insert_resource(SteamPads::from_steam())
             .add_systems(PreUpdate, choose.after(MenuFocusSet::Read));
     }
 }
@@ -98,13 +118,12 @@ pub(crate) fn button_of(role: Role, swap_a_and_b: bool) -> PadButton {
     }
 }
 
-/// Whose buttons a gamepad has, by its maker's USB number and its name. Steam
-/// shows every gamepad to the game as one of its own, so on a Steam Deck that
-/// one counts as the Deck's. A maker that copies the Xbox layout gets it.
+/// Whose buttons a gamepad has, by its maker's USB number and its name. While
+/// Steam does not say what is behind its own gamepad, that one counts as the
+/// Deck's on a Steam Deck. A maker that copies the Xbox layout gets it.
 fn family_of(vendor: Option<u16>, name: &str, on_deck: bool) -> Family {
     const SONY: u16 = 0x054c;
     const NINTENDO: u16 = 0x057e;
-    const VALVE: u16 = 0x28de;
     let name = name.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if vendor == Some(SONY) || has(&["dualsense", "dualshock", "playstation", "ps4", "ps5"]) {
@@ -118,17 +137,33 @@ fn family_of(vendor: Option<u16>, name: &str, on_deck: bool) -> Family {
     }
 }
 
+/// Whose buttons a gamepad has that Steam passes on. Valve's own gamepads have
+/// those of the Steam Deck.
+fn family_by_steam(pad: &RealPad) -> Family {
+    let family = match pad.kind.as_str() {
+        "ps3" | "ps4" | "ps5" => Family::PlayStation,
+        "xbox360" | "xboxone" => Family::Xbox,
+        "switchpro" | "joyconleft" | "joyconright" | "joyconpair" => Family::Nintendo,
+        _ => family_of(pad.vendor, &pad.name, true),
+    };
+    match family {
+        Family::Nintendo => Family::NintendoBySteam,
+        other => other,
+    }
+}
+
 /// Steam sets this variable for the programs it starts on a Steam Deck.
 fn on_steam_deck() -> bool {
     static ANSWER: OnceLock<bool> = OnceLock::new();
     *ANSWER.get_or_init(|| std::env::var("SteamDeck").is_ok_and(|v| v == "1"))
 }
 
-fn shown(setting: Symbols, detected: Family) -> Family {
+fn shown(setting: Symbols, detected: Family, by_steam: bool) -> Family {
     match setting {
         Symbols::Automatic => detected,
         Symbols::Xbox => Family::Xbox,
         Symbols::PlayStation => Family::PlayStation,
+        Symbols::Nintendo if by_steam => Family::NintendoBySteam,
         Symbols::Nintendo => Family::Nintendo,
         Symbols::SteamDeck => Family::SteamDeck,
     }
@@ -136,22 +171,56 @@ fn shown(setting: Symbols, detected: Family) -> Family {
 
 /// Follows the gamepad that was used last.
 fn choose(
-    pads: Query<(Ref<Gamepad>, Option<&Name>)>,
+    pads: Query<(Entity, Ref<Gamepad>, Option<&Name>)>,
+    mut gone: RemovedComponents<Gamepad>,
     settings: Res<MenuFocusSettings>,
     focus: Res<MenuFocus>,
+    mut steam: ResMut<SteamPads>,
     mut symbols: ResMut<PadSymbols>,
+    mut last: Local<Option<Entity>>,
+    mut told: Local<String>,
 ) {
-    let mut now = *symbols;
-    let used = pads.iter().find(|(pad, _)| {
+    let came_or_went = gone.read().count() > 0 || pads.iter().any(|(_, pad, _)| pad.is_added());
+    let others = steam.look(Instant::now(), came_or_went);
+    // A gamepad that Steam passes on may report by itself too. Steam knows
+    // better what it is.
+    let own = || pads.iter().filter(|(_, pad, _)| !steam.passes_on(pad));
+    let used = own().find(|(_, pad, _)| {
         pad.digital().get_just_pressed().next().is_some()
             // The only gamepad needs no press.
-            || (pad.is_added() && pads.iter().count() == 1)
+            || (pad.is_added() && own().count() == 1)
     });
-    if let Some((pad, name)) = used {
-        let name = name.map_or("", Name::as_str);
-        now.detected = family_of(pad.vendor_id(), name, on_steam_deck());
+    if let Some((id, pad, _)) = &used {
+        *last = Some(*id);
+        if steam_pads::is_steams_own(pad) {
+            steam.note_use();
+        }
     }
-    now.family = shown(settings.symbols, now.detected);
+
+    let mut now = *symbols;
+    if (used.is_some() || others)
+        && let Some((_, pad, name)) = last.and_then(|id| pads.get(id).ok())
+    {
+        let name = name.map_or("", Name::as_str);
+        now.by_steam = steam_pads::is_steams_own(&pad);
+        let real = steam.in_use().filter(|_| now.by_steam);
+        let about = match real {
+            Some(real) => {
+                now.detected = family_by_steam(real);
+                format!("{real}, which Steam passes on")
+            }
+            None => {
+                now.detected = family_of(pad.vendor_id(), name, on_steam_deck());
+                format!("\"{name}\"")
+            }
+        };
+        if *told != about {
+            let family = now.detected;
+            info!("The gamepad in use is {about}. Its symbols are those for {family:?}.");
+            *told = about;
+        }
+    }
+    now.family = shown(settings.symbols, now.detected, now.by_steam);
     now.swap = settings.swap_a_and_b;
     symbols.set_if_neq(now);
     WORDS.store(pack(focus.is_shown(), now), Ordering::Relaxed);
@@ -159,7 +228,7 @@ fn choose(
 
 // --- Words ----------------------------------------------------------------
 
-/// What tooltips name, because the code that writes them has no access to
+/// What texts name, because much of the code that writes them has no access to
 /// Bevy's resources: whether a gamepad is in use, A and B swapped, and the
 /// family. It is 0, the mouse, until [`choose`] runs.
 static WORDS: AtomicU8 = AtomicU8::new(0);
@@ -173,12 +242,14 @@ fn unpack(words: u8) -> (bool, PadSymbols) {
         1 => Family::PlayStation,
         2 => Family::Nintendo,
         3 => Family::SteamDeck,
+        4 => Family::NintendoBySteam,
         _ => Family::Xbox,
     };
     let symbols = PadSymbols {
         family,
         swap: words & 2 != 0,
         detected: family,
+        by_steam: false,
     };
     (words & 1 != 0, symbols)
 }
@@ -204,8 +275,7 @@ fn sentence(symbols: PadSymbols, role: Role, what: &str) -> String {
 
 /// A sentence for the tooltip of something that can be dragged.
 pub(crate) fn hold_to_pick_up() -> String {
-    let symbols = words().1;
-    let button = name(symbols.family, button_of(Role::Accept, symbols.swap));
+    let button = role_name(Role::Accept);
     format!("Hold {button} and press the D-pad to pick it up.")
 }
 
@@ -213,7 +283,9 @@ pub(crate) fn hold_to_pick_up() -> String {
 /// sentence for each line.
 pub(crate) fn tip_lines(actions: &Actions) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(click) = &actions.click {
+    if actions.lifts() {
+        out.push(press_to(Role::Accept, "pick it up"));
+    } else if let Some(click) = &actions.click {
         out.push(press_to(Role::Accept, click));
     }
     if let Some(second) = &actions.second
@@ -224,10 +296,16 @@ pub(crate) fn tip_lines(actions: &Actions) -> Vec<String> {
     if actions.options.is_some() {
         out.push(press_to(Role::Options, "see the options"));
     }
-    if actions.drag {
+    if actions.drag && !actions.lifts() {
         out.push(hold_to_pick_up());
     }
     out
+}
+
+/// What the button with this use in menus is called on the gamepad in use.
+pub(crate) fn role_name(role: Role) -> Cow<'static, str> {
+    let symbols = words().1;
+    name(symbols.family, button_of(role, symbols.swap))
 }
 
 /// What a button is called.
@@ -251,17 +329,34 @@ pub(crate) fn name(family: Family, button: PadButton) -> Cow<'static, str> {
         (Family::Nintendo, P::East) => "A",
         (Family::Nintendo, P::West) => "Y",
         (Family::Nintendo, P::North) => "X",
-        (Family::Nintendo, P::LeftBumper) => "L",
-        (Family::Nintendo, P::RightBumper) => "R",
-        (Family::Nintendo, P::LeftTrigger) => "ZL",
-        (Family::Nintendo, P::RightTrigger) => "ZR",
-        (Family::Nintendo, P::Select) => "-",
-        (Family::Nintendo, P::Start) => "+",
+        (Family::Nintendo | Family::NintendoBySteam, P::LeftBumper) => "L",
+        (Family::Nintendo | Family::NintendoBySteam, P::RightBumper) => "R",
+        (Family::Nintendo | Family::NintendoBySteam, P::LeftTrigger) => "ZL",
+        (Family::Nintendo | Family::NintendoBySteam, P::RightTrigger) => "ZR",
+        (Family::Nintendo | Family::NintendoBySteam, P::Select) => "-",
+        (Family::Nintendo | Family::NintendoBySteam, P::Start) => "+",
         (_, P::LeftStick) => "LS",
         (_, P::RightStick) => "RS",
         _ => return input::options::source_name(&Source::Pad(button)).into(),
     };
     own.into()
+}
+
+/// Whose buttons a text should name, for a window that has to know when to draw
+/// itself again.
+pub(crate) fn family_in_words() -> Family {
+    words().1.family
+}
+
+/// A key or button of the game's controls. A button has the name that is on
+/// the gamepad in use.
+pub(crate) fn source_name(source: &Source) -> String {
+    let own = |button: &PadButton| name(family_in_words(), *button);
+    match source {
+        Source::Pad(button) => own(button).into(),
+        Source::PadHold(button) => format!("{} held", own(button)),
+        other => input::options::source_name(other),
+    }
 }
 
 // --- Drawings -------------------------------------------------------------
@@ -275,6 +370,8 @@ enum Look {
     Circle,
     Square,
     Triangle,
+    /// The three lines on the Menu button.
+    Menu,
     /// Any other button: its name on a wide one.
     Wide(Cow<'static, str>),
 }
@@ -292,6 +389,7 @@ fn look(family: Family, button: PadButton) -> Look {
         (Family::Xbox, P::West) => letter(BLUE),
         (Family::Xbox, P::North) => letter(YELLOW),
         (_, P::South | P::East | P::West | P::North) => letter(PLAIN),
+        (Family::Xbox | Family::SteamDeck, P::Start) => Look::Menu,
         _ => Look::Wide(name(family, button)),
     }
 }
@@ -347,26 +445,18 @@ pub(crate) fn draw(
                 to.spawn(disc(size, line, RIM))
                     .with_children(|b| _ = b.spawn(outline(size * 0.44, line, false, PINK)));
             }
+            Look::Menu => {
+                to.spawn(wide(size, line))
+                    .with_children(|b| menu_lines(b, size));
+            }
             Look::Wide(name) => {
-                to.spawn((
-                    Node {
-                        min_width: Val::Px(size * 1.3),
-                        height: Val::Px(size * 0.86),
-                        padding: UiRect::horizontal(Val::Px(size * 0.24)),
-                        border: UiRect::all(Val::Px(line)),
-                        border_radius: ui_theme::radius(size * 0.26),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    BackgroundColor(BODY),
-                    BorderColor::all(RIM),
-                ))
-                .with_children(|b| _ = b.spawn(text(name, 0.52, PLAIN)));
+                to.spawn(wide(size, line))
+                    .with_children(|b| _ = b.spawn(text(name, 0.52, PLAIN)));
             }
         },
-        Symbol::RightStick => {
+        Symbol::LeftStick | Symbol::RightStick => {
+            let left = symbol == Symbol::LeftStick;
+            let side = if left { "L" } else { "R" };
             // A stick from above: its cap inside the ring it moves in.
             to.spawn(disc(size, line, RIM.with_alpha(0.55)))
                 .with_children(|b| {
@@ -374,7 +464,7 @@ pub(crate) fn draw(
                         outline(size * 0.68, line, true, RIM),
                         BackgroundColor(ui_theme::PILL_BG),
                     ))
-                    .with_children(|b| _ = b.spawn(text("R".into(), 0.44, PLAIN)));
+                    .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
                 });
         }
         Symbol::DPad(axis) => {
@@ -414,6 +504,45 @@ pub(crate) fn draw(
 /// The round body of a button.
 fn disc(size: f32, line: f32, rim: Color) -> impl Bundle {
     (outline(size, line, true, rim), BackgroundColor(BODY))
+}
+
+/// The body of a button that is not round.
+fn wide(size: f32, line: f32) -> impl Bundle {
+    let node = Node {
+        min_width: Val::Px(size * 1.3),
+        height: Val::Px(size * 0.86),
+        padding: UiRect::horizontal(Val::Px(size * 0.24)),
+        border: UiRect::all(Val::Px(line)),
+        border_radius: ui_theme::radius(size * 0.26),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        flex_shrink: 0.0,
+        ..default()
+    };
+    (node, BackgroundColor(BODY), BorderColor::all(RIM))
+}
+
+/// The three lines on the Menu button. They are whole pixels high and apart, so
+/// that all three look alike on a small screen too.
+fn menu_lines(to: &mut ChildSpawnerCommands, size: f32) {
+    let whole = |part: f32| (size * part).round().max(1.0);
+    to.spawn(Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(whole(0.12)),
+        ..default()
+    })
+    .with_children(|b| {
+        for _ in 0..3 {
+            b.spawn((
+                Node {
+                    width: Val::Px(whole(0.56)),
+                    height: Val::Px(whole(0.09)),
+                    ..default()
+                },
+                BackgroundColor(PLAIN),
+            ));
+        }
+    });
 }
 
 fn outline(size: f32, line: f32, round: bool, tone: Color) -> (Node, BorderColor) {
@@ -459,13 +588,7 @@ fn lines(to: &mut ChildSpawnerCommands, all: &[Line], size: f32, thick: f32, ton
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const FAMILIES: [Family; 4] = [
-        Family::Xbox,
-        Family::PlayStation,
-        Family::Nintendo,
-        Family::SteamDeck,
-    ];
+    use bevy::input::InputSystems;
 
     #[test]
     fn the_symbols_follow_the_gamepad() {
@@ -499,12 +622,147 @@ mod tests {
     }
 
     #[test]
+    fn steam_knows_what_is_behind_its_own_gamepad() {
+        let of = |name: &str, vendor, kind: &str| {
+            family_by_steam(&RealPad {
+                name: name.into(),
+                vendor: Some(vendor),
+                kind: kind.into(),
+                ..default()
+            })
+        };
+        let deck = of("Steam Deck Controller", VALVE, "unknown");
+        assert_eq!(deck, Family::SteamDeck);
+        assert_eq!(of("Steam Controller", VALVE, "unknown"), Family::SteamDeck);
+        assert_eq!(of("PS4 Controller", 0x054c, "ps4"), Family::PlayStation);
+        // A copy from another maker.
+        assert_eq!(of("Fighting Stick", 0x0f0d, "ps5"), Family::PlayStation);
+        assert_eq!(of("Xbox One Controller", 0x045e, "xboxone"), Family::Xbox);
+        assert_eq!(of("8BitDo Ultimate", 0x2dc8, "standard"), Family::Xbox);
+        // Without a word that this code knows, the maker decides.
+        let odd = of("DualSense", 0x054c, "ps6");
+        assert_eq!(odd, Family::PlayStation);
+
+        // The A button accepts there, and it is on the right.
+        let nintendo = of("Pro Controller", 0x057e, "switchpro");
+        assert_eq!(nintendo, Family::NintendoBySteam);
+        assert_eq!(name(nintendo, button_of(Role::Accept, false)), "A");
+        assert_eq!(name(nintendo, button_of(Role::Second, false)), "X");
+        assert_eq!(name(nintendo, PadButton::LeftTrigger), "ZL");
+        // One that the game reads itself goes by the places.
+        assert_eq!(name(Family::Nintendo, button_of(Role::Accept, false)), "B");
+    }
+
+    #[test]
     fn the_setting_goes_before_the_gamepad() {
-        let detected = Family::PlayStation;
-        assert_eq!(shown(Symbols::Automatic, detected), Family::PlayStation);
-        assert_eq!(shown(Symbols::Xbox, detected), Family::Xbox);
-        assert_eq!(shown(Symbols::Nintendo, detected), Family::Nintendo);
-        assert_eq!(shown(Symbols::SteamDeck, detected), Family::SteamDeck);
+        let shown = |setting| shown(setting, Family::PlayStation, false);
+        assert_eq!(shown(Symbols::Automatic), Family::PlayStation);
+        assert_eq!(shown(Symbols::Xbox), Family::Xbox);
+        assert_eq!(shown(Symbols::Nintendo), Family::Nintendo);
+        assert_eq!(shown(Symbols::SteamDeck), Family::SteamDeck);
+        let by_steam = super::shown(Symbols::Nintendo, Family::SteamDeck, true);
+        assert_eq!(by_steam, Family::NintendoBySteam);
+    }
+
+    /// The symbols with real gamepads and Steam's file.
+    struct Test {
+        app: App,
+        file: std::path::PathBuf,
+    }
+
+    impl Test {
+        fn new(name: &str) -> Self {
+            let file = format!("openhero-{name}-{}.txt", std::process::id());
+            let file = std::env::temp_dir().join(file);
+            let _ = std::fs::remove_file(&file);
+            let mut app = App::new();
+            app.add_plugins(bevy::input::InputPlugin)
+                .configure_sets(PreUpdate, MenuFocusSet::Read.after(InputSystems))
+                .init_resource::<MenuFocusSettings>()
+                .init_resource::<MenuFocus>()
+                .add_plugins(SymbolsPlugin)
+                .insert_resource(SteamPads::from_file(Some(file.clone())));
+            Self { app, file }
+        }
+
+        /// Steam writes about its gamepads: the maker's number and the word
+        /// for each.
+        fn steam_has(&self, pads: &[(u16, &str)]) {
+            let slot = |(n, (vendor, kind)): (usize, &(u16, &str))| {
+                format!("[slot {n}]\nname=Pad\nVID={vendor:#06x}\nPID=0x0001\ntype={kind}\n")
+            };
+            let text: String = pads.iter().enumerate().map(slot).collect();
+            std::fs::write(&self.file, text).unwrap();
+        }
+
+        fn connect(&mut self, vendor: u16, product: u16) -> Entity {
+            use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent};
+            let pad = self.app.world_mut().spawn_empty().id();
+            let connection = GamepadConnection::Connected {
+                name: "Pad".into(),
+                vendor_id: Some(vendor),
+                product_id: Some(product),
+            };
+            let event = GamepadConnectionEvent::new(pad, connection);
+            self.app.world_mut().write_message(event);
+            self.app.update();
+            pad
+        }
+
+        fn press(&mut self, pad: Entity) -> Family {
+            use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+            for value in [1.0, 0.0] {
+                let event = RawGamepadButtonChangedEvent::new(pad, GamepadButton::South, value);
+                let event = RawGamepadEvent::from(event);
+                self.app.world_mut().write_message(event);
+                self.app.update();
+            }
+            self.family()
+        }
+
+        fn family(&self) -> Family {
+            self.app.world().resource::<PadSymbols>().family
+        }
+    }
+
+    impl Drop for Test {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+
+    #[test]
+    fn the_symbols_follow_the_real_gamepad_behind_steam() {
+        let mut test = Test::new("behind-steam");
+        test.steam_has(&[(0x054c, "ps4")]);
+        let steams = test.connect(VALVE, 0x11ff);
+        assert_eq!(test.family(), Family::PlayStation, "it needs no press");
+        assert_eq!(test.press(steams), Family::PlayStation);
+
+        // The same gamepad reports by itself too, under a name that says less.
+        test.steam_has(&[(0x2dc8, "ps5")]);
+        let real = test.connect(0x2dc8, 0x0001);
+        assert_eq!(test.family(), Family::PlayStation);
+        assert_eq!(test.press(real), Family::PlayStation);
+        assert_eq!(test.press(steams), Family::PlayStation);
+
+        // One that Steam leaves alone.
+        let other = test.connect(0x045e, 0x0b12);
+        assert_eq!(test.family(), Family::PlayStation, "nobody used it yet");
+        assert_eq!(test.press(other), Family::Xbox);
+        assert_eq!(test.press(steams), Family::PlayStation);
+    }
+
+    #[test]
+    fn without_steams_file_the_symbols_are_a_guess() {
+        let mut test = Test::new("no-file");
+        let steams = test.connect(VALVE, 0x11ff);
+        let guess = if on_steam_deck() {
+            Family::SteamDeck
+        } else {
+            Family::Xbox
+        };
+        assert_eq!(test.press(steams), guess);
     }
 
     #[test]
@@ -552,7 +810,7 @@ mod tests {
             P::LeftStick,
             P::RightStick,
         ];
-        for family in FAMILIES {
+        for family in Family::ALL {
             let names: std::collections::HashSet<_> =
                 all.iter().map(|b| name(family, *b)).collect();
             assert_eq!(names.len(), all.len(), "{family:?}");
@@ -582,12 +840,13 @@ mod tests {
 
     #[test]
     fn the_words_survive_their_packing() {
-        for family in FAMILIES {
+        for family in Family::ALL {
             for (pad, swap) in [(false, false), (true, false), (false, true), (true, true)] {
                 let symbols = PadSymbols {
                     family,
                     swap,
                     detected: family,
+                    by_steam: false,
                 };
                 assert_eq!(unpack(pack(pad, symbols)), (pad, symbols));
             }
@@ -598,7 +857,7 @@ mod tests {
     fn every_symbol_is_drawn_and_takes_no_mouse() {
         let mut app = App::new();
         app.add_systems(Startup, |mut commands: Commands| {
-            for family in FAMILIES {
+            for family in Family::ALL {
                 commands.spawn(Node::default()).with_children(|to| {
                     for role in [
                         Role::Accept,
@@ -611,6 +870,7 @@ mod tests {
                         let symbol = Symbol::Button(button_of(role, false));
                         draw(to, family, symbol, 20.0, None);
                     }
+                    draw(to, family, Symbol::LeftStick, 20.0, None);
                     draw(to, family, Symbol::RightStick, 20.0, None);
                     draw(to, family, Symbol::DPad(Some(Axis::Down)), 20.0, None);
                 });
@@ -620,7 +880,7 @@ mod tests {
         let world = app.world_mut();
         let mut roots = world.query_filtered::<&Children, Without<ChildOf>>();
         let counts: Vec<usize> = roots.iter(world).map(|c| c.len()).collect();
-        assert_eq!(counts, [8; 4]);
+        assert_eq!(counts, [9; Family::ALL.len()]);
         let mut answering = world.query_filtered::<(), With<Interaction>>();
         assert_eq!(answering.iter(world).count(), 0);
     }
@@ -646,6 +906,11 @@ mod tests {
         assert_eq!(tip_lines(&actions).len(), 3);
         actions.second = Some("Equip".into());
         assert_eq!(ends(&actions), [true; 4]);
+        assert!(tip_lines(&actions)[3].starts_with("Hold "));
+        // Without a click, a press of the same button picks it up.
+        actions.click = None;
+        assert_eq!(ends(&actions), [false, true, true, true]);
+        assert!(tip_lines(&actions)[0].ends_with("to pick it up."));
         assert!(tip_lines(&Actions::default()).is_empty());
     }
 }

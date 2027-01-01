@@ -7,7 +7,10 @@ use bevy::prelude::*;
 pub mod menu_pad;
 pub mod phases;
 
-pub use menu_pad::{MenuPadGate, PadFrame, PadScreen, START_HOLD_SECONDS, pad_screen};
+pub use menu_pad::{
+    ButtonChanges, MenuPadGate, PadFrame, PadScreen, START_HOLD_SECONDS, pad_button,
+    pad_button_is_down, pad_screen,
+};
 pub use viewer::{
     FoeWalk, Game, MainCamera, PLAYER, SharedCatalog, SharedInstall, Walk, area_to_bevy,
     bevy_to_area, from_bevy, to_bevy,
@@ -944,6 +947,7 @@ pub fn new_game(scripted: bool) -> Game {
             subtitle,
             gameplay,
             hud_scale,
+            window_sizes: input::window_sizes::WindowSizes::saved(),
             ..viewer::options::Menu::default()
         },
         attack_charge: play::attack::AttackCharge::default(),

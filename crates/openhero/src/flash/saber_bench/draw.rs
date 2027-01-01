@@ -5,14 +5,23 @@
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
+use input::PadButton as P;
 use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::finish::{FINISHES, Finish};
 use saber_parts::hands::{Hands, Side};
 
 use super::ui_theme::{self as theme, ButtonKind};
 use super::{BenchRoot, Press, SaberBench, Viewport};
+use crate::menu_focus::Axis;
+use crate::menu_focus::symbols::{self, Family, Symbol};
 
 type Parent<'a> = ChildSpawnerCommands<'a>;
+
+const fn button(button: P) -> Symbol {
+    Symbol::Button(button)
+}
+
+const TRIGGERS: [Symbol; 2] = [button(P::LeftTrigger), button(P::RightTrigger)];
 
 /// How many blade colours a row has. The one of the saber's own crystal is
 /// the first of them all.
@@ -76,8 +85,11 @@ fn look_name(look: Look) -> &'static str {
 /// Everything one drawing of the window shows.
 pub(super) struct View<'a> {
     pub state: &'a SaberBench,
+    /// Whose buttons the hints show.
+    pub family: Family,
     pub scale: f32,
     pub font: Option<Handle<Font>>,
+    pub bold: Option<Handle<Font>>,
 }
 
 impl View<'_> {
@@ -94,13 +106,15 @@ impl View<'_> {
             (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
             b.sections(&s.catalog).hash(&mut h);
         }
-        (s.pad, s.carried, &s.said, &s.stage.problem).hash(&mut h);
+        (s.pad, self.family, s.carried).hash(&mut h);
+        (&s.said, &s.stage.problem).hash(&mut h);
         (s.equipped, s.worn().is_ok(), s.catalog.colours.len()).hash(&mut h);
         s.colours.known().is_some().hash(&mut h);
         (self.can_restore(), s.unsaved()).hash(&mut h);
         s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
         s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
-        (self.scale.to_bits(), self.font.is_some()).hash(&mut h);
+        let fonts = (self.font.is_some(), self.bold.is_some());
+        (self.scale.to_bits(), fonts).hash(&mut h);
         h.finish().max(1)
     }
 
@@ -136,9 +150,23 @@ impl View<'_> {
         }
     }
 
-    /// A row that keeps its middle in the middle: three equal columns.
-    fn thirds(&self, to: &mut Parent, parts: [&dyn Fn(&mut Parent); 3]) {
+    /// A row that keeps its middle in the middle, with two equal sides. A side
+    /// that needs more room than that takes it, so nothing covers anything else.
+    fn thirds(&self, to: &mut Parent, gap: f32, parts: [&dyn Fn(&mut Parent); 3]) {
+        let side = || {
+            GridTrack::minmax(
+                MinTrackSizingFunction::MaxContent,
+                MaxTrackSizingFunction::Fraction(1.0),
+            )
+        };
+        let middle = GridTrack::minmax(
+            MinTrackSizingFunction::MinContent,
+            MaxTrackSizingFunction::MaxContent,
+        );
         to.spawn(Node {
+            display: Display::Grid,
+            grid_template_columns: vec![side(), middle, side()],
+            column_gap: self.px(8.0),
             width: Val::Percent(100.0),
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
@@ -152,10 +180,8 @@ impl View<'_> {
             ];
             for (part, justify_content) in parts.into_iter().zip(sides) {
                 row.spawn(Node {
-                    flex_basis: Val::Px(0.0),
-                    flex_grow: 1.0,
                     justify_content,
-                    ..self.row(14.0)
+                    ..self.row(gap)
                 })
                 .with_children(|c| part(c));
             }
@@ -185,30 +211,46 @@ impl View<'_> {
         .with_children(|b| self.text(b, label, size, tone));
     }
 
-    /// A key or gamepad button beside what it does.
-    fn hint(&self, to: &mut Parent, [key, pad]: [&str; 2], label: &str, press: Option<Press>) {
+    /// A key, or the buttons of the gamepad, beside what they do.
+    fn hint(
+        &self,
+        to: &mut Parent,
+        (key, pad): (&str, &[Symbol]),
+        label: &str,
+        press: Option<Press>,
+    ) {
         let mut made = to.spawn(self.row(6.0));
         if let Some(press) = press {
             made.insert((Button, press));
         }
         made.with_children(|h| {
-            let (bg, border, _) = theme::button_colors(ButtonKind::Secondary, true);
-            h.spawn((
-                Node {
-                    padding: UiRect::axes(self.px(6.0), self.px(2.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: theme::radius(theme::RADIUS_SM),
-                    ..default()
-                },
-                BackgroundColor(bg),
-                BorderColor::all(border),
-            ))
-            .with_children(|k| {
-                let name = if self.state.pad { pad } else { key };
-                self.text(k, name, 12.0, theme::TEXT_PRIMARY);
-            });
-            self.text(h, label, 13.0, theme::TEXT_COUNT);
+            if self.state.pad {
+                let font = self.bold.as_ref().or(self.font.as_ref());
+                for symbol in pad {
+                    symbols::draw(h, self.family, *symbol, 20.0 * self.scale, font);
+                }
+            } else {
+                self.key_cap(h, key);
+            }
+            if !label.is_empty() {
+                self.text(h, label, 13.0, theme::TEXT_COUNT);
+            }
         });
+    }
+
+    fn key_cap(&self, to: &mut Parent, key: &str) {
+        let (bg, border, _) = theme::button_colors(ButtonKind::Secondary, true);
+        to.spawn((
+            Node {
+                padding: UiRect::axes(self.px(6.0), self.px(2.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: theme::radius(theme::RADIUS_SM),
+                ..default()
+            },
+            BackgroundColor(bg),
+            BorderColor::all(border),
+        ))
+        .with_children(|k| self.text(k, key, 12.0, theme::TEXT_PRIMARY));
     }
 
     pub fn draw(&self, root: &mut Parent) {
@@ -252,6 +294,7 @@ impl View<'_> {
         let side = self.state.hands.as_ref().map_or(Side::Both, Hands::side);
         self.thirds(
             to,
+            8.0,
             [
                 &|left| {
                     for to in Side::ALL {
@@ -262,10 +305,20 @@ impl View<'_> {
                         };
                         self.pill(left, name, Press::Hand(to), side == to, 13.0);
                     }
-                    self.hint(left, ["H", "RS"], "", Some(Press::TurnHand(1)));
+                    self.hint(
+                        left,
+                        ("H", &[button(P::RightStick)]),
+                        "",
+                        Some(Press::TurnHand(1)),
+                    );
                 },
                 &|mid| {
-                    self.hint(mid, ["Q", "LB"], "", Some(Press::Bench(Act::TurnTab(-1))));
+                    self.hint(
+                        mid,
+                        ("Q", &[button(P::LeftBumper)]),
+                        "",
+                        Some(Press::Bench(Act::TurnTab(-1))),
+                    );
                     for tab in Tab::ALL {
                         let name = match tab {
                             Tab::Parts => "PARTS",
@@ -276,11 +329,16 @@ impl View<'_> {
                         let on = bench.tab == tab && !self.state.equipped;
                         self.pill(mid, name, press, on, 17.0);
                     }
-                    self.hint(mid, ["E", "RB"], "", Some(Press::Bench(Act::TurnTab(1))));
+                    self.hint(
+                        mid,
+                        ("E", &[button(P::RightBumper)]),
+                        "",
+                        Some(Press::Bench(Act::TurnTab(1))),
+                    );
                 },
                 &|end| {
                     let equipped = self.state.equipped;
-                    self.hint(end, ["V", "View"], "", Some(Press::Equipped));
+                    self.hint(end, ("V", &[button(P::Select)]), "", Some(Press::Equipped));
                     self.pill(end, "Equipped", Press::Equipped, equipped, 13.0);
                     // No off hand holds a double-bladed saber.
                     if side == Side::Off || equipped {
@@ -762,35 +820,52 @@ impl View<'_> {
         let equipped = self.state.equipped;
         self.thirds(
             to,
+            14.0,
             [
                 &|left| match bench.tab {
                     _ if equipped => {
                         if self.state.worn().is_ok() {
-                            self.hint(left, ["Drag", "Right Stick"], "Turn", None);
+                            self.hint(left, ("Drag", &[Symbol::RightStick]), "Turn", None);
                         }
                     }
                     Tab::Parts => {
-                        self.hint(left, ["Up/Down", "D-pad"], "Part", None);
-                        self.hint(left, ["Left/Right", "LT/RT"], "Section", None);
+                        self.hint(
+                            left,
+                            ("Up/Down", &[Symbol::DPad(Some(Axis::Down))]),
+                            "Part",
+                            None,
+                        );
+                        self.hint(left, ("Left/Right", &TRIGGERS), "Section", None);
                         let state = &self.state;
                         if bench.takes_connector(&state.catalog) {
                             let press = Press::Bench(Act::Connector);
-                            self.hint(left, ["C", "LS"], "Connector", Some(press));
+                            self.hint(
+                                left,
+                                ("C", &[button(P::LeftStick)]),
+                                "Connector",
+                                Some(press),
+                            );
                         }
                     }
                     Tab::Materials => {
-                        self.hint(left, ["Left/Right", "D-pad"], "Material", None);
-                        self.hint(left, ["Z/X", "LT/RT"], "Section", None);
+                        self.hint(
+                            left,
+                            ("Left/Right", &[Symbol::DPad(Some(Axis::Across))]),
+                            "Material",
+                            None,
+                        );
+                        self.hint(left, ("Z/X", &TRIGGERS), "Section", None);
                     }
                     Tab::Blade => {
-                        let keys = if bench.look == Look::Colour {
-                            "Arrows"
+                        let (keys, along) = if bench.look == Look::Colour {
+                            ("Arrows", None)
                         } else {
-                            "Left/Right"
+                            ("Left/Right", Some(Axis::Across))
                         };
-                        self.hint(left, [keys, "D-pad"], look_name(bench.look), None);
-                        self.hint(left, ["Z/X", "LT/RT"], "Section", None);
-                        self.hint(left, ["Drag", "Right Stick"], "Turn", None);
+                        let keys = (keys, &[Symbol::DPad(along)][..]);
+                        self.hint(left, keys, look_name(bench.look), None);
+                        self.hint(left, ("Z/X", &TRIGGERS), "Section", None);
+                        self.hint(left, ("Drag", &[Symbol::RightStick]), "Turn", None);
                     }
                 },
                 &|mid| {
@@ -799,21 +874,46 @@ impl View<'_> {
                 },
                 &|right| {
                     if equipped {
-                        self.hint(right, ["V", "View"], "Your Hilt", Some(Press::Equipped));
+                        self.hint(
+                            right,
+                            ("V", &[button(P::Select)]),
+                            "Your Hilt",
+                            Some(Press::Equipped),
+                        );
                         if self.state.worn().is_ok() {
                             let blade = Press::Bench(Act::Blade);
-                            self.hint(right, ["B", "Y"], "Blade", Some(blade));
+                            self.hint(right, ("B", &[button(P::North)]), "Blade", Some(blade));
                         }
-                        self.hint(right, ["Esc", "B"], "Close", Some(Press::Close));
+                        self.hint(
+                            right,
+                            ("Esc", &[button(P::East)]),
+                            "Close",
+                            Some(Press::Close),
+                        );
                         return;
                     }
                     if self.can_restore() {
                         self.pill(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
                     }
-                    self.hint(right, ["B", "Y"], "Blade", Some(Press::Bench(Act::Blade)));
-                    self.hint(right, ["R", "X"], "Random", Some(Press::Random));
-                    self.hint(right, ["F", "A"], "Save", Some(Press::Save));
-                    self.hint(right, ["Esc", "B"], "Close", Some(Press::Close));
+                    self.hint(
+                        right,
+                        ("B", &[button(P::North)]),
+                        "Blade",
+                        Some(Press::Bench(Act::Blade)),
+                    );
+                    self.hint(
+                        right,
+                        ("R", &[button(P::West)]),
+                        "Random",
+                        Some(Press::Random),
+                    );
+                    self.hint(right, ("F", &[button(P::South)]), "Save", Some(Press::Save));
+                    self.hint(
+                        right,
+                        ("Esc", &[button(P::East)]),
+                        "Close",
+                        Some(Press::Close),
+                    );
                 },
             ],
         );

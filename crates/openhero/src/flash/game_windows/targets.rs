@@ -16,6 +16,8 @@ const ABILITIES: &str = "abilities";
 const OFFERS: &str = "offers";
 const BUYBACK: &str = "buyback";
 const REPAIR: &str = "repair";
+/// The bar beside a list, which is a part of its own.
+pub(super) const TRACK: &str = "track";
 
 /// How many slots of the quickbar the options of an ability offer.
 const MAIN_BAR_SLOTS: usize = 12;
@@ -65,7 +67,7 @@ pub(super) fn part(Part(win, act): Part) -> Option<MenuTarget> {
             .click("Open page"),
         Act::RepairAll => named("repair_all".into()).click("Repair all"),
         Act::SellJunk => named("sell_junk".into()).click("Sell junk"),
-        Act::Track => named("track".into()).adjust(Axis::Down),
+        Act::Track => named(TRACK.into()).adjust(Axis::Down),
         Act::Missing(what) => {
             let target = named(TargetId::of("missing", what)).no_click();
             match (win, what) {
