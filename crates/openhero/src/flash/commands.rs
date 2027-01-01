@@ -1327,9 +1327,6 @@ pub(super) fn drain_hud_commands(
                         game.menu.gameplay.unlock_all_appearances = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
-                    "openhero_require_class_trainer" => {
-                        crate::config::set_require_class_trainer(val == "true" || val == "1");
-                    }
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
@@ -1460,10 +1457,6 @@ pub(super) fn drain_hud_commands(
                     }
                     "openhero_action_double_tap_dodge" => {
                         game.menu.gameplay.action_double_tap_dodge = val == "true" || val == "1";
-                        crate::config::save_gameplay(game);
-                    }
-                    "openhero_action_hold_repeat_light" => {
-                        game.menu.gameplay.action_hold_repeat_light = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
                     "openhero_action_bar_style" => {
@@ -1617,12 +1610,6 @@ pub(super) fn drain_hud_commands(
                             game.menu.subtitle.speaker = idx;
                         }
                     }
-                    "openhero_cnv_sharpen" => {
-                        game.menu.subtitle.conversation_sharpen = val == "true" || val == "1";
-                    }
-                    "openhero_char_upscale" => {
-                        game.menu.subtitle.character_upscale_2x = val == "true" || val == "1";
-                    }
                     "openhero_skin_normal_strength" => {
                         if let Some(idx) = input::options::SKIN_NORMAL_STRENGTH
                             .iter()
@@ -1632,11 +1619,13 @@ pub(super) fn drain_hud_commands(
                         }
                     }
                     "FlyText_Enabled" => {
-                        flytext.enabled = val == "true" || val == "1";
+                        game.menu.gameplay.flytext = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
                     }
                     "FlyText_Scale" => {
                         if let Ok(v) = val.parse::<f32>() {
-                            flytext.scale = v.clamp(0.5, 2.0);
+                            game.menu.gameplay.flytext_scale = v.clamp(0.5, 2.0);
+                            crate::config::save_gameplay(game);
                         }
                     }
                     _ => {

@@ -16,7 +16,8 @@
 //! The clips leave the skeleton's root unturned, while its rest pose turns the
 //! root by half a turn. A posed rig is therefore half a turn round from the way
 //! its mesh is stored. The collision models that some ships carry beside their
-//! rig agree: they fit it only that way round.
+//! rig agree: they fit it only that way round. The networks call the track of
+//! the root `GOD`, while the skeletons call the bone `Bip01`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ use super::{DYN_OBJECT_STATES, DynPieceState};
 
 /// The number in a state's entry. Its lowest bit says the visual is seen, and
 /// the next one that it is solid.
-const STATE_FLAGS: u64 = 0x4000_0004_950f_6072;
+pub(super) const STATE_FLAGS: u64 = 0x4000_0004_950f_6072;
 const SEEN: i64 = 1;
 const SOLID: i64 = 2;
 /// The action a state asks the rig's animation table for.
@@ -223,8 +224,19 @@ fn resting(pose: &str, table: &ActionTable, states: &[String], clips: &[String])
             node.eq_ignore_ascii_case(value).then_some(())?;
             clip(rest.rsplit('|').next()?)
         });
+        // `Action2|action_2` is the way to that pose, and `action_idle_2` is
+        // the pose.
+        let settled = |name: String| {
+            let way = letters(&name);
+            let pose = clips.iter().find(|c| {
+                let c = letters(c);
+                !way.contains("idle") && c.contains("idle") && c.replacen("idle", "", 1) == way
+            });
+            pose.cloned().unwrap_or(name)
+        };
         let by_name = |wanted: &str| clips.iter().find(|c| core(c) == wanted).cloned();
         by_node
+            .map(settled)
             .or_else(|| by_name(&wanted))
             .or_else(|| by_name(&format!("{}idlespun", wanted.strip_suffix("back")?)))
             .map(start)
@@ -488,9 +500,18 @@ impl Rigs {
                 None => model.materials.push(name.to_string()),
             }
         }
+        // The title of some specifications leaves out the end of the skeleton's
+        // name. The file of their model names the skeleton in full.
+        let of_model = || {
+            let model = fmt_swtor::charspec::parse_dyc_spec(&bytes(&spec.dyc_path()?)?);
+            let name = model.skeleton?.to_ascii_lowercase();
+            let name = name.trim_end_matches(".gr2");
+            bytes(&format!("/resources/art/dynamic/spec/{name}.gr2"))
+        };
         let skeleton = spec
             .skeleton_path()
             .and_then(|path| bytes(&path))
+            .or_else(of_model)
             .and_then(|b| gr2::read(&b).ok());
         let folder = install_path(&spec.anim_folder_path().unwrap_or_default());
         let table = spec
@@ -568,12 +589,12 @@ impl Rig {
             clip.name_bones(&bones);
         }
         let pose = clip.skeleton_pose_at(if at_end { clip.length } else { 0.0 });
-        let keys: HashMap<&str, (Quat, V3)> = clip
-            .bones
-            .iter()
-            .zip(pose)
-            .filter_map(|(bone, key)| Some((bone.name.as_deref()?, key)))
-            .collect();
+        let keys = bone_keys(
+            clip.bones
+                .iter()
+                .zip(pose)
+                .filter_map(|(bone, key)| Some((bone.name.as_deref()?, key))),
+        );
         if keys.is_empty() {
             return Err(format!("the clip {name} names no bones"));
         }
@@ -581,6 +602,25 @@ impl Rig {
             keys.get(bone).copied()
         }))
     }
+}
+
+/// The keys of a clip's `tracks` by the names the skeleton gives its bones.
+/// The networks call the root's track `GOD`, and the skeleton's bone is
+/// `Bip01`. Without its key the root would keep the half turn of its rest
+/// pose, and the rig would stand back to front.
+fn bone_keys<'a>(
+    tracks: impl Iterator<Item = (&'a str, (Quat, V3))>,
+) -> HashMap<&'a str, (Quat, V3)> {
+    tracks
+        .map(|(name, key)| {
+            let bone = if name == jba::FILE_ROOT {
+                jba::ROOT
+            } else {
+                name
+            };
+            (bone, key)
+        })
+        .collect()
 }
 
 #[cfg(test)]

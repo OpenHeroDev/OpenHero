@@ -16,8 +16,10 @@
 //!   target, so every hit leaves a cut at the blade's own angle. A raised
 //!   blade is lowered to the chest; otherwise the cut is at its own height.
 //! - The blades also cut every other body they pass through while the attack
-//!   plays, whether or not the sim counts a hit there. These bodies are cut
-//!   only where a blade really is, and take no damage from it.
+//!   plays. These bodies are cut only where a blade really is. They take damage
+//!   from it only when the player has switched that on (`sim::Rules::sweep`).
+//!   The sim is then told whom the player's weapon touched, by [`hit_swept`].
+//!   That works with the marks off and with weapons that are no lightsaber.
 //! - A cut is a copy of the body's own triangles around the path, a few
 //!   millimetres out of the skin, bound to the same joints. The graphics card
 //!   bends it with the body.
@@ -31,6 +33,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageAddressMode;
@@ -38,13 +41,14 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
-use play::{AbilityId, EntityId};
+use play::{AbilityId, EntityId, Intent};
 use swtor_prep::combat::{Activation, Ms};
-use viewer::Game;
+use viewer::{Game, PLAYER};
 use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::{Driven, HIT_DELAY, WeaponFxAnchor};
 use viewer_bodies::fx::{FxId, ability_launches_projectile};
 
+use crate::fx::long_side;
 use crate::saber_hits::SaberHits;
 use crate::saber_marks::{BLADE_LENGTH, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise, paint};
 
@@ -65,10 +69,10 @@ pub(crate) const SETTLE: f32 = 0.1;
 const TOUCH: f32 = 0.06;
 /// How far a blade is slid to reach a target the attack hit but the blade
 /// does not touch, in metres.
-const REACH: f32 = 5.0 * 4.0 / 3.0;
+pub(crate) const REACH: f32 = 5.0 * 4.0 / 3.0;
 /// A blade slid onto a target is also lowered to this share of its height,
 /// so that a raised blade cuts the chest and not the air over the head.
-const CHEST: f32 = 0.78;
+pub(crate) const CHEST: f32 = 0.78;
 /// A blow whose blade never meets the body cuts the skin nearest to it, when
 /// that is within this distance.
 pub(crate) const NEAR: f32 = 0.8;
@@ -113,6 +117,9 @@ const JUMP: f32 = 4.0;
 const LEAST_SPEED: f32 = 1.5;
 /// How long a blade is off a body before it can start another cut on it.
 const AGAIN: f32 = 0.25;
+/// How long a weapon is off a body before its return is another touch, in
+/// seconds.
+const OFF: f32 = 0.08;
 /// The most searches of a body's skin for passing blades in one frame.
 const MOST_SEARCHES: usize = 24;
 
@@ -140,7 +147,10 @@ struct Swing {
 
 /// A blade passing through a body.
 struct Pass {
+    by: EntityId,
     on: EntityId,
+    /// The sim was told of it, so the hit it causes needs no cut of its own.
+    told: bool,
     path: Path,
     last: f32,
 }
@@ -182,9 +192,14 @@ pub struct BodyMarks {
     /// What each fighter used last, and when.
     used: HashMap<EntityId, (AbilityId, Ms)>,
     swings: HashMap<EntityId, Swing>,
+    /// The attackers and targets whose latest blow was blocked.
+    blocked: HashSet<(EntityId, EntityId)>,
     passes: Vec<Pass>,
     /// Where each swinging blade was in the last frame, hilt and tip.
     were: HashMap<Entity, (Vec3, Vec3)>,
+    /// Those the player's weapon has just begun to pass through, when that
+    /// hurts them.
+    touched: Vec<EntityId>,
 }
 
 impl BodyMarks {
@@ -195,6 +210,11 @@ impl BodyMarks {
 
     pub fn is_empty(&self) -> bool {
         self.cuts.is_empty()
+    }
+
+    /// Whether the latest blow from `by` on `on` was blocked.
+    pub(crate) fn was_blocked(&self, by: EntityId, on: EntityId) -> bool {
+        self.blocked.contains(&(by, on))
     }
 
     /// Takes in the events of the sim's last step. Blocked, parried, dodged
@@ -226,6 +246,14 @@ impl BodyMarks {
                         self.swings.remove(&by);
                     }
                 }
+                // A later swing of the same attack. Whoever turned the one before
+                // away can be cut by this one.
+                sim::Event::Swing { by, ability } => {
+                    self.used.insert(by, (ability, world.now));
+                    if let Some(swing) = self.swings.get_mut(&by) {
+                        swing.spared.clear();
+                    }
+                }
                 sim::Event::Hit {
                     by,
                     on,
@@ -239,13 +267,18 @@ impl BodyMarks {
                                 *last == ability && swinging(def, *at, world.now)
                             })
                     });
-                    if swung {
+                    if !periodic {
+                        self.blocked.remove(&(by, on));
+                    }
+                    let cut = |p: &Pass| p.told && p.by == by && p.on == on;
+                    if swung && !self.passes.iter().any(cut) {
                         self.strike(by, on);
                         hits.strike(by, on);
                     }
                     last.insert(on, (swung && !periodic).then_some(by));
                 }
                 sim::Event::Died { who } => {
+                    self.blocked.retain(|(by, on)| *by != who && *on != who);
                     if let Some(by) = last.remove(&who).flatten() {
                         self.kill(by, who);
                     }
@@ -253,12 +286,18 @@ impl BodyMarks {
                 sim::Event::Blocked { by, on, .. }
                 | sim::Event::Defended { by, on, .. }
                 | sim::Event::Avoided { by, on, .. } => {
-                    if let Some(swing) = self.swings.get_mut(&by) {
+                    // One that the blade only passed through can turn away this
+                    // swing and be hurt by the next.
+                    let told = |p: &Pass| p.told && p.by == by && p.on == on;
+                    if !self.passes.iter().any(told)
+                        && let Some(swing) = self.swings.get_mut(&by)
+                    {
                         swing.spared.insert(on);
                     }
                     // A blocked blow still does some damage, so it can kill. It
                     // leaves no cut.
                     if matches!(event, sim::Event::Blocked { .. }) {
+                        self.blocked.insert((by, on));
                         last.insert(on, None);
                     }
                 }
@@ -389,6 +428,16 @@ pub struct Bodies<'w, 's> {
         ),
     >,
     blades: Query<'w, 's, (&'static WeaponFxAnchor, &'static GlobalTransform)>,
+    weapons: Query<
+        'w,
+        's,
+        (
+            &'static Aabb,
+            &'static GlobalTransform,
+            &'static Visibility,
+            Option<&'static WeaponFxAnchor>,
+        ),
+    >,
     pub(crate) places: Query<'w, 's, &'static GlobalTransform>,
     bindposes: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
 }
@@ -477,6 +526,23 @@ impl Bodies<'_, '_> {
                 let lit = anchor.lit && anchor.saber;
                 let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
                 (lit && tip.is_finite()).then(|| (*piece, place.translation(), tip))
+            })
+            .collect()
+    }
+
+    /// The body's drawn melee weapons that are no lightsabers, each from the
+    /// hand to its tip.
+    fn plain(&self, body: &SkinnedBody) -> Vec<(Entity, Vec3, Vec3)> {
+        body.melee_pieces
+            .iter()
+            .filter_map(|piece| {
+                let (bounds, place, seen, anchor) = self.weapons.get(*piece).ok()?;
+                if *seen == Visibility::Hidden || anchor.is_some_and(|a| a.saber || a.hidden) {
+                    return None;
+                }
+                let (hilt, tip) = long_side(bounds);
+                let ends = (place.transform_point(hilt), place.transform_point(tip));
+                (ends.0.is_finite() && ends.1.is_finite()).then_some((*piece, ends.0, ends.1))
             })
             .collect()
     }
@@ -608,14 +674,14 @@ pub(crate) struct Met {
 }
 
 /// The attributes of a skinned mesh that a cut needs.
-struct Parts<'a> {
-    at: &'a [[f32; 3]],
-    normals: &'a [[f32; 3]],
-    joints: &'a [[u16; 4]],
-    weights: &'a [[f32; 4]],
+pub(crate) struct Parts<'a> {
+    pub(crate) at: &'a [[f32; 3]],
+    pub(crate) normals: &'a [[f32; 3]],
+    pub(crate) joints: &'a [[u16; 4]],
+    pub(crate) weights: &'a [[f32; 4]],
 }
 
-fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
+pub(crate) fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
     let (
         Some(VertexAttributeValues::Float32x3(at)),
         Some(VertexAttributeValues::Float32x3(normals)),
@@ -854,11 +920,16 @@ pub fn mark_bodies(
 ) {
     let state = &mut *state;
     let now = time.elapsed_secs();
-    let on = game.is_none_or(|g| g.menu.gameplay.graphics.saber_marks);
+    let on = (game.as_ref()).is_none_or(|g| g.menu.gameplay.graphics.saber_marks);
+    let hurts = game.as_ref().is_some_and(|g| g.world.rules.sweep);
     if !on {
         state.blows.clear();
-        state.swings.clear();
-        state.passes.clear();
+        if hurts {
+            state.swings.retain(|by, _| *by == PLAYER);
+        } else {
+            state.swings.clear();
+            state.passes.clear();
+        }
     }
     cool(
         &mut commands,
@@ -901,9 +972,11 @@ pub fn mark_bodies(
         );
         if now >= over {
             // The blade may still be in the body, which is the same cut.
-            let id = blow.on;
+            let (by, id) = (blow.by, blow.on);
             state.passes.extend(blow.paths.drain(..).map(|path| Pass {
+                by,
                 on: id,
+                told: false,
                 path,
                 last: now,
             }));
@@ -917,12 +990,26 @@ pub fn mark_bodies(
         state,
         &mut hits,
         (now, time.delta_secs()),
+        (on, hurts),
         eye,
         &bodies,
         &mut meshes,
         &mut materials,
         &mut images,
     );
+}
+
+/// Tells the sim whom the player's weapon has touched. The sim decides whether
+/// that is a hit.
+pub fn hit_swept(mut state: ResMut<BodyMarks>, game: Option<ResMut<Game>>) {
+    if state.touched.is_empty() {
+        return;
+    }
+    let touched = std::mem::take(&mut state.touched);
+    if let Some(mut game) = game {
+        game.queued
+            .extend(touched.into_iter().map(Intent::SweepHit));
+    }
 }
 
 /// Follows a landing blow's blades for one frame.
@@ -1010,13 +1097,16 @@ fn begin(
 }
 
 /// Follows every swinging blade through the bodies around it that no blow is
-/// landing on. Returns how many times it searched a skin.
+/// landing on. `cuts` says whether the blades leave cuts, and `hurts` whether
+/// the sim is told whom the player's weapon touches. Returns how many times it
+/// searched a skin.
 #[allow(clippy::too_many_arguments)]
 fn pass_through(
     commands: &mut Commands,
     state: &mut BodyMarks,
     hits: &mut SaberHits,
     (now, frame): (f32, f32),
+    (cuts, hurts): (bool, bool),
     eye: Option<Vec3>,
     bodies: &Bodies,
     meshes: &mut Assets<Mesh>,
@@ -1030,6 +1120,8 @@ fn pass_through(
     }
     // Each blade's looks this frame, with whose it is.
     let mut looks: Vec<(EntityId, Entity, Vec<(Vec3, Vec3)>)> = Vec::new();
+    // The weapons among them that are no lightsabers. They cut nobody.
+    let mut plain: HashSet<Entity> = HashSet::new();
     for (_, own, body, place, driven) in &bodies.bodies {
         let (Some(swing), Some(driven)) = (state.swings.get_mut(&own.0), driven) else {
             continue;
@@ -1039,7 +1131,12 @@ fn pass_through(
         if eye.is_some_and(far) || !attacks(driven, asked, now) {
             continue;
         }
-        for (blade, hilt, tip) in bodies.lit(body) {
+        let mut blades = bodies.lit(body);
+        if blades.is_empty() && hurts && own.0 == PLAYER {
+            blades = bodies.plain(body);
+            plain.extend(blades.iter().map(|(weapon, ..)| *weapon));
+        }
+        for (blade, hilt, tip) in blades {
             state.were.insert(blade, (hilt, tip));
             let Some(&(hilt_was, tip_was)) = were.get(&blade) else {
                 continue;
@@ -1102,6 +1199,9 @@ fn pass_through(
                 .iter()
                 .position(|p| p.on == id && p.path.blade == blade);
             let cut = |path: &Path| {
+                if !cuts || plain.contains(&blade) {
+                    return None;
+                }
                 let face = bodies.bare_face(body).filter(|_| !path.kills);
                 let mesh = cut_mesh(&pieces_of(&pieces, meshes, face.as_ref()), path)?;
                 Some((path.cut, mesh))
@@ -1109,6 +1209,11 @@ fn pass_through(
             let mesh = match known {
                 Some(i) => {
                     let pass = &mut state.passes[i];
+                    // The next swing of a flurry comes back so soon that it goes
+                    // on with the same cut. It is a hit of its own.
+                    if pass.told && now - pass.last > OFF && !state.touched.contains(&id) {
+                        state.touched.push(id);
+                    }
                     pass.last = now;
                     if !extend(&mut pass.path, &met) {
                         continue;
@@ -1118,11 +1223,21 @@ fn pass_through(
                 None => {
                     let path = begin(state, blade, &met, &joints, tip - hilt, false);
                     let mesh = cut(&path);
-                    if let Some((by, ..)) = looks.iter().find(|(_, b, _)| *b == blade) {
+                    let Some((by, ..)) = looks.iter().find(|(_, b, _)| *b == blade) else {
+                        continue;
+                    };
+                    // The sound is that of a lightsaber.
+                    if !plain.contains(&blade) {
                         hits.pass(*by, id);
                     }
+                    let told = hurts && *by == PLAYER;
+                    if told && !state.touched.contains(&id) {
+                        state.touched.push(id);
+                    }
                     state.passes.push(Pass {
+                        by: *by,
                         on: id,
+                        told,
                         path,
                         last: now,
                     });
@@ -1654,10 +1769,14 @@ pub(crate) mod tests {
         ];
         assert_eq!(blows(&world, &mut marks), 0, "a blocked blow does not cut");
         assert!(marks.swings[&by].spared.contains(&on), "nor does its swing");
+        assert!(marks.was_blocked(by, on) && !marks.was_blocked(on, by));
         // A second later the same ability's bleed ticks.
         world.now = 2_000;
         world.events = vec![hit(slash, on)];
         assert_eq!(blows(&world, &mut marks), 0, "a bleed does not cut");
+        world.events = vec![used(slash), hit(slash, on)];
+        marks.note(&world, &mut SaberHits::default());
+        assert!(!marks.was_blocked(by, on), "the next blow got through");
     }
 
     #[test]

@@ -439,7 +439,7 @@ impl HeldHits {
 /// reached the body, so the attacker's blow no longer times them.
 pub fn reaction_now(wait: Wait<EntityId>) -> Wait<EntityId> {
     match wait {
-        Wait::Strike(_) => Wait::Seconds(0.0),
+        Wait::Strike(_) | Wait::Before(..) => Wait::Seconds(0.0),
         w => w,
     }
 }
@@ -602,6 +602,7 @@ mod tests {
     #[test]
     fn released_reactions_play_at_once() {
         assert!(matches!(reaction_now(Wait::Strike(A)), Wait::Seconds(s) if s == 0.0));
+        assert!(matches!(reaction_now(Wait::Before(A, 0.3)), Wait::Seconds(s) if s == 0.0));
         assert!(matches!(reaction_now(Wait::Seconds(0.4)), Wait::Seconds(s) if s == 0.4));
     }
 

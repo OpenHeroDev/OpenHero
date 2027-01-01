@@ -37,8 +37,9 @@ const WAITS: Ms = 400;
 /// that fired it, because a frame's step and its bolts share no clock.
 const SAME_MOMENT: Ms = 60;
 /// How far before its end the search follows a bolt's line, in metres. A bolt
-/// flies to a bone, so its last step can begin inside the body.
-const LINE: f32 = 2.0;
+/// flies to a bone, so its last step can begin inside the body. The hull of a
+/// large droid is several metres in front of its bones.
+pub(crate) const LINE: f32 = 6.0;
 /// The same for a bolt that was drawn at a place on the skin. An arm before that
 /// place does not take the jolt.
 const SKIN_LINE: f32 = 0.25;

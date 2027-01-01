@@ -750,7 +750,7 @@ fn place(
             .picked_npc
             .and_then(|i| game.npcs.get(i))
             .and_then(|npc| {
-                let near = viewer::to_bevy(npc.position);
+                let near = viewer::to_bevy(npc.stands_at());
                 bodies
                     .iter()
                     .filter(|(_, b, _)| b.is_none())

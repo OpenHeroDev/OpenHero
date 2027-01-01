@@ -133,6 +133,21 @@ pub fn bone_list(raw: &str) -> Vec<String> {
 }
 
 impl Placement {
+    /// Whether the node flies to its destination. A mover without a speed only
+    /// turns the node, such as a part that looks at the attacker. An attached
+    /// node stays where it is attached, whatever its speed. SWTOR's usual impact
+    /// of a lightsaber has such a node.
+    pub fn flies(&self) -> bool {
+        self.attach == NodeRef::None && self.mover.as_ref().is_some_and(|m| m.speed > 0.0)
+    }
+
+    /// Whether the node is free, stays where it starts and looks at the caster.
+    fn looks_at_caster(&self) -> bool {
+        self.attach == NodeRef::None
+            && !self.flies()
+            && (self.mover.as_ref()).is_some_and(|m| m.facing && m.target == NodeRef::Caster)
+    }
+
     /// The placement of a scene node. `emitter` turns on the mover fields,
     /// which only the client's emitter class has.
     pub fn from_node(p: &fxspec::NodePlacement, emitter: bool) -> Self {
@@ -848,6 +863,8 @@ pub struct ResolvedProjector {
     pub project_on_models_in_fx_only: bool,
     /// `_fxProjectOnCharacters`.
     pub project_on_characters: bool,
+    /// It paints the character the effect belongs to, such as a hologram.
+    pub project_on_caster: bool,
     pub project_on_objects: bool,
     pub project_on_heightmaps: bool,
     pub attach_target: AttachTarget,
@@ -1261,6 +1278,28 @@ impl ResolvedFx {
     pub fn turn_sparks(&mut self, turn: [f32; 4]) {
         for e in self.emitters.iter_mut().filter(|e| e.is_sparks()) {
             e.place.turn = Some(turn);
+        }
+    }
+
+    /// The placements of the parts that can have a mover.
+    fn movable(&mut self) -> impl Iterator<Item = &mut Placement> {
+        let dummies = self.dummies.iter_mut().map(|n| &mut n.place);
+        dummies.chain(self.emitters.iter_mut().map(|n| &mut n.place))
+    }
+
+    /// Whether a part of the effect only looks at the caster.
+    pub fn turns_to_caster(&self) -> bool {
+        self.dummies.iter().any(|n| n.place.looks_at_caster())
+            || self.emitters.iter().any(|n| n.place.looks_at_caster())
+    }
+
+    /// Gives the parts that look at the caster this turn instead, a quaternion
+    /// (x, y, z, w).
+    pub fn turn_to(&mut self, turn: [f32; 4]) {
+        for place in self.movable().filter(|p| p.looks_at_caster()) {
+            place.mover = None;
+            place.rotation = [0.0; 3];
+            place.turn = Some(turn);
         }
     }
 
@@ -3387,6 +3426,7 @@ where
             falloff_angle_stop: p.falloff_angle_stop.clone(),
             project_on_models_in_fx_only: p.project_on_models_in_fx_only,
             project_on_characters: p.project_on_characters,
+            project_on_caster: p.project_on_caster,
             project_on_objects: p.project_on_objects,
             project_on_heightmaps: p.project_on_heightmaps,
             attach_target,

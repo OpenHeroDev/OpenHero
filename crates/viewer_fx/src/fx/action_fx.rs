@@ -214,6 +214,7 @@ pub fn step_action_fx(
                     defender,
                     attacker,
                     perfect,
+                    at,
                 } => {
                     let Some((_, def_pos)) = actor_anchor_pos(
                         defender,
@@ -229,7 +230,8 @@ pub fn step_action_fx(
                             .map(|(_, p)| p)
                             .unwrap_or(def_pos + Vec3::Z);
                     let toward_atk = (atk_pos - def_pos).xz().normalize_or_zero();
-                    let clash_pos = def_pos + Vec3::new(toward_atk.x, 0.0, toward_atk.y) * 0.35;
+                    let clash_pos =
+                        at.unwrap_or(def_pos + Vec3::new(toward_atk.x, 0.0, toward_atk.y) * 0.35);
 
                     let count = if perfect { 20 } else { 10 };
                     let mat = if perfect {
@@ -478,6 +480,7 @@ mod tests {
             defender: EntityId(1),
             attacker: EntityId(2),
             perfect: true,
+            at: None,
         });
         q.0.push(ActionFxTrigger::StartTelegraph {
             who: EntityId(3),

@@ -1,8 +1,9 @@
 // SWTOR 3-tier BloomBlurPass + BloomComposite + ColorCube 3D LUT + LMS Daltonization
 // post-processing shader.
 //
-// Implements the 7-tap separable blur, Karis-averaged extract downsample, 4-tap
-// 3-tier composite, and merged 3D colour-grading + colorblind compensation.
+// Implements the Karis-averaged extract downsample, the game's 7-tap blur, its
+// 12-tap spread of the coarsest tier, the composite of the three tiers, and the
+// merged 3D colour-grading + colorblind compensation.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
@@ -87,16 +88,37 @@ fn display_unclamped(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, light <= vec3<f32>(0.0031308));
 }
 
-/// SWTOR `BloomBlurPass`: bilinear-paired 5-tap separable blur equivalent to the
-/// original 7-tap kernel (`w0=0.285716`, `w1+w2=0.321428` at `±1.3333313`, `w3=0.035714` at `±3.0`).
+/// The game's 7-tap blur, which it runs once for each tier. The offsets are in
+/// texels of the finer picture. `step` is the size of one such texel.
 @fragment
 fn fs_blur(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let step = params.step_and_strength.xy;
-    var acc = textureSampleLevel(src_tex, linear_sampler, in.uv - step * 3.0,       0.0).rgb * 0.035714;
-    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv - step * 1.3333313, 0.0).rgb * 0.321428;
-    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv,                    0.0).rgb * 0.285716;
-    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * 1.3333313, 0.0).rgb * 0.321428;
-    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * 3.0,       0.0).rgb * 0.035714;
+    var acc = textureSampleLevel(src_tex, linear_sampler, in.uv, 0.0).rgb * 0.3;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 2.0,  0.0), 0.0).rgb * 0.15;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(-2.0,  0.0), 0.0).rgb * 0.15;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(-1.0, -2.0), 0.0).rgb * 0.1;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 1.0, -2.0), 0.0).rgb * 0.1;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(-1.0,  2.0), 0.0).rgb * 0.1;
+    acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 1.0,  2.0), 0.0).rgb * 0.1;
+    return vec4<f32>(acc, 1.0);
+}
+
+/// The wide spread of the coarsest tier, which makes the long glow to the left
+/// and right of bright things. The offsets are in texels of the middle tier,
+/// and `step` is the size of one.
+@fragment
+fn fs_spread(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let step = params.step_and_strength.xy;
+    var acc = vec3<f32>(0.0);
+    for (var row = -1.0; row < 2.0; row = row + 2.0) {
+        let y = row * 2.0;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(row * 12.0, 0.0), 0.0).rgb * 0.035714;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(-8.0, y), 0.0).rgb * 0.035714;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>(-4.0, y), 0.0).rgb * 0.107142;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 0.0, y), 0.0).rgb * 0.178574;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 4.0, y), 0.0).rgb * 0.107142;
+        acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv + step * vec2<f32>( 8.0, y), 0.0).rgb * 0.035714;
+    }
     return vec4<f32>(acc, 1.0);
 }
 
@@ -152,7 +174,7 @@ fn apply_colorblind(rgb: vec3<f32>, mode: u32, strength: f32) -> vec3<f32> {
     return mix(rgb, corrected, clamp(strength, 0.0, 1.0));
 }
 
-/// Merged 4-tap `BloomComposite` + 3D `ColorCube` LUT grading + LMS Daltonization.
+/// Merged `BloomComposite` + 3D `ColorCube` LUT grading + LMS Daltonization.
 @fragment
 fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureSampleLevel(src_tex, linear_sampler, in.uv, 0.0);
@@ -164,7 +186,12 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // would lift dark surfaces several times as much as bright ones.
     let intensity = params.step_and_strength.w;
     if intensity > 0.001 {
-        let t1 = textureSampleLevel(tier1_tex, linear_sampler, in.uv, 0.0).rgb;
+        // The finest tier is averaged over four taps, half a texel to each side.
+        let half_texel = params.step_and_strength.xy * 0.5;
+        let t1 = (textureSampleLevel(tier1_tex, linear_sampler, in.uv - half_texel, 0.0).rgb
+            + textureSampleLevel(tier1_tex, linear_sampler, in.uv + half_texel, 0.0).rgb
+            + textureSampleLevel(tier1_tex, linear_sampler, in.uv + half_texel * vec2<f32>(1.0, -1.0), 0.0).rgb
+            + textureSampleLevel(tier1_tex, linear_sampler, in.uv + half_texel * vec2<f32>(-1.0, 1.0), 0.0).rgb) * 0.25;
         let t2 = textureSampleLevel(tier2_tex, linear_sampler, in.uv, 0.0).rgb;
         let t3 = textureSampleLevel(tier3_tex, linear_sampler, in.uv, 0.0).rgb;
         let bloom = t1 * (params.layer_weights.x * intensity)

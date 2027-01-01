@@ -9,12 +9,14 @@ use super::{
     TIMER_ABILITY_COOLDOWN, Unit,
 };
 
-/// Takes over which interface presets there are, which one is in use, and the
+/// Takes over which interface presets there are, which ones are in use, and the
 /// HUD scale if it came from a preset or from SWTOR's Interface Editor. The
 /// scale is kept like one that was set in the preferences.
 fn follow_presets(menu: &mut input::options::Menu, news: flash_hud::PresetNews) {
     menu.hud_profiles = news.names;
     menu.hud_profile = news.used;
+    menu.hud_shared_profile = news.shared;
+    menu.hud_style_profiles = news.of_styles;
     if let Some(scale) = news.scale {
         let scale = (scale as f32).clamp(0.5, 1.5);
         if (scale - menu.hud_scale_value()).abs() > 1e-4 {
@@ -44,6 +46,10 @@ pub(super) fn send(
     if let Some(g) = game.as_deref_mut()
         && let Some(news) = overlay.thread.take_preset_news()
     {
+        overlay.tactical_layout.shown = super::tactical_layout::Shown {
+            own: news.own,
+            main_bars_off: news.main_bars_off,
+        };
         follow_presets(&mut g.menu, news);
     }
     if let Some(req) = layout_req {
@@ -94,27 +100,9 @@ pub(super) fn send(
     for cmd in crate::hydra_runner::take_gui_commands() {
         apply_hydra_gui_command(&mut overlay, game.as_deref_mut(), cmd);
     }
-    let tactical = |g: &&mut crate::Game| g.style == input::options::CombatStyle::Tactical;
-    overlay.tactical_layout.wanted =
-        game.as_mut()
-            .map(|g| &mut **g)
-            .filter(tactical)
-            .map(|g| super::tactical_layout::Wanted {
-                quickbars: g.menu.gameplay.tactical_quickbars,
-                swapped: g.menu.gameplay.tactical_swap_corners,
-            });
-    // Without a key for the wheel on the device in use, the quickbars are the only place that
-    // shows the abilities.
-    overlay.tactical_layout.wheel = game.as_deref().is_some_and(|g| {
-        let device = match g.frame.last_device {
-            input::Device::Gamepad => input::options::PAD,
-            input::Device::KeyboardMouse => input::options::KEYBOARD,
-        };
-        let profile = g.mapper.profiles.get(device);
-        g.menu.gameplay.ability_wheel
-            && profile.is_some_and(|p| p.has_action(input::Action::AbilityWheel))
-    });
-    super::tactical_layout::sync(&mut overlay);
+    if let Some(g) = game.as_deref() {
+        super::tactical_layout::follow(&mut overlay, g);
+    }
     // SWTOR's interface counts its timers down by itself, so a pause has to
     // hold them where they are.
     let paused = game.as_deref().is_some_and(|g| g.tactical.paused);

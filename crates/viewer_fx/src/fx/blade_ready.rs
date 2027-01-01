@@ -43,7 +43,7 @@ pub fn ready_blades(
     mut images: ResMut<Assets<Image>>,
     mut flat: ResMut<Assets<SoftParticleMaterial>>,
     mut round: ResMut<Assets<SaberBladeMaterial>>,
-    mut plain: ResMut<Assets<StandardMaterial>>,
+    mut smears: ResMut<Assets<crate::saber_smear::SmearMaterial>>,
 ) {
     let Some(install) = install else {
         return;
@@ -75,7 +75,7 @@ pub fn ready_blades(
     let (mesh, look) = crate::saber_smear::blank();
     shape.insert((
         Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(plain.add(look)),
+        MeshMaterial3d(smears.add(look)),
         unseen(),
     ));
     let hues = viewer_bodies::fx::hue_table(&install.0);

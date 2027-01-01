@@ -455,7 +455,7 @@ fn look_file(name: &str) -> Result<String, String> {
 
 /// Every `.txt` directly in a package's `records/`, by file name. Other
 /// files are ignored, so a README beside them is not a broken overlay.
-fn txt_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn txt_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else {
         return vec![];
     };

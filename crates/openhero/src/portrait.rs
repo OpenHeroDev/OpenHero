@@ -891,7 +891,7 @@ fn aim(
         .then(|| {
             game.picked_npc
                 .and_then(|i| game.npcs.get(i))
-                .map(|n| viewer::to_bevy(n.position))
+                .map(|n| viewer::to_bevy(n.stands_at()))
         })
         .flatten();
     for (kind, mut transform, mut global, mut camera) in &mut views {

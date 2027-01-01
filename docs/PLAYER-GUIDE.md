@@ -188,6 +188,20 @@ sprinting cost nothing, but you have to wait before you can do them again.
   nor borrow. Force and tech attacks with a cast time, their area attacks, and
   attacks on the ground cannot be blocked. Blocking an enemy's heavy blow
   staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
+- **One Melee Swing per Click:** a melee character's basic attack makes one swing
+  for each click, and that swing deals its own share of the damage. Hold the button
+  to make all the swings. An early click counts for the next attack. It is off at
+  first.
+- **Directional Melee Swings:** the movement keys choose which way a lightsaber
+  swings in the basic attack, as in Jedi Academy. The blade travels towards the keys
+  you hold: D swings from left to right, and W with A cuts down to the lower left.
+  W alone, S alone and no key cut straight down. Only the look of the swing
+  changes. With One Melee Swing per Click on, the keys choose the swings you click,
+  and holding the button plays the rest of the normal attack. It is off at first.
+- **Swings Hit Every Enemy:** a melee swing deals its damage to every enemy that
+  your weapon touches, and not only to your target. Stuns and the other effects of
+  an attack still reach only the target. It works with every melee attack that has
+  one target and no cast time. It is off at first.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
   charges a heavy attack that deals up to 160% damage and restores some of your
   class resource.
@@ -322,10 +336,11 @@ The Tactical style also rearranges the interface. Your own frame is in the lower
 left corner, the round minimap is at the top left, and the menu bar is at the
 top right. The target's frame and quickbars 1 and 2 are hidden, and the keys of
 those quickbars still work. The quickbars come back while the Abilities window
-is open. Your own layout comes back with the other styles and in the Interface
-Editor. On the Tactical Style page of the Addons tab in Preferences, Show
+is open. On the Tactical Style page of the Addons tab in Preferences, Show
 Quickbars 1 & 2 keeps those bars up, and Swap Lower Corners puts your frame on
-the right and the cards on the left.
+the right and the cards on the left. This layout is the default preset of the
+Tactical style, and the other styles do not use it. You can choose another preset
+for the style, as the section about interface presets explains.
 
 You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. If the enemy is out of reach but within
@@ -379,7 +394,7 @@ symbols of the gamepad you use.
 - **Ring of windows.** Hold LB while no window is open, and a ring with eight windows
   opens. Point at one with the D-pad or the right stick, and let go of LB to open it. A
   short press of LB still does what LB is set to. If you press another button with LB,
-  the ring does not open. The Window Ring option on the Gamepad Menus page has two
+  the ring does not open. The Window Ring option on the Gamepad page has two
   settings. With Stay Open, the ring stays on the screen if you let go of the button
   without pointing at a window. You then press A to open one, or B to close the ring.
   With Hold and Release, the ring always closes when you let go of the button. It
@@ -405,7 +420,7 @@ symbols of the gamepad you use.
 - **Button symbols.** The symbols change when you press a button on another gamepad.
   This also works for a gamepad that goes through Steam. A PlayStation gamepad on a
   Steam Deck shows PlayStation symbols, for example. You can choose the symbols
-  yourself with Button Symbols on the Gamepad Menus page of the Addons tab.
+  yourself with Button Symbols on the Gamepad page of the Addons tab.
 - **Button names.** The Key Bindings tab, the prompts beside the crosshair and the
   banner of a tactical pause use the names that are on your gamepad.
 
@@ -464,6 +479,23 @@ Interface Editor you can save over a preset of your own by giving its name again
 Esc or Menu closes the editor and keeps what you changed. Its X gives up what you
 did not save. A preset also keeps the HUD scale.
 
+Each combat style can have a preset of its own. Choose it under HUD Layout by
+Combat Style, on the Interface page of the Addons tab in Preferences. The game
+changes to that preset when you change the combat style. Classic and Action share
+the HUD layout profile of the User Interface page until you give them their own.
+Tactical starts with one of its two default presets, which are Tactical Default and
+Tactical Default Swapped.
+
+To make a preset for a style, play in that style and open the Interface Editor. What
+you save or load there becomes the preset of the style if the style already has its
+own preset, or if it is Tactical. Otherwise it becomes the preset that the styles
+share. If you change a default preset of the Tactical style, the game saves your
+changes as a new preset for that style. If you change the combat style while the
+editor is open, the interface changes after you close the editor.
+
+If you delete or rename the preset of a style, the style uses its default until the
+preset is back. The list in Preferences then shows the name with "(missing)".
+
 Press Esc (Menu on a gamepad) and open Preferences. On the character select
 screen, the settings button and the F10 key open the same window. There, the
 Testing page dims the options that need a character in the world: the class
@@ -498,7 +530,7 @@ addon has settings of its own, their pages are just above that. These pages come
 first:
 
 - **Combat:** the combat style, turning to face your target, the ability wheel,
-  the class trainer, learning abilities by level, and the difficulty. A difficulty sets how much
+  learning abilities by level, and the difficulty. A difficulty sets how much
   damage you, your companion and your enemies deal, and you can still move each
   slider yourself. You choose the difficulty and the way to learn abilities in the
   character creator, and every character keeps their own.
@@ -509,28 +541,29 @@ first:
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its
   controls and display.
-- **Gamepad Menus:** how windows work with a gamepad. You can set the repeat speed
-  of the D-pad, the speed of the free pointer, the button symbols and the hint bar.
-  You can choose what the ring of windows does when you let go of its button. You can
-  also swap A and B, or turn the feature off.
-- **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
-  swing, rounded blades and dismemberment.
+- **Lightsabers & Blasters:** lightsaber marks, blaster marks, the smear behind a
+  fast swing, rounded blades and bolts, the jolt of a body that a bolt hits, and
+  dismemberment.
 - **Visual Effects:** grass that bends or can be cut, foam along the shore, more
   effect lights, lights on blaster bolts, hiding the green walls of open story
-  areas, cloth physics for other characters and in conversations, and the strength
-  of the skin's surface detail.
-- **Interface:** the size of the floating combat text, where subtitles stand and
-  how large they are, more choices for nameplates, and Show Loot Beams. That
-  option shows or hides the beam of light over bodies and chests that hold loot.
+  areas, the beams of light over bodies and chests that hold loot, cloth physics for
+  other characters and in conversations, and the strength of the skin's surface
+  detail.
+- **Interface:** the HUD layout of each combat style, and where subtitles stand, how
+  large they are and how dark the box behind them is.
 - **Menubar:** which icons the menu bar shows, and in what order.
-- **Gamepad:** how fast the stick turns the camera, and its dead zone.
+- **Gamepad:** how fast the stick turns the camera, its dead zone, and how windows
+  work with a gamepad. You can set the repeat speed of the D-pad, the speed of the
+  free pointer, the button symbols and the hint bar.
+  You can choose what the ring of windows does when you let go of its button. You can
+  also swap A and B, or turn the feature off.
 
 ### Graphics
 
 The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
 upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
 use FSR 1.0 instead. Lightsaber effects, blaster marks and dismemberment are on the
-Lightsaber Effects page of the Addons tab. Other effects that SWTOR does not have
+Lightsabers & Blasters page of the Addons tab. Other effects that SWTOR does not have
 are on its Visual Effects page. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 

@@ -48,6 +48,7 @@ use viewer_fx::fx::{
 };
 use viewer_fx::fx_budget::FxRelevanceBudget;
 use viewer_fx::projectile_oracle::ProjectileOracle;
+use viewer_fx::saber_smear::SmearMaterial;
 
 /// Global mutex to serialize tests that touch `viewer_bodies`'s process-wide
 /// statics (`ABILITY_SCRIPTS`, `PLAYING`, `ENDED`, `BODY_NOTES`, `SCRIPT_ACTIONS`).
@@ -88,6 +89,7 @@ fn build_fx_app(install: Arc<Install>) -> App {
     app.insert_resource(SharedInstall(install));
     app.init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<SmearMaterial>>()
         .init_resource::<Assets<Image>>()
         .init_resource::<Assets<SoftParticleMaterial>>()
         .init_resource::<Assets<ProjectorDecalMaterial>>()
@@ -2156,17 +2158,17 @@ fn trace_9_smear_sorts_between_glow_and_core() {
             &Mesh3d,
             &Visibility,
             Option<&MeshMaterial3d<SoftParticleMaterial>>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&MeshMaterial3d<SmearMaterial>>,
             Option<&Name>,
             &GlobalTransform,
         )>();
         let meshes = world.resource::<Assets<Mesh>>();
         let soft = world.resource::<Assets<SoftParticleMaterial>>();
-        let standard = world.resource::<Assets<StandardMaterial>>();
+        let fans = world.resource::<Assets<SmearMaterial>>();
         for xf in &blades {
             let mid = xf.transform_point(Vec3::Y * 0.5);
             let (mut under, mut smear, mut over) = (Vec::new(), Vec::new(), Vec::new());
-            for (mesh, vis, soft_mat, std_mat, name, place) in q.iter(world) {
+            for (mesh, vis, soft_mat, fan_mat, name, place) in q.iter(world) {
                 if *vis != Visibility::Visible {
                     continue;
                 }
@@ -2183,7 +2185,7 @@ fn trace_9_smear_sorts_between_glow_and_core() {
                     continue;
                 }
                 if name.is_some_and(|n| n.as_str() == "lightsaber smear") {
-                    let bias = standard.get(&std_mat.unwrap().0).unwrap().depth_bias;
+                    let bias = fans.get(&fan_mat.unwrap().0).unwrap().base.depth_bias;
                     smear.push((centre, bias));
                 } else if let Some(m) = soft_mat {
                     let bias = soft.get(&m.0).unwrap().base.depth_bias;
@@ -2475,21 +2477,16 @@ fn trace_12_special_sabers_draw_each_blade_once() {
         }
         // Each smear is at its blade's middle, between the glow and the core.
         let world = app.world_mut();
-        let mut q = world.query::<(
-            &Name,
-            &Visibility,
-            &Mesh3d,
-            &MeshMaterial3d<StandardMaterial>,
-        )>();
+        let mut q = world.query::<(&Name, &Visibility, &Mesh3d, &MeshMaterial3d<SmearMaterial>)>();
         let meshes = world.resource::<Assets<Mesh>>();
-        let standard = world.resource::<Assets<StandardMaterial>>();
+        let fans = world.resource::<Assets<SmearMaterial>>();
         let smears: Vec<(Vec3, f32)> = q
             .iter(world)
             .filter(|(n, v, ..)| n.as_str() == "lightsaber smear" && **v == Visibility::Visible)
             .map(|(_, _, mesh, mat)| {
                 let mesh = meshes.get(&mesh.0).unwrap();
                 let b = bevy::camera::primitives::MeshAabb::compute_aabb(mesh).unwrap();
-                (b.center.into(), standard.get(&mat.0).unwrap().depth_bias)
+                (b.center.into(), fans.get(&mat.0).unwrap().base.depth_bias)
             })
             .collect();
         assert_eq!(smears.len(), blades, "{row}: a fan for each blade");
@@ -3365,6 +3362,7 @@ fn empty_game() -> Game {
         camera_boom: Default::default(),
         hover: None,
         interactables: vec![],
+        object_scripts: Default::default(),
         interact_channel: None,
         item_cast: None,
         combat_log_file: None,
@@ -3381,6 +3379,7 @@ fn empty_game() -> Game {
         holocall: None,
         holocall_caller: None,
         talk_object: None,
+        object_use: None,
         return_to: [0, 0, 0],
         med_centers: vec![],
         orbit: false,
@@ -3754,6 +3753,19 @@ fn trace_16_innervate_on_its_caster_and_on_an_ally() {
 
 /// Dresses `record` as the foe `id` at `at`, as an area does.
 fn dress_foe(app: &mut App, env: &LiveEnv, game: &mut Game, record: &str, id: EntityId, at: Vec3) {
+    dress_armed(app, env, game, record, id, at, Default::default());
+}
+
+/// The same, with `weapons` in its hands.
+fn dress_armed(
+    app: &mut App,
+    env: &LiveEnv,
+    game: &mut Game,
+    record: &str,
+    id: EntityId,
+    at: Vec3,
+    weapons: swtor_world::appearance::WeaponMeshes,
+) {
     use viewer::appearance as ap;
     let (install, catalog) = (&env.install, &env.catalog);
     let own = ap::appearance_for_record(install, catalog, record).expect(record);
@@ -3763,7 +3775,7 @@ fn dress_foe(app: &mut App, env: &LiveEnv, game: &mut Game, record: &str, id: En
         dyes: ap::look_dyes_with_catalog(install, catalog, &own),
         face: ap::face_layers(install, &own),
         weapon_materials: vec![],
-        weapons: Default::default(),
+        weapons,
         prefetched_models: Default::default(),
         outfit: ap::outfit_for_appearance(install, &own),
         scale: 1.0,
@@ -5514,4 +5526,898 @@ fn trace_24_room_effects_stand_in_their_place_and_go() {
             "nothing of {name} is left"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Trace 25: The guns of the cruiser outside the Esseles
+// ---------------------------------------------------------------------------
+/// The cruiser's guns are about 4.5 km from the bridge, and each bolt is an
+/// effect of its own that a particle starts. The bridge door is the middle of
+/// the area, where the bolts stood while the budget refused their guns. SWTOR
+/// draws no particle more than 200 m from the camera, so the bolts themselves show
+/// only to a camera near the guns.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_25_bolts_of_a_far_ship_stay_at_its_guns() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let name = "environments/all/env_all_red_blasterbolt_large.fxspec";
+    let fx = swtor_combat_data::fx::resolve(&env.install, name, false)
+        .unwrap_or_else(|| panic!("{name} resolves"));
+    let fx = Arc::new(fx);
+    let first_gun = Vec3::new(-3806.0, 366.0, -2338.0);
+    let bridge = Vec3::new(0.0, 3.0, 25.0);
+    let near = first_gun + Vec3::new(75.0, 20.0, 90.0);
+    for (in_room, camera) in [(true, near), (true, bridge), (false, bridge)] {
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, camera);
+        let mut commands = app.world_mut().commands();
+        for gun in 0..16 {
+            let at = first_gun + Vec3::X * (gun as f32 * 10.0);
+            let marker = commands
+                .spawn((Transform::from_translation(at), Visibility::default()))
+                .id();
+            let caster = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+            commands.spawn(viewer_bodies::fx::PendingFxSpawn {
+                spec: fx.clone(),
+                caster,
+                target: None,
+                ability: AbilityId(0),
+                ground_pos: None,
+                anchor_override: None,
+                target_entity: None,
+                takes_caster_scale: in_room,
+                is_weapon: false,
+            });
+        }
+        app.world_mut().flush();
+
+        let (mut drawn, mut nearest, mut farthest) = (0, f32::MAX, 0.0f32);
+        for _ in 0..240 {
+            step_app(&mut app, 0.05);
+            for point in drawn_fx(app.world_mut()).into_iter().flat_map(|d| d.points) {
+                drawn += 1;
+                nearest = nearest.min(point.length());
+                farthest = farthest.max(point.distance(first_gun));
+            }
+        }
+        println!(
+            "in a room {in_room}: {drawn} points, {nearest:.0} m from the bridge door at the nearest, up to {farthest:.0} m from the first gun"
+        );
+        assert!(nearest > 1000.0, "no bolt is drawn near the bridge");
+        if camera == near {
+            assert!(drawn > 0, "the bolts of a room's effect are drawn");
+            assert!(farthest < 2000.0, "the bolts stay near their guns");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trace 26: Impacts on droids play where the weapon touched them
+// ---------------------------------------------------------------------------
+/// A Jedi Knight swings real abilities at a small droid, a battle droid and a
+/// large war droid, near and from the end of a melee attack's reach. A rifle
+/// shoots at each of them too. The clips, the scripts and the effects run in the
+/// engine's own systems. Every impact has to start on the droid's skin, and the
+/// impacts of the abilities must not all be in one place.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_26_impacts_play_where_the_weapon_touched_the_droid() {
+    use viewer_bodies::driven::{Ask, BOLT_SPEED, BoltRequest, HIT_DELAY, Wait, set_body_weapon};
+    use viewer_bodies::{SkinnedBody, animate_skinned_bodies, attach_drivers, saber_blades};
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(2602);
+    const KNIGHT: &str = "npc.companion.jedi_knight.kira_carsen";
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+
+    // Where the impacts of one attack are, as seen from the droid's feet.
+    let run = |record: &str, name: &str, apart: f32| -> Vec<Vec3> {
+        let shoots = name.contains("trooper");
+        let abl = ability_id(name);
+        let weapon = if shoots { "rifle" } else { "saber" };
+        set_ability_scripts(
+            abl,
+            load_ability_plans(env, &env.humanoid_table, name, weapon),
+        );
+        let mut app = build_fx_app(env.install.clone());
+        app.init_resource::<Assets<viewer_fx::blaster::BlasterBoltMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<viewer::state::CutsceneState>()
+            .init_resource::<viewer::Walk>()
+            .init_resource::<viewer_bodies::ClipClock>()
+            .init_resource::<viewer_bodies::driven::DefeatRagdolls>()
+            .init_resource::<viewer_fx::bolt_hits::BoltHits>()
+            .insert_resource(viewer::state::AreaMaterials {
+                install: env.install.clone(),
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 0.0,
+                prop_budget: 0,
+                decode_budget: 0,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(
+                Update,
+                (attach_drivers, viewer_fx::release_held_hits)
+                    .chain()
+                    .before(spawn_fx),
+            )
+            .add_systems(
+                Update,
+                (animate_skinned_bodies, saber_blades, viewer_fx::fly_bolts)
+                    .chain()
+                    .after(watch_activations)
+                    .before(end_appearances),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    viewer_bodies::bind_skins.before(TransformSystems::Propagate),
+                    viewer_fx::fx::place_on_skin
+                        .after(TransformSystems::Propagate)
+                        .before(step_fx_instances),
+                ),
+            );
+        let foe_at = Vec3::new(0.0, 0.0, -apart);
+        let mut game = empty_game();
+        let mut me = sim::Unit::new(viewer::PLAYER, 1_000_000, [0; 3], false);
+        me.target = Some(FOE);
+        game.world.units.push(me);
+        let there = [0, (apart * 100.0) as i32, 0];
+        game.world
+            .units
+            .push(sim::Unit::new(FOE, 1_000_000_000, there, true));
+        let mut def = sim::AbilityDef::instant(abl, 100, 3_000);
+        if shoots {
+            def.attack = sim::resolve::Attack::Ranged;
+        }
+        def.on_gcd = false;
+        game.world.abilities = vec![def];
+        dress_foe(&mut app, env, &mut game, record, FOE, foe_at);
+        if shoots {
+            set_body_weapon(viewer::PLAYER, Weapon::Rifle);
+            spawn_actor(&mut app, viewer::PLAYER, Vec3::Y * 1.4);
+        } else {
+            let weapons = swtor_world::appearance::WeaponMeshes {
+                melee: Some("/resources/art/dynamic/weapon/model/saber_high01_a01_v01.gr2".into()),
+                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
+                melee_hue: Some("AMETHYST".into()),
+                melee_weapon_color: Some("purple".into()),
+                ..Default::default()
+            };
+            let me = viewer::PLAYER;
+            dress_armed(&mut app, env, &mut game, KNIGHT, me, Vec3::ZERO, weapons);
+        }
+        app.insert_resource(game);
+        spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+        // They face each other. A body faces its own +Z.
+        let world = app.world_mut();
+        for (id, mut place) in world.query::<(&FxId, &mut Transform)>().iter_mut(world) {
+            if id.0 == viewer::PLAYER {
+                place.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+            } else if id.0 == FOE {
+                place.rotation = Quat::IDENTITY;
+            }
+        }
+        app.world_mut().resource_mut::<Asks>().0.push((
+            viewer::PLAYER,
+            Ask::Fight,
+            Wait::Seconds(0.0),
+        ));
+        for _ in 0..90 {
+            step_app(&mut app, DT);
+        }
+        // Nothing here works out what is visible, so every piece is shown.
+        let world = app.world_mut();
+        for mut seen in world
+            .query_filtered::<&mut InheritedVisibility, With<bevy::mesh::skinning::SkinnedMesh>>()
+            .iter_mut(world)
+        {
+            *seen = InheritedVisibility::VISIBLE;
+        }
+        let cue = |on_hit: bool| FxCue {
+            caster: viewer::PLAYER,
+            target: Some(FOE),
+            ability: abl,
+            on_hit,
+            ground_pos: None,
+            result: on_hit.then_some(1),
+            part: HitPart::Whole,
+            blow: None,
+        };
+        let scripted = viewer_bodies::fx::ability_launches_projectile(abl);
+        let mut cues = app.world_mut().resource_mut::<FxCues>();
+        cues.0.push(cue(false));
+        cues.0.push(cue(true));
+        if !shoots {
+            // The swing begins in the same frame, after the cues were answered.
+            app.world_mut().resource_mut::<Asks>().0.push((
+                viewer::PLAYER,
+                Ask::Ability(abl),
+                Wait::Seconds(0.0),
+            ));
+        }
+        if shoots {
+            caster_action_started(viewer::PLAYER, abl);
+            push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+            if !scripted {
+                app.world_mut().resource_mut::<Bolts>().0.push(BoltRequest {
+                    muzzle: None,
+                    fallback_from: Vec3::Y * 1.4,
+                    to: foe_at + Vec3::Y * 1.2,
+                    wait_secs: HIT_DELAY,
+                    config_id: viewer_fx::blaster::DEFAULT_BLASTER_CONFIG_ID,
+                    speed_m: Some(BOLT_SPEED),
+                    crystal_color: None,
+                    projectile_name: None,
+                    caster: Some(viewer::PLAYER),
+                    target: Some(FOE),
+                    ability: Some(abl),
+                    free: None,
+                    unseen: false,
+                });
+            }
+        }
+        let mut seen: HashSet<Entity> = HashSet::new();
+        let mut found = Vec::new();
+        for frame in 0..180 {
+            step_app(&mut app, DT);
+            let world = app.world_mut();
+            let points: Vec<Entity> = world
+                .query::<&FxInstance>()
+                .iter(world)
+                .filter_map(FxInstance::struck_point)
+                .filter(|p| seen.insert(*p))
+                .collect();
+            for point in points {
+                let place = *world.get::<GlobalTransform>(point).expect("its place");
+                let joint = world.get::<ChildOf>(point).expect("its joint").parent();
+                let (off, aim) = world
+                    .query::<(&FxId, &SkinnedBody)>()
+                    .iter(world)
+                    .find(|(id, _)| id.0 == FOE)
+                    .map(|(_, body)| {
+                        assert!(body.joints.contains(&joint), "the droid holds it");
+                        let skeleton = &body.set.compiled;
+                        let aim = skeleton.index_of("vfx_aim01").and_then(|i| body.joint(i));
+                        let skin = body.pieces.iter().flat_map(|p| skin_corners(world, *p));
+                        let off = skin
+                            .map(|c| c.distance(place.translation()))
+                            .fold(f32::MAX, f32::min);
+                        let aim = aim.and_then(|j| world.get::<GlobalTransform>(j));
+                        (off, aim.map(|a| a.translation() - foe_at))
+                    })
+                    .expect("the droid");
+                let at = place.translation() - foe_at;
+                println!(
+                    "[trace 26] {name} on {record} from {apart} m, frame {frame}: {at:.2?} from the feet, {off:.2} m from the nearest corner, chest point {aim:.2?}"
+                );
+                // The corners of a droid's large plates are far apart.
+                assert!(off < 0.5, "{name} on {record}: {off} m off the skin");
+                found.push(at);
+            }
+        }
+        if shoots {
+            caster_action_finished(viewer::PLAYER, true);
+        }
+        set_ability_scripts(abl, Vec::new());
+        found
+    };
+
+    let mut failed = Vec::new();
+    for record in [
+        "npc.companion.jedi_knight.t7",
+        "npc.blueprints.droid.battle_droid.imp.strong",
+        "npc.blueprints.droid.battle_droid.warbot.standard",
+    ] {
+        let mut blades = Vec::new();
+        for name in [
+            "abl.jedi_knight.slash",
+            "abl.flurry.npc.melee",
+            "abl.jedi_knight.cyclone_slash",
+        ] {
+            for apart in [1.8, 3.8] {
+                let found = run(record, name, apart);
+                if found.is_empty() {
+                    failed.push(format!("{name} on {record} from {apart} m"));
+                }
+                blades.extend(found);
+            }
+        }
+        let widest = blades
+            .iter()
+            .flat_map(|a| blades.iter().map(|b| a.distance(*b)))
+            .fold(0.0, f32::max);
+        if widest < 0.1 {
+            failed.push(format!("every blow on {record} is in one place"));
+        }
+        // The script sends some bolts at a limb, where they play at its bone.
+        if (0..8).all(|_| run(record, "abl.trooper.hammer_shot", 10.0).is_empty()) {
+            failed.push(format!("the bolt on {record}"));
+        }
+    }
+    assert!(failed.is_empty(), "no contact: {failed:?}");
+}
+
+/// The corners of a skinned piece in the world, each moved by the joint that
+/// holds it most.
+fn skin_corners(world: &World, piece: Entity) -> Vec<Vec3> {
+    use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+    let Some(skin) = world.get::<SkinnedMesh>(piece) else {
+        return Vec::new();
+    };
+    let binds = world.resource::<Assets<SkinnedMeshInverseBindposes>>();
+    let binds = binds.get(&skin.inverse_bindposes).expect("bind pose");
+    let joints: Vec<Mat4> = skin
+        .joints
+        .iter()
+        .zip(binds.iter())
+        .map(|(j, b)| world.get::<GlobalTransform>(*j).expect("joint").to_matrix() * *b)
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mesh = meshes.get(&world.get::<Mesh3d>(piece).expect("mesh").0);
+    let mesh = mesh.expect("kept");
+    let (
+        Some(VertexAttributeValues::Float32x3(at)),
+        Some(VertexAttributeValues::Uint16x4(held)),
+        Some(VertexAttributeValues::Float32x4(weights)),
+    ) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+        mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+    )
+    else {
+        return Vec::new();
+    };
+    at.iter()
+        .zip(held)
+        .zip(weights)
+        .map(|((at, held), weights)| {
+            let most = (1..4).fold(0, |m, k| if weights[k] > weights[m] { k } else { m });
+            joints[usize::from(held[most])].transform_point3(Vec3::from_array(*at))
+        })
+        .collect()
+}
+
+/// The three ways to hold lightsabers: the kind, the main hand's model, the off
+/// hand's model and the look of the blades.
+const GUARD_SABERS: [(Weapon, &str, Option<&str>, &str); 3] = [
+    (
+        Weapon::Saber,
+        "saber_high36_a01_v01",
+        None,
+        "all_lightsaber_dynamic",
+    ),
+    (
+        Weapon::DualSaber,
+        "saber_high36_a01_v01",
+        Some("saber_high36_a01_v01"),
+        "all_lightsaber_dynamic",
+    ),
+    (
+        Weapon::Staff,
+        "dualsaber_high36_a02_v02",
+        None,
+        "all_dynamic_pole_saber_01",
+    ),
+];
+
+/// A player who holds the block with these lightsabers and faces the enemy `foe`,
+/// who stands `apart` metres away, holds `arms` and has the attack `def`. The
+/// guard has been up for a while.
+fn blocking_player(
+    env: &LiveEnv,
+    (_, main, off, spec): (Weapon, &str, Option<&str>, &str),
+    (foe, arms, apart): (EntityId, Weapon, f32),
+    def: sim::AbilityDef,
+) -> App {
+    use viewer_bodies::{animate_skinned_bodies, attach_drivers};
+    let me = viewer::PLAYER;
+    let model = |file: &str| Some(format!("/resources/art/dynamic/weapon/model/{file}.gr2"));
+    let mut app = build_fx_app(env.install.clone());
+    app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+        .init_resource::<viewer::state::CutsceneState>()
+        .init_resource::<viewer::Walk>()
+        .init_resource::<viewer_bodies::ClipClock>()
+        .init_resource::<viewer_bodies::driven::DefeatRagdolls>()
+        .insert_resource(viewer::state::AreaMaterials {
+            install: env.install.clone(),
+            library: viewer::materials::Library::default(),
+            reported: 0,
+            enabled: false,
+            draw_distance: 0.0,
+            prop_budget: 0,
+            decode_budget: 0,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        })
+        .add_systems(Update, attach_drivers.before(spawn_fx))
+        .add_systems(
+            Update,
+            animate_skinned_bodies
+                .after(watch_activations)
+                .before(end_appearances),
+        );
+    let mut game = empty_game();
+    game.world.rules = sim::Rules::all_extras();
+    let there = [0, (apart * 100.0) as i32, 0];
+    let mut unit = sim::Unit::new(me, 1_000_000, [0; 3], false);
+    unit.target = Some(foe);
+    unit.blade = sim::Blade::Lightsaber;
+    unit.blocking = true;
+    game.world.units.push(unit);
+    game.world
+        .units
+        .push(sim::Unit::new(foe, 1_000_000, there, true));
+    game.world.abilities = vec![def];
+    let weapons = swtor_world::appearance::WeaponMeshes {
+        melee: model(main),
+        melee_offhand: off.and_then(model),
+        melee_fx_spec: Some(spec.into()),
+        melee_offhand_fx_spec: off.map(|_| spec.into()),
+        melee_hue: Some("AMETHYST".into()),
+        melee_weapon_color: Some("purple".into()),
+        ..Default::default()
+    };
+    let knight = "npc.companion.jedi_knight.kira_carsen";
+    dress_armed(&mut app, env, &mut game, knight, me, Vec3::ZERO, weapons);
+    viewer_bodies::driven::set_body_weapon(foe, arms);
+    spawn_actor(&mut app, foe, Vec3::new(0.0, 1.4, -apart));
+    app.insert_resource(game);
+    spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+    // The player faces the enemy. A body faces its own +Z.
+    let world = app.world_mut();
+    for (id, mut place) in world.query::<(&FxId, &mut Transform)>().iter_mut(world) {
+        if id.0 == me {
+            place.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+        }
+    }
+    for _ in 0..90 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+    app
+}
+
+/// Where the clash point of the player's blade and the main hand are, and the clip,
+/// its time and its length that the body plays over its guard.
+type GuardSeen = (Vec3, Vec3, Option<(String, f32, f32)>);
+
+fn look_at_guard(app: &mut App, weapon: Weapon) -> GuardSeen {
+    use viewer_bodies::SkinnedBody;
+    let world = app.world_mut();
+    let (clash, hand, play) = world
+        .query::<(&FxId, &SkinnedBody, &Driven)>()
+        .iter(world)
+        .find(|(id, ..)| id.0 == viewer::PLAYER)
+        .map(|(_, body, d)| {
+            let clash = body
+                .weapon_attachments
+                .iter()
+                .find(|(name, _)| {
+                    // The blades of a double-bladed one have numbers.
+                    ["fx_clash", "fx_clash_01"]
+                        .iter()
+                        .any(|point| name.eq_ignore_ascii_case(point))
+                })
+                .expect("the blade's clash point")
+                .1;
+            let hand = body
+                .set
+                .compiled
+                .index_of("RightWeapon")
+                .and_then(|i| body.joint(i))
+                .expect("the hand");
+            assert_eq!(d.driver.weapon, weapon);
+            let play = d.action.reaction.as_ref();
+            let play = play.map(|p| (p.now.clip.clone(), p.now.time, p.now.length));
+            (clash, hand, play)
+        })
+        .expect("the player");
+    let at = |e: Entity| world.get::<GlobalTransform>(e).unwrap().translation();
+    (at(clash), at(hand), play)
+}
+
+/// An enemy's burst at a blocking player, with one lightsaber, with two and with a
+/// double-bladed one. Each bolt flies to the blade and another one leaves it. The
+/// body plays the deflection of its own weapon over the guard, and the hand never
+/// jumps. A bolt without a script gets a deflection when it lands.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_27_a_blocking_lightsaber_turns_each_bolt_aside() {
+    use viewer_bodies::driven::Wait;
+    use viewer_bodies::fx::Blow;
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(2702);
+    const SHOTS: u16 = 6;
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let name = "abl.flurry.npc.ranged";
+    let abl = ability_id(name);
+    let me = viewer::PLAYER;
+    for saber in GUARD_SABERS {
+        let weapon = saber.0;
+        set_ability_scripts(
+            abl,
+            load_ability_plans(env, &env.humanoid_table, name, "rifle"),
+        );
+        let mut def = sim::AbilityDef::instant(abl, 100, 3_000);
+        def.attack = sim::resolve::Attack::Ranged;
+        let mut app = blocking_player(env, saber, (FOE, Weapon::Rifle, 12.0), def);
+        let (_, mut hand, none) = look_at_guard(&mut app, weapon);
+        assert_eq!(none, None, "{weapon:?}: a guard without a bolt only holds");
+        let cue = |index: Option<u16>| FxCue {
+            caster: FOE,
+            target: Some(me),
+            ability: abl,
+            on_hit: index.is_some(),
+            ground_pos: None,
+            result: index.map(|_| 53),
+            part: if index.is_some() {
+                HitPart::Result
+            } else {
+                HitPart::Whole
+            },
+            blow: index.map(|index| Blow {
+                event: 2_700_000,
+                index,
+                of: SHOTS,
+            }),
+        };
+        {
+            let mut cues = app.world_mut().resource_mut::<FxCues>();
+            cues.0.push(cue(None));
+            cues.0.extend((0..SHOTS).map(|i| cue(Some(i))));
+        }
+        caster_action_started(FOE, abl);
+        let (mut to_blade, mut back) = (HashSet::new(), HashSet::new());
+        let mut clips: Vec<String> = Vec::new();
+        let mut fastest = 0.0f32;
+        for frame in 0..180u32 {
+            if frame % 9 == 2 && frame < 9 * u32::from(SHOTS) {
+                push_body_notes(FOE, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+            }
+            step_app(&mut app, DT);
+            let (clash, now, play) = look_at_guard(&mut app, weapon);
+            let moved = now.distance(hand);
+            if moved > 0.3 {
+                println!(
+                    "[trace 27] {weapon:?} f{frame}: the hand moves {moved:.2} m from {hand} to {now}"
+                );
+            }
+            fastest = fastest.max(moved);
+            hand = now;
+            for p in app.world().resource::<ProjectileOracle>().in_flight() {
+                if p.caster != FOE && !p.shot.returning {
+                    continue;
+                }
+                if p.shot.returning {
+                    if back.insert(p.tx_id.0) {
+                        // It may leave the blade anywhere, also at its hilt. Its
+                        // flight starts a little ahead of the blade.
+                        let blade = clash - now;
+                        let way = (p.target_pos - p.start).normalize();
+                        let off = (0..=40)
+                            .map(|i| p.start - (now + blade * (i as f32 / 20.0)))
+                            .filter(|from| (-0.2..0.8).contains(&from.dot(way)))
+                            .map(|from| from.reject_from_normalized(way).length())
+                            .fold(f32::MAX, f32::min);
+                        println!(
+                            "[trace 27] {weapon:?} f{frame}: a bolt leaves {off:.2} m off the blade, {:.2} m from its clash point",
+                            p.start.distance(clash)
+                        );
+                        assert!(off < 0.35, "{weapon:?}: it leaves {off} m off the blade");
+                    }
+                } else {
+                    to_blade.insert(p.tx_id.0);
+                    let off = p.target_pos.distance(clash);
+                    assert!(off < 0.6, "{weapon:?}: it flies {off} m off the blade");
+                }
+            }
+            if let Some((clip, time, length)) = play
+                && clips.last() != Some(&clip)
+            {
+                println!("[trace 27] {weapon:?} f{frame}: {clip} from {time:.2} of {length:.2} s");
+                let own = format!("cb_{}_deflect_high_right_", weapon.token());
+                assert!(clip.starts_with(&own), "{weapon:?}: {clip}");
+                assert!((length - 14.0 / 15.0).abs() < 0.05, "{clip}: {length} s");
+                clips.push(clip);
+            }
+        }
+        println!(
+            "[trace 27] {weapon:?}: {} bolts to the blade, {} off it, {} clips, hand at most {fastest:.2} m a frame",
+            to_blade.len(),
+            back.len(),
+            clips.len()
+        );
+        assert!(!to_blade.is_empty() && !back.is_empty(), "{weapon:?}");
+        assert!(!clips.is_empty(), "{weapon:?}: no deflection");
+        assert!(fastest < 0.5, "{weapon:?}: the hand jumps {fastest} m");
+        assert_eq!(
+            look_at_guard(&mut app, weapon).2,
+            None,
+            "{weapon:?}: back to the guard"
+        );
+
+        // A bolt that no script turned, as it lands.
+        app.world_mut().resource_mut::<Asks>().0.push((
+            me,
+            Ask::BlockReaction {
+                by: FOE,
+                ability: abl,
+                perfect: false,
+            },
+            Wait::Seconds(0.0),
+        ));
+        step_app(&mut app, DT);
+        let (clip, time, _) = look_at_guard(&mut app, weapon)
+            .2
+            .expect("a deflection of its own");
+        assert!((0.25..0.3).contains(&time), "{clip} from {time} s");
+        assert_ne!(Some(&clip), clips.last(), "{weapon:?}: another clip");
+        caster_action_finished(FOE, true);
+        set_ability_scripts(abl, Vec::new());
+    }
+}
+
+/// An enemy's melee flurry at a blocking player, with each kind of lightsaber. The
+/// flurry's script asks the player for a parry as well. Each blocked hit shows one
+/// movement over the guard: SWTOR's block, or its parry for a Perfect Block. Hits
+/// close together share one, the hand never jumps, and the movement goes down with
+/// the guard.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_28_a_guard_shows_each_blocked_melee_hit_once() {
+    use viewer_bodies::action_anim::BLOCK_CONTACT_SECS;
+    use viewer_bodies::driven::Wait;
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(2802);
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let name = "abl.flurry.npc.melee";
+    let abl = ability_id(name);
+    let me = viewer::PLAYER;
+    let plans = load_ability_plans(env, &env.humanoid_table, name, "saber");
+    let parries = |p: &ScriptPlan| {
+        let mut actions = p.script.actions.iter();
+        actions.any(|a| a.who == Who::Target && a.action.eq_ignore_ascii_case("Parry"))
+    };
+    assert!(
+        plans.iter().any(parries),
+        "{name}: its script asks for a parry"
+    );
+    for saber in GUARD_SABERS {
+        let weapon = saber.0;
+        set_ability_scripts(abl, plans.clone());
+        let def = sim::AbilityDef::instant(abl, 100, 400);
+        let mut app = blocking_player(env, saber, (FOE, Weapon::Saber, 2.5), def);
+        // One blocked hit: its event and its script.
+        let hit = |app: &mut App, perfect: bool| {
+            let world = app.world_mut();
+            world.resource_mut::<Asks>().0.push((
+                me,
+                Ask::BlockReaction {
+                    by: FOE,
+                    ability: abl,
+                    perfect,
+                },
+                Wait::Before(FOE, BLOCK_CONTACT_SECS),
+            ));
+            for on_hit in [false, true] {
+                world.resource_mut::<FxCues>().0.push(FxCue {
+                    caster: FOE,
+                    target: Some(me),
+                    ability: abl,
+                    on_hit,
+                    ground_pos: None,
+                    result: on_hit.then_some(1),
+                    part: HitPart::Whole,
+                    blow: None,
+                });
+            }
+        };
+        let mut hand = look_at_guard(&mut app, weapon).1;
+        // Plays `frames` frames and lists the clips that start over the guard.
+        let mut watch = |app: &mut App, frames: u32| -> Vec<String> {
+            let mut clips: Vec<(String, f32)> = Vec::new();
+            for frame in 0..frames {
+                step_app(app, DT);
+                let (_, now, play) = look_at_guard(app, weapon);
+                let step = now.distance(hand);
+                assert!(step < 0.5, "{weapon:?} f{frame}: the hand jumps {step} m");
+                hand = now;
+                if let Some((clip, time, length)) = play {
+                    let starts = clips.last().is_none_or(|(c, t)| *c != clip || time < *t);
+                    if starts {
+                        println!(
+                            "[trace 28] {weapon:?} f{frame}: {clip} from {time:.2} of {length:.2} s"
+                        );
+                        clips.push((clip, time));
+                    } else if let Some(last) = clips.last_mut() {
+                        last.1 = time;
+                    }
+                }
+            }
+            clips.into_iter().map(|(clip, _)| clip).collect()
+        };
+        let own = |kind: &str| format!("cb_{}_{kind}_high_right_", weapon.token());
+        for (perfect, kind) in [(false, "block"), (true, "parry")] {
+            hit(&mut app, perfect);
+            caster_action_started(FOE, abl);
+            let clips = watch(&mut app, 90);
+            assert_eq!(clips.len(), 1, "{weapon:?} {kind}: {clips:?}");
+            assert!(clips[0].starts_with(&own(kind)), "{weapon:?}: {clips:?}");
+            caster_action_finished(FOE, true);
+            watch(&mut app, 60);
+        }
+        // Four hits in 0.3 s blend from one movement into the next.
+        for _ in 0..4 {
+            hit(&mut app, false);
+            watch(&mut app, 6);
+        }
+        let after = watch(&mut app, 90);
+        assert!(after.len() <= 2, "{weapon:?}: {after:?}");
+        // The guard goes down in the middle of a block.
+        hit(&mut app, false);
+        watch(&mut app, 10);
+        assert!(look_at_guard(&mut app, weapon).2.is_some(), "{weapon:?}");
+        let mut game = app.world_mut().resource_mut::<Game>();
+        let unit = game.world.units.iter_mut().find(|u| u.id == me).unwrap();
+        unit.blocking = false;
+        watch(&mut app, 12);
+        assert_eq!(look_at_guard(&mut app, weapon).2, None, "{weapon:?}");
+        caster_action_finished(FOE, true);
+        set_ability_scripts(abl, Vec::new());
+    }
+}
+
+/// The player's basic attack with each kind of lightsaber, swung each way that the
+/// movement keys can choose. The body plays a swing of that way, the blade's clash
+/// point travels that way during its cut, and the hand never jumps. Each swing is
+/// the second of its attack too, so both ways to start one are covered.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_29_the_keys_send_each_lightsaber_their_way() {
+    use viewer_bodies::SkinnedBody;
+    use viewer_bodies::driven::{FlurryHit, Wait, push_flurry_hit, wait_for_player_swings};
+    use viewer_bodies::swing_ways::{self, Way};
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(2902);
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let me = viewer::PLAYER;
+    let mut wrong = Vec::new();
+    for saber in GUARD_SABERS {
+        let weapon = saber.0;
+        // A Jedi Knight has no swing with a double-bladed lightsaber.
+        let name = if weapon == Weapon::Staff {
+            "abl.flurry.sith_inquisitor.saber_strike_optimize"
+        } else {
+            "abl.flurry.jedi_knight.strike_optimize"
+        };
+        let abl = ability_id(name);
+        let plans = load_ability_plans(env, &env.humanoid_table, name, weapon.token());
+        assert!(!plans.is_empty(), "{name}");
+        set_ability_scripts(abl, plans);
+        let def = sim::AbilityDef::instant(abl, 100, 400);
+        let mut app = blocking_player(env, saber, (FOE, Weapon::Saber, 2.5), def);
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let unit = game.world.units.iter_mut().find(|u| u.id == me).unwrap();
+            unit.blocking = false;
+        }
+        for _ in 0..60 {
+            step_app(&mut app, DT);
+        }
+        for way in Way::ALL {
+            swing_ways::set(Some((abl, way)));
+            swing_ways::attack_began(true);
+            wait_for_player_swings(None);
+            let world = app.world_mut();
+            world.resource_mut::<FxCues>().0.push(FxCue {
+                caster: me,
+                target: Some(FOE),
+                ability: abl,
+                on_hit: false,
+                ground_pos: None,
+                result: None,
+                part: HitPart::Whole,
+                blow: None,
+            });
+            world
+                .resource_mut::<Asks>()
+                .0
+                .push((me, Ask::Ability(abl), Wait::Seconds(0.0)));
+            push_flurry_hit(FlurryHit {
+                who: me,
+                ability: abl,
+                blows: 2,
+            });
+            // The path of the blade in each clip, by the clip's time.
+            let mut seen: Vec<(String, Vec<(f32, Vec3)>)> = Vec::new();
+            let mut hand = look_at_guard(&mut app, weapon).1;
+            let mut fastest = 0.0f32;
+            for _ in 0..110 {
+                step_app(&mut app, DT);
+                let (clash, now, _) = look_at_guard(&mut app, weapon);
+                fastest = fastest.max(now.distance(hand));
+                hand = now;
+                let world = app.world_mut();
+                let play = world
+                    .query::<(&FxId, &SkinnedBody, &Driven)>()
+                    .iter(world)
+                    .find(|(id, ..)| id.0 == me)
+                    .and_then(|(_, _, d)| {
+                        let pose = d.pose.as_ref()?;
+                        let play = pose.full.as_ref().or(pose.upper.as_ref())?;
+                        Some((play.clip.clone(), play.time))
+                    });
+                let Some((clip, time)) = play else { continue };
+                let new = seen
+                    .last()
+                    .is_none_or(|(c, path)| *c != clip || path.last().is_some_and(|p| time < p.0));
+                if new {
+                    seen.push((clip, Vec::new()));
+                }
+                seen.last_mut().unwrap().1.push((time, clash));
+            }
+            let listed = swing_ways::clips(weapon, way);
+            println!(
+                "[trace 29] {weapon:?} {way:?}: {:?}, hand at most {fastest:.2} m a frame",
+                seen.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>()
+            );
+            let swings: Vec<_> = seen
+                .iter()
+                .filter(|(c, _)| listed.contains(&c.as_str()))
+                .collect();
+            if swings.len() != 2 || seen.len() != 2 {
+                wrong.push(format!("{weapon:?} {way:?}: {} swings", swings.len()));
+            }
+            if fastest > 0.6 {
+                wrong.push(format!("{weapon:?} {way:?}: the hand jumps {fastest} m"));
+            }
+            // The player faces -Z, so their right is +X.
+            let goal = match way {
+                Way::Down => Vec3::NEG_Y,
+                Way::Right => Vec3::X,
+                Way::Left => Vec3::NEG_X,
+                Way::DownRight => Vec3::new(1.0, -1.0, 0.0),
+                Way::DownLeft => Vec3::new(-1.0, -1.0, 0.0),
+                Way::UpRight => Vec3::new(1.0, 1.0, 0.0),
+                Way::UpLeft => Vec3::new(-1.0, 1.0, 0.0),
+            }
+            .normalize();
+            for (n, (clip, path)) in swings.into_iter().enumerate() {
+                // The furthest that either blade goes that way in 0.2 s.
+                let best = path
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, a)| path[i..].iter().map(move |b| (a, b)))
+                    .filter(|(a, b)| b.0 - a.0 <= 0.2 && a.0 < 0.45)
+                    .map(|(a, b)| (b.1 - a.1, a.0))
+                    .max_by(|a, b| a.0.dot(goal).total_cmp(&b.0.dot(goal)));
+                let (go, at) = best.unwrap_or_default();
+                println!(
+                    "[trace 29]   {clip} from {at:.2} s: right {:.2}, up {:.2}, ahead {:.2} m",
+                    go.x, go.y, -go.z
+                );
+                // The second swing starts before the first one is quite through.
+                let least = if n == 0 { 0.3 } else { 0.5 };
+                if go.dot(goal) < least {
+                    wrong.push(format!("{weapon:?} {way:?}: {clip} goes {go}"));
+                }
+            }
+        }
+        set_ability_scripts(abl, Vec::new());
+    }
+    swing_ways::set(None);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

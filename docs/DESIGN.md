@@ -1051,8 +1051,9 @@ way. The compact dialogue wheel stays hidden until the last 0.85 seconds of
 a choice line, and Space skips ahead to the reaction shot and the wheel. The
 wheel shows the string table's own short paraphrases. `Fade to Black` and
 `Fade from Black` run where the timeline asks for them, and
-`CutsceneEvent::HologramMode` applies `HologramMaterial` with Fresnel glow,
-scanlines and flicker while saving and restoring actor materials on exit. Room
+`CutsceneEvent::HologramMode` films the actor with its own lit materials into a
+separate picture, and a pass over the frame adds the hologram's colours, edge
+and scan lines. Room
 lighting and the room's colour cubes follow the active cutscene camera, and
 they snap rather than blend across a hard room cut in a multi-room tour. Timed
 gestures come from each body type's own `.jba` clip folder, with 607
