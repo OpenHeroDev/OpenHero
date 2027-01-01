@@ -445,10 +445,27 @@ and tinted by each particle's `ParticleHueColors`; a package such as
 the NPC as caster and target both. The names carry neither "mission" nor
 "marker", and the client's own code names none of them.
 
-The viewer draws the finished picture (`quest_icon_story_complete.dds`,
-`quest_icon_complete.dds`), square on to the camera above the nameplate,
-while a held mission's "speak to" task names the NPC
-(`openhero::mission_markers`). The effect itself now plays too (its layers
+The game picks the effect from a table, `qstIconDetailsPrototype`, by two
+things. The same table names the map's icon.
+
+- The mission's kind comes from its category tags: story, repeatable,
+  exploration, PvP, onboarding or world arc, checked in that order, and
+  standard without one of them. A class mission is purple because of its story
+  tag.
+- The NPC's status comes from the conversation the NPC would open with. An NPC
+  who ends or continues a held mission shows its "complete" icon, which has a
+  green triangle. That one wins over an offer. An NPC who would give a mission
+  shows its "available" icon. When the player is one to three levels below the
+  mission's lowest level, the icon is grey and the map shows none. Further
+  below, there is no icon at all.
+
+An object, such as a mission board, shows only offers and grey icons.
+
+The viewer draws those effects' pictures, square on to the camera above the
+nameplate (`openhero::mission_markers`), and the map asks the same code for its
+icon. An NPC carries the "complete" picture while a held mission's "speak to"
+task names them, and the others by what their conversation offers
+(`openhero::map_givers`). The effect itself now plays too (its layers
 face the player's camera, keep emitting and take their hue), but the
 viewer's bloom calibration multiplies a `FULLBASE_MEDIUM` particle about
 four times (a 1.8 boost and a 2.25 gain), which turns its purple pale pink,

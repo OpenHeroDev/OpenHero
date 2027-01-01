@@ -217,6 +217,8 @@ pub struct Mission {
     /// Kept out of the journal and the tracker (`qstIsHiddenQuest`): a
     /// class's variables (`JK Global Variables`) and the like.
     pub hidden: bool,
+    /// The kind of icon its givers and the map show for it.
+    pub marker: qst::MarkerKind,
     pub branches: Vec<MissionBranch>,
     pub steps: Vec<MissionStep>,
     /// Every variable the quest declares, by id, with its name.
@@ -3241,6 +3243,7 @@ impl Missions {
             bonus: quest.bonus,
             repeatable: quest.repeatable,
             hidden: quest.hidden,
+            marker: quest.marker,
             branches,
             steps,
             variables: quest.variables,
