@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
+use bevy::tasks::{Task, block_on};
 use play::CoverOrder;
+use std::sync::Arc;
+use swtor_story::item_catalog::ItemCatalog;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
@@ -1038,9 +1041,35 @@ pub struct GatheringRuntime {
     pub area: String,
     pub rules_loaded: bool,
     pub rules: swtor_story::crafting::CraftingRules,
-    pub item_catalog: Option<swtor_story::item_catalog::ItemCatalog>,
+    /// The list of all items, once the player has gathered something.
+    items: Option<Arc<ItemCatalog>>,
+    /// The worker that reads it while the player gathers for the first time.
+    reading: Option<Task<Option<Arc<ItemCatalog>>>>,
     pub respawns: Vec<GatheringRespawn>,
     pub seed: u64,
+}
+
+impl GatheringRuntime {
+    /// Has a worker read the list of all items, unless it is there.
+    fn read_items(&mut self, install: &Arc<tor_vfs::Install>) {
+        if self.items.is_none() && self.reading.is_none() {
+            let install = install.clone();
+            self.reading = Some(
+                viewer::loaders::pool().spawn(async move { ItemCatalog::shared(&install).ok() }),
+            );
+        }
+    }
+
+    /// The list of all items. It waits for the worker if that is not done.
+    fn items(&mut self, install: Option<&Arc<tor_vfs::Install>>) -> Arc<ItemCatalog> {
+        if let Some(install) = install {
+            self.read_items(install);
+        }
+        if let Some(reading) = self.reading.take() {
+            self.items = block_on(reading);
+        }
+        self.items.clone().unwrap_or_default()
+    }
 }
 
 pub fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
@@ -1068,7 +1097,7 @@ pub fn harvest_gathering_node(
     skill: swtor_story::crafting::CrewSkill,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
-    items: &swtor_story::item_catalog::ItemCatalog,
+    items: &ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
     // The skill is written to disk at once, and nothing is saved during a
@@ -6763,6 +6792,15 @@ pub fn step(
                 toggle_door_at(g, &mut walk, n, door_colliders.as_deref());
             }
             g.used_object = Some(ch.target_id);
+        } else if let Some(install) = shared_install.as_deref()
+            && g.interactables.iter().any(|item| {
+                let ability = item.use_ability.as_ref().map(|(_, name)| name.as_str());
+                item.id == ch.target_id
+                    && swtor_story::placeables::gathering_skill_of(&item.record, ability).is_some()
+            })
+        {
+            // What the player finds comes from the list of all items.
+            gathering.read_items(&install.0);
         }
     }
     use_animation(
@@ -6842,16 +6880,7 @@ pub fn step(
             &record,
             use_ability.as_ref().map(|(_, a)| a.as_str()),
         ) {
-            if gathering.item_catalog.is_none()
-                && let Some(install) = shared_install.as_deref()
-            {
-                gathering.item_catalog =
-                    swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                        &install.0, "default",
-                    )
-                    .ok();
-            }
-            let item_catalog = gathering.item_catalog.take().unwrap_or_default();
+            let items = gathering.items(shared_install.as_deref().map(|s| &s.0));
             let settings_dir = ::input::settings_dir();
             let char_id = (openhero_state::hooks().current_toon)().map_or_else(
                 || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
@@ -6865,10 +6894,9 @@ pub fn step(
                 skill,
                 settings_dir.as_deref(),
                 &char_id,
-                &item_catalog,
+                &items,
                 Some(&mut commands),
             );
-            gathering.item_catalog = Some(item_catalog);
             tick_missions(
                 g,
                 &record,
@@ -9985,6 +10013,22 @@ mod respawn_tests {
         guard_looks(&g, &mut cues, &mut stops, &mut seen);
         assert_eq!(stops.0, vec![(source, ward_1, from_id)]);
         assert!(cues.0.is_empty());
+    }
+
+    #[test]
+    fn what_is_gathered_waits_for_the_worker_that_reads_the_items() {
+        let mut runtime = GatheringRuntime::default();
+        assert!(runtime.items(None).entries.is_empty());
+
+        let read = Arc::new(ItemCatalog::default());
+        let made = read.clone();
+        runtime.reading = Some(viewer::loaders::pool().spawn(async move {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Some(made)
+        }));
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
+        // It is kept for the next time.
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
     }
 
     #[test]

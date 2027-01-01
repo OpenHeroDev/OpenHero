@@ -3,11 +3,14 @@
 //! sell-junk, and buyback state and AS2 synchronization.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::tasks::{Task, block_on, poll_once};
 use flash_hud::panels::ItemEntry;
 use flash_hud::{HudThread, Value};
 use swtor_world::currencies::Price;
+use swtor_world::item_catalog::ItemCatalog;
 use viewer::tune::Tunable as _;
 
 use super::currencies::{Purse, full_price_text};
@@ -82,8 +85,32 @@ pub(crate) struct VendorSession {
     pub bought_this_session: HashMap<u32, u32>,
     /// The other currencies paid for those items, by the same ids.
     currencies_paid: HashMap<u32, Vec<Price>>,
-    stock_cache: HashMap<(Vec<String>, u8), Vec<VendorOffer>>,
-    item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
+    stock_cache: HashMap<StockKey, Vec<VendorOffer>>,
+    item_catalog: Option<Arc<ItemCatalog>>,
+    /// The vendor the player asked for last, until the window opens.
+    asked: Option<Asked>,
+}
+
+/// What a vendor's stock depends on, which is its packages and the level of the
+/// player.
+type StockKey = (Vec<String>, u8);
+
+fn stock_key(npc: &viewer::Npc, player_level: u8) -> StockKey {
+    let mut packages = npc.vendor_packages.clone();
+    packages.sort();
+    let is_starter = packages
+        .iter()
+        .any(|p| p.to_ascii_lowercase().contains("tier01"));
+    let level = if is_starter { 0 } else { player_level.max(1) };
+    (packages, level)
+}
+
+struct Asked {
+    npc: viewer::Npc,
+    player_level: u8,
+    /// The worker that reads the stock, and the list of all items for it. There
+    /// is none when the stock is known.
+    stock: Option<Task<(Vec<VendorOffer>, Option<Arc<ItemCatalog>>)>>,
 }
 
 /// Extracts `.level_NNN` from an item FQN without touching GOM fields.
@@ -636,6 +663,60 @@ impl VendorSession {
         thread.set_buyback_items(new_ids);
     }
 
+    /// The player asks for the window of `npc`. A worker reads the stock, and
+    /// [`Self::ready`] answers once it is there.
+    fn ask(
+        &mut self,
+        npc: viewer::Npc,
+        player_level: u8,
+        install: Arc<tor_vfs::Install>,
+        catalog: Arc<swtor_world::catalog::PrototypeCatalog>,
+    ) {
+        let key = stock_key(&npc, player_level);
+        // Another click on the same vendor does not start the worker again.
+        if let Some(asked) = &mut self.asked
+            && stock_key(&asked.npc, asked.player_level) == key
+        {
+            asked.npc = npc;
+            return;
+        }
+        let known = self.stock_cache.contains_key(&key);
+        let stock = (!known).then(|| {
+            let packages = npc.vendor_packages.clone();
+            let items = self.item_catalog.clone();
+            viewer::loaders::pool().spawn(async move {
+                let items = items.or_else(|| ItemCatalog::shared(&install).ok());
+                let offers = resolve_stock_for_packages_with_item_catalog(
+                    &install,
+                    &catalog,
+                    items.as_deref(),
+                    &packages,
+                    player_level,
+                );
+                (offers, items)
+            })
+        });
+        self.asked = Some(Asked {
+            npc,
+            player_level,
+            stock,
+        });
+    }
+
+    /// The vendor the player asked for and the player's level then, once the
+    /// stock is known.
+    fn ready(&mut self) -> Option<(viewer::Npc, u8)> {
+        if let Some(stock) = &mut self.asked.as_mut()?.stock {
+            let (offers, items) = block_on(poll_once(stock))?;
+            let asked = self.asked.as_ref()?;
+            let key = stock_key(&asked.npc, asked.player_level);
+            self.stock_cache.insert(key, offers);
+            self.item_catalog = items;
+        }
+        let asked = self.asked.take()?;
+        Some((asked.npc, asked.player_level))
+    }
+
     /// Opens the trade with `npc`, resolving and caching stock if needed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_npc(
@@ -647,27 +728,14 @@ impl VendorSession {
         credits: i64,
         thread: &HudThread,
     ) {
-        let mut sorted_pkgs = npc.vendor_packages.clone();
-        sorted_pkgs.sort();
-        let is_starter = sorted_pkgs
-            .iter()
-            .any(|p| p.to_ascii_lowercase().contains("tier01"));
-        let bucket = if is_starter { 0 } else { player_level.max(1) };
-        let cache_key = (sorted_pkgs, bucket);
-        if self.item_catalog.is_none() {
-            self.item_catalog =
-                swtor_world::item_catalog::ItemCatalog::load_or_build_default(install, "default")
-                    .ok();
-        }
-        let item_cat = self.item_catalog.as_ref();
         let offers = self
             .stock_cache
-            .entry(cache_key)
+            .entry(stock_key(npc, player_level))
             .or_insert_with(|| {
                 resolve_stock_for_packages_with_item_catalog(
                     install,
                     catalog,
-                    item_cat,
+                    ItemCatalog::shared(install).ok().as_deref(),
                     &npc.vendor_packages,
                     player_level,
                 )
@@ -1086,12 +1154,17 @@ pub(super) fn sync(
     if let Some(npc) = crate::combat_input::take_vendor_open()
         && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
     {
+        vendor.ask(npc, game.player_level, inst.0.clone(), cat.0.clone());
+    }
+    if let Some((npc, player_level)) = vendor.ready()
+        && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
+    {
         let credits = taxis
             .as_deref()
             .map_or(crate::taxi::START_CREDITS, |t| t.credits());
         vendor.open_npc(
             &npc,
-            game.player_level,
+            player_level,
             &inst.0,
             &cat.0,
             credits,
@@ -1158,6 +1231,60 @@ mod tests {
             offers,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_vendor_waits_for_the_worker_that_reads_its_stock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let shop = viewer::Npc {
+            name: "shop".into(),
+            record: "spn.shop".into(),
+            position: [0, 0, 0],
+            conversation: None,
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec!["pkg.vendor.b".into(), "pkg.vendor.a".into()],
+            vendor_repair: false,
+        };
+        let go_on = Arc::new(AtomicBool::new(false));
+        let held_up = go_on.clone();
+        let stock = viewer::loaders::pool().spawn(async move {
+            while !held_up.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            (vec![sample_offer(1, "Initiate Vest", 200, 40)], None)
+        });
+        let mut session = VendorSession {
+            asked: Some(Asked {
+                npc: shop.clone(),
+                player_level: 3,
+                stock: Some(stock),
+            }),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            assert!(session.ready().is_none());
+        }
+        go_on.store(true, Ordering::SeqCst);
+        let begun = Instant::now();
+        let (npc, level) = loop {
+            if let Some(ready) = session.ready() {
+                break ready;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!((npc.record.as_str(), level), ("spn.shop", 3));
+        assert!(session.ready().is_none(), "the window opens once");
+
+        // The stock is kept for every vendor with these packages, whatever
+        // their order is, and for this level.
+        let mut same = shop;
+        same.vendor_packages.reverse();
+        assert_eq!(session.stock_cache[&stock_key(&same, 3)].len(), 1);
+        assert!(!session.stock_cache.contains_key(&stock_key(&same, 4)));
     }
 
     #[test]
