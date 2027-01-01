@@ -4805,6 +4805,9 @@ impl World {
             } else {
                 self.launch(who, &def, target, ground_cm, shot);
             }
+            if attacks {
+                self.swing_on(who, &def);
+            }
         }
         // An area that needs a target and has none lands nowhere.
         let nowhere = shot.dir.is_some() && target.is_none() && def.lands_on_its_target();

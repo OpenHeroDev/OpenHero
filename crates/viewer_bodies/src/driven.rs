@@ -15,6 +15,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use fmt_swtor::jba::Jba;
 use play::EntityId;
+use play::repeat::Asked;
 use play::rotation::ability;
 use swtor_physics::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
 use swtor_world::clipset::{Role, Stance, Weapon};
@@ -1406,37 +1407,64 @@ pub fn set_flurry_random(on: bool) {
     FLURRY_RANDOM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The player's attack whose later swings wait to be asked for, and how many
-/// of them were asked for and have not played yet. `None` plays a flurry
-/// through.
-static PLAYER_SWINGS: std::sync::Mutex<Option<(play::AbilityId, u32)>> =
-    std::sync::Mutex::new(None);
-
-/// Says whether the player's attack that starts now plays one swing at a time.
-pub fn wait_for_player_swings(ability: Option<play::AbilityId>) {
-    *PLAYER_SWINGS.lock().unwrap() = ability.map(|a| (a, 0));
+/// The player's attack whose later swings wait to be asked for.
+struct PlayerSwings {
+    ability: play::AbilityId,
+    /// How many swings the attack has.
+    blows: u32,
+    /// How the player asked for each swing that has not played yet.
+    asked: std::collections::VecDeque<Asked>,
 }
 
-/// The sim landed the next swing of the player's attack.
-pub fn allow_player_swing(ability: play::AbilityId) {
-    if let Some((of, asked)) = PLAYER_SWINGS.lock().unwrap().as_mut()
-        && *of == ability
+static PLAYER_SWINGS: std::sync::Mutex<Option<PlayerSwings>> = std::sync::Mutex::new(None);
+
+/// Says whether the player's attack that starts now plays one swing at a time,
+/// and how many swings it has.
+pub fn wait_for_player_swings(attack: Option<(play::AbilityId, u32)>) {
+    *PLAYER_SWINGS.lock().unwrap() = attack.map(|(ability, blows)| PlayerSwings {
+        ability,
+        blows,
+        asked: Default::default(),
+    });
+}
+
+/// The sim made the next swing of the player's attack.
+pub fn allow_player_swing(ability: play::AbilityId, asked: Asked) {
+    if let Some(swings) = PLAYER_SWINGS.lock().unwrap().as_mut()
+        && swings.ability == ability
     {
-        *asked += 1;
+        swings.asked.push_back(asked);
     }
 }
 
-/// Whether the next swing of `ability` can play. It takes one of the swings
-/// that were asked for.
-fn take_player_swing(ability: play::AbilityId) -> bool {
+/// Whether the next swing of an attack can play.
+enum NextSwing {
+    /// It plays by itself.
+    Free,
+    /// The player asked for it.
+    Asked(Asked),
+    /// It waits for the player.
+    Waits,
+}
+
+/// Takes the next swing of the player's `ability`.
+fn take_player_swing(ability: play::AbilityId) -> NextSwing {
     match PLAYER_SWINGS.lock().unwrap().as_mut() {
-        Some((of, asked)) if *of == ability => {
-            let any = *asked > 0;
-            *asked = asked.saturating_sub(1);
-            any
-        }
-        _ => true,
+        Some(swings) if swings.ability == ability => swings
+            .asked
+            .pop_front()
+            .map_or(NextSwing::Waits, NextSwing::Asked),
+        _ => NextSwing::Free,
     }
+}
+
+/// How many swings the player's `ability` has, when they wait to be asked for.
+fn player_swings_of(ability: play::AbilityId) -> Option<u32> {
+    let swings = PLAYER_SWINGS.lock().unwrap();
+    swings
+        .as_ref()
+        .filter(|s| s.ability == ability)
+        .map(|s| s.blows)
 }
 
 /// The `ChainCounter` value of each blow of a flurry of `blows` blows, in
@@ -2951,7 +2979,7 @@ impl Driven {
                             self.ability_action = Some((id, action));
                             p
                         });
-                    let way = self.swing_along_keys(id, &mut lengths);
+                    let way = self.swing_along_keys(id, None, &mut lengths);
                     // Legacy: an action that names a state of the animation
                     // network, such as the NPC flurry's `Attack`, has no clip
                     // OpenHero can read yet, so it plays the weapon's stock
@@ -3219,7 +3247,7 @@ impl Driven {
         });
         // A swing along the movement keys already plays.
         if first != 1 && !self.swings_along_keys(hit.ability) {
-            self.play_blow(first, false, bank, install, set);
+            self.play_blow(first, false, None, bank, install, set);
         }
     }
 
@@ -3235,6 +3263,20 @@ impl Driven {
             self.flurry = None;
             return;
         }
+        // A flurry begins with its first hit. Swings that wait for the player
+        // are also made when nothing is hit.
+        if self.id == viewer::PLAYER.0
+            && !self.flurry_started
+            && let Some(ability) = self.ability_action.as_ref().map(|(ability, _)| *ability)
+            && let Some(blows) = player_swings_of(ability)
+        {
+            let hit = FlurryHit {
+                who: viewer::PLAYER,
+                ability,
+                blows,
+            };
+            self.start_flurry(&hit, bank, install, set);
+        }
         let Some(f) = self.flurry.as_mut() else {
             return;
         };
@@ -3246,14 +3288,21 @@ impl Driven {
             self.flurry = None;
             return;
         }
-        if self.id == viewer::PLAYER.0 && !take_player_swing(f.ability) {
-            f.next_in = 0.0;
-            return;
+        let mut asked = None;
+        if self.id == viewer::PLAYER.0 {
+            match take_player_swing(f.ability) {
+                NextSwing::Free => {}
+                NextSwing::Asked(how) => asked = Some(how),
+                NextSwing::Waits => {
+                    f.next_in = 0.0;
+                    return;
+                }
+            }
         }
         let chain = f.left.remove(0);
         f.next_in += f.spacing;
         let done = f.left.is_empty();
-        self.play_blow(chain, true, bank, install, set);
+        self.play_blow(chain, true, asked, bank, install, set);
         if done {
             self.flurry = None;
         }
@@ -3261,7 +3310,7 @@ impl Driven {
 
     /// Whether the player's movement keys choose the swings of `ability`.
     fn swings_along_keys(&self, ability: play::AbilityId) -> bool {
-        self.id == viewer::PLAYER.0 && crate::swing_ways::of(ability).is_some()
+        self.id == viewer::PLAYER.0 && crate::swing_ways::of(ability, None).is_some()
     }
 
     /// The swing that goes the way of the player's movement keys, with its
@@ -3270,12 +3319,13 @@ impl Driven {
     fn swing_along_keys(
         &mut self,
         ability: play::AbilityId,
+        asked: Option<Asked>,
         lengths: &mut impl FnMut(&str) -> Option<f32>,
     ) -> Option<(String, f32)> {
         if self.id != viewer::PLAYER.0 {
             return None;
         }
-        let way = crate::swing_ways::of(ability)?;
+        let way = crate::swing_ways::of(ability, asked)?;
         let clips = crate::swing_ways::clips(self.driver.weapon, way);
         let first = self.swings as usize;
         let found = (0..clips.len()).find_map(|i| {
@@ -3292,11 +3342,13 @@ impl Driven {
     }
 
     /// Plays one blow of the flurry: the ability's action with
-    /// `ChainCounter` at `chain`.
+    /// `ChainCounter` at `chain`. `asked` is how the player asked for it, if
+    /// it waited for them.
     fn play_blow(
         &mut self,
         chain: u32,
         queue_bolt: bool,
+        asked: Option<Asked>,
         bank: &mut ClipBank,
         install: &tor_vfs::Install,
         set: &AnimationSet,
@@ -3312,7 +3364,7 @@ impl Driven {
         else {
             return;
         };
-        if let Some(along) = self.swing_along_keys(ability, &mut lengths) {
+        if let Some(along) = self.swing_along_keys(ability, asked, &mut lengths) {
             (choice.clip, length) = along;
         }
         let name = choice.clip.clone();
@@ -5534,11 +5586,11 @@ mod defeat_ragdoll_tests {
         let left = |d: &Driven| d.flurry.as_ref().map_or(0, |f| f.left.len());
         let mut player = Driven::new_for_test(&base, Weapon::Rifle, 1);
         player.id = viewer::PLAYER.0;
-        wait_for_player_swings(Some(id));
+        wait_for_player_swings(Some((id, 3)));
         player.flurry = Some(flurry());
         player.advance_flurry(1.0, &mut bank, &install, &base);
         assert_eq!(left(&player), 2, "nobody asked for the second swing");
-        allow_player_swing(id);
+        allow_player_swing(id, Asked::Press);
         player.advance_flurry(0.01, &mut bank, &install, &base);
         assert_eq!(left(&player), 1);
         player.advance_flurry(1.0, &mut bank, &install, &base);
@@ -5547,7 +5599,7 @@ mod defeat_ragdoll_tests {
         player.advance_flurry(1.0, &mut bank, &install, &base);
         assert_eq!(left(&player), 0);
         // Another character's flurry plays through.
-        wait_for_player_swings(Some(id));
+        wait_for_player_swings(Some((id, 3)));
         let mut other = Driven::new_for_test(&base, Weapon::Rifle, 1);
         other.id = 77;
         other.flurry = Some(flurry());

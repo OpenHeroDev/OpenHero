@@ -11,6 +11,7 @@
 //! of the average male body, and take the first fast cut ahead of the body.
 
 use play::AbilityId;
+use play::repeat::Asked;
 use swtor_world::clipset::Weapon;
 
 /// Where the blade travels, as the attacker sees it.
@@ -116,17 +117,23 @@ pub fn set(way: Option<(AbilityId, Way)>) {
 }
 
 /// An attack of the player begins. A charged one keeps its own swing, so the
-/// keys do not apply to it.
+/// keys do not apply to it. They do not apply either to one that only a held
+/// button started, while one click makes one swing.
 pub fn attack_began(applies: bool) {
     CHOSEN.lock().unwrap().applies = applies;
 }
 
 /// The way the next swing of `ability` goes, when the keys choose it.
-pub(crate) fn of(ability: AbilityId) -> Option<Way> {
+/// `asked` is how the player asked for that swing, if it waited for them.
+pub(crate) fn of(ability: AbilityId, asked: Option<Asked>) -> Option<Way> {
     let chosen = CHOSEN.lock().unwrap();
+    let applies = match asked {
+        Some(asked) => asked == Asked::Press,
+        None => chosen.applies,
+    };
     chosen
         .way
-        .filter(|(of, _)| chosen.applies && *of == ability)
+        .filter(|(of, _)| applies && *of == ability)
         .map(|(_, way)| way)
 }
 
@@ -163,6 +170,22 @@ mod tests {
             }
         }
         assert!(clips(Weapon::Rifle, Way::Down).is_empty());
+    }
+
+    #[test]
+    fn the_keys_choose_the_swings_of_clicks_and_not_of_a_held_button() {
+        // No other test uses this ability.
+        let ability = AbilityId(990_091);
+        set(Some((ability, Way::Left)));
+        for applies in [true, false] {
+            attack_began(applies);
+            assert_eq!(of(ability, None), applies.then_some(Way::Left));
+            assert_eq!(of(ability, Some(Asked::Press)), Some(Way::Left));
+            assert_eq!(of(ability, Some(Asked::Hold)), None);
+        }
+        attack_began(true);
+        set(None);
+        assert_eq!(of(ability, Some(Asked::Press)), None);
     }
 
     /// Every body of the player has every swing. Without an install it does

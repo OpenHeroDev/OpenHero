@@ -113,7 +113,8 @@ The preference "One Melee Swing per Click" is off at first. It changes the basic
 - With the preference on, a click makes the first swing and deals only that swing's damage.
 - Another click within 1.5 seconds makes the next swing. Up to two clicks are remembered while a swing is still going.
 - A click that comes too early for the next attack is remembered for as long as an early ability press is, which the ability queue preference sets. The attack then starts as soon as its cooldown ends.
-- Holding the button makes all the swings, one after another. The swings are 0.32 seconds apart for an attack of three swings. That spacing is the one the animation uses (inferred).
+- Holding the button makes all the swings, one after another, at the speed of the normal flurry. The swings are 0.32 seconds apart for an attack of three swings. That spacing is the one the animation uses (inferred).
+- Every swing of the attack is made. Some attacks land fewer hits than they have swings, and then the swings that are left over deal no damage. The same happens after a first swing that misses, is blocked, hits nobody or defeats its target.
 - With "Light and heavy attacks" on, holding the first press still charges a heavy attack, and a heavy attack makes all its swings. Holding a later press makes the swings that are left.
 - A later swing misses out on a target that has moved more than 2 metres beyond the attack's range. That distance was chosen by feel.
 - The off-hand weapon strikes with the last swing.
@@ -137,6 +138,7 @@ The keys work as in KJK, which takes them from Jedi Academy. They are read when 
 
 - SWTOR's data does not say which way a swing goes. The list of swings was measured from the path of the blade through the clips of the average male body (`crates/viewer_bodies/src/swing_ways.rs`).
 - A heavy attack keeps its own swing.
+- With "One Melee Swing per Click" on, the keys choose only the swings that are clicked. While the button is held, the rest of SWTOR's own flurry follows, and so do the next attacks.
 - SWTOR has no basic swing of the double-bladed lightsaber that rises to the right. OpenHero plays the cut to the lower left backwards instead. The backwards swing starts just after that cut and ends in the ready stance.
 - In SWTOR's own swings with two lightsabers to the right, to the upper right and to the upper left, the two blades go apart or go a short way. OpenHero plays their cuts to the left, to the lower left and to the lower right backwards instead.
 - KJK's special attacks, such as its attack to the back, are not here.

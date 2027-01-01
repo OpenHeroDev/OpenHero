@@ -7,9 +7,20 @@ pub struct Repeater {
     held: bool,
     /// Presses that ask for the next swing of an attack already going.
     swings: u8,
+    /// A press that no attack has answered yet.
+    clicked: bool,
     /// Until when a click made before the attack could start is remembered,
     /// in ms.
     click_until: Option<u64>,
+}
+
+/// How the player asked for a swing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// With a press of its own.
+    Press,
+    /// By holding the button since an earlier swing.
+    Hold,
 }
 
 /// How many presses are kept while a swing is still going. An attack has
@@ -19,6 +30,12 @@ const SWINGS_KEPT: u8 = 2;
 impl Repeater {
     pub fn press(&mut self) {
         self.held = true;
+        self.clicked = true;
+    }
+    /// Call when an attack starts. True means a press asked for it, and not
+    /// only the button that is still held from an earlier attack.
+    pub fn take_click(&mut self) -> bool {
+        std::mem::take(&mut self.clicked)
     }
     pub fn release(&mut self) {
         self.held = false;
@@ -32,14 +49,14 @@ impl Repeater {
         self.held = true;
         self.swings = (self.swings + 1).min(SWINGS_KEPT);
     }
-    /// Call each tick that the next swing could land. True means the player
-    /// asked for it, with a press or by holding the button.
-    pub fn take_swing(&mut self) -> bool {
+    /// Call each tick that the next swing could land. It answers how the
+    /// player asked for it, or `None` if they did not.
+    pub fn take_swing(&mut self) -> Option<Asked> {
         if self.swings > 0 {
             self.swings -= 1;
-            return true;
+            return Some(Asked::Press);
         }
-        self.held
+        self.held.then_some(Asked::Hold)
     }
     /// Forgets the presses that asked for swings of an attack that is over.
     pub fn drop_swings(&mut self) {
@@ -75,19 +92,33 @@ mod tests {
         let mut r = Repeater::default();
         r.press_for_swing();
         r.release();
-        assert!(r.take_swing());
-        assert!(!r.take_swing(), "one press, one swing");
+        assert_eq!(r.take_swing(), Some(Asked::Press));
+        assert_eq!(r.take_swing(), None, "one press, one swing");
         for _ in 0..5 {
             r.press_for_swing();
         }
         r.release();
-        assert!(r.take_swing() && r.take_swing() && !r.take_swing());
+        assert!(r.take_swing().is_some() && r.take_swing().is_some());
+        assert_eq!(r.take_swing(), None);
         r.press();
-        assert!(r.take_swing() && r.take_swing() && r.take_swing());
+        for _ in 0..3 {
+            assert_eq!(r.take_swing(), Some(Asked::Hold));
+        }
         r.press_for_swing();
         r.release();
         r.drop_swings();
-        assert!(!r.take_swing());
+        assert_eq!(r.take_swing(), None);
+    }
+
+    #[test]
+    fn only_the_first_attack_of_a_held_button_comes_from_a_press() {
+        let mut r = Repeater::default();
+        r.press();
+        assert!(r.take_click());
+        assert!(r.is_held() && !r.take_click());
+        r.release();
+        r.press();
+        assert!(r.take_click());
     }
 
     #[test]

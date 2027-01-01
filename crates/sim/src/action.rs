@@ -286,12 +286,16 @@ fn swing_spacing_ms(follow_ups: usize) -> Ms {
     (900 / follow_ups.max(1) as Ms).clamp(140, 320)
 }
 
-/// The swings of one melee attack on one target that have not landed yet
-/// (`Unit::one_swing_at_a_time`).
+/// The swings of one melee attack on one target that have not been made yet
+/// (`Unit::one_swing_at_a_time`). Every swing of the attack is made, because
+/// the whole flurry is seen when its swings are not split. Those that the
+/// attack's roll left out land nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct WaitingSwings {
     by: EntityId,
-    on: EntityId,
+    /// `None` for an attack that hit nobody, or whose first strike was the
+    /// end of it. Its swings are still made, and land nothing.
+    on: Option<EntityId>,
     ability: AbilityId,
     /// The place in `AbilityDef::follow_ups` of the next one.
     next: usize,
@@ -307,7 +311,8 @@ pub(crate) struct WaitingSwings {
 impl WaitingSwings {
     /// Feeds everything a later step depends on to the world's hash.
     pub(crate) fn hash_into(&self, eat: &mut impl FnMut(i64)) {
-        eat(self.ability.0 as i64 ^ (i64::from(self.by.0) << 20) ^ (i64::from(self.on.0) << 40));
+        eat(self.ability.0 as i64 ^ (i64::from(self.by.0) << 20));
+        eat(self.on.map_or(-1, |t| i64::from(t.0)));
         eat(self.next as i64);
         eat(self.damage_scale_pct);
         eat(i64::from(self.gain.accuracy) ^ (i64::from(self.gain.crit) << 32));
@@ -1003,18 +1008,34 @@ impl World {
         gain: AimGain,
         rolled: Option<RolledBlows>,
     ) {
-        let Some(next) = (0..def.follow_ups.len()).find(|&i| follow_up_lands(i, rolled)) else {
-            self.off_hand_strikes(by, on, def, damage_scale_pct, gain);
-            return;
-        };
         self.waiting_swings.push(WaitingSwings {
             by,
-            on,
+            on: Some(on),
             ability: def.id,
-            next,
+            next: 0,
             damage_scale_pct,
             gain,
             rolled,
+            ready_at: self.now + swing_spacing_ms(def.follow_ups.len()),
+            until: self.now + SWINGS_WAIT_MS,
+        });
+    }
+
+    /// An attack of `by` was made. If none of its targets is left to swing at,
+    /// because it hit nobody, missed, was blocked or killed, its later swings
+    /// can still be made and land nothing.
+    pub(crate) fn swing_on(&mut self, by: EntityId, def: &AbilityDef) {
+        if !self.lands_one_swing(by, def) || self.waiting_swings.iter().any(|w| w.by == by) {
+            return;
+        }
+        self.waiting_swings.push(WaitingSwings {
+            by,
+            on: None,
+            ability: def.id,
+            next: 0,
+            damage_scale_pct: 100,
+            gain: AimGain::default(),
+            rolled: None,
             ready_at: self.now + swing_spacing_ms(def.follow_ups.len()),
             until: self.now + SWINGS_WAIT_MS,
         });
@@ -1069,16 +1090,17 @@ impl World {
         self.events.push(Event::Swing { by: who, ability });
         let reach = self.reach_of(who, &def) + SWING_SLACK_CM;
         for mut w in mine {
-            let strikes = self
-                .unit(w.on)
-                .filter(|t| t.alive())
-                .is_some_and(|t| self.unit(who).is_some_and(|u| u.reaches(t, reach)));
-            if strikes {
+            let on = w.on.filter(|&t| {
+                self.unit(t).is_some_and(|t| {
+                    t.alive() && self.unit(who).is_some_and(|u| u.reaches(t, reach))
+                })
+            });
+            if let Some(on) = on.filter(|_| follow_up_lands(w.next, w.rolled)) {
                 let mut attacker = self.effective_stats(who, def.attack);
                 w.gain.apply(&mut attacker);
                 self.follow_up_strike(
                     who,
-                    w.on,
+                    on,
                     &def,
                     w.next,
                     w.damage_scale_pct,
@@ -1086,17 +1108,12 @@ impl World {
                     w.rolled,
                 );
             }
-            let later = w.next + 1..def.follow_ups.len();
-            match later.into_iter().find(|&i| follow_up_lands(i, w.rolled)) {
-                Some(next) => {
-                    w.next = next;
-                    w.ready_at = now + swing_spacing_ms(def.follow_ups.len());
-                    self.waiting_swings.push(w);
-                }
-                None if strikes => {
-                    self.off_hand_strikes(who, w.on, &def, w.damage_scale_pct, w.gain);
-                }
-                None => {}
+            w.next += 1;
+            if w.next < def.follow_ups.len() {
+                w.ready_at = now + swing_spacing_ms(def.follow_ups.len());
+                self.waiting_swings.push(w);
+            } else if let Some(on) = on {
+                self.off_hand_strikes(who, on, &def, w.damage_scale_pct, w.gain);
             }
         }
         self.restore_def_scratch(def);
@@ -1186,6 +1203,7 @@ impl World {
         self.set_stealth(who, false);
         self.drop_waiting_swings(who);
         self.deliver_action_weapon_strike(who, &def, aim, 100, false, false, shot);
+        self.swing_on(who, &def);
         self.restore_def_scratch(def);
     }
 

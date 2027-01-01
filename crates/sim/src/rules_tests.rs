@@ -1818,6 +1818,49 @@ fn a_target_out_of_reach_takes_no_later_swing() {
 }
 
 #[test]
+fn every_swing_is_made_when_fewer_land() {
+    // The roll of the blows is random, so several worlds are tried.
+    let mut fewer = 0;
+    for seed in 0..12 {
+        let mut w = one_by_one();
+        for _ in 0..seed {
+            w.rng.next_u64();
+        }
+        change(&mut w, DOUBLE, |d| d.blows = Some((1, 3)));
+        let mut hits = landed(&uses(&mut w, DOUBLE));
+        for _ in 0..2 {
+            until_ready(&mut w);
+            let events = go(&mut w, Intent::NextSwing);
+            assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+            hits += landed(&events);
+        }
+        assert!(!w.has_waiting_swings(ME));
+        fewer += usize::from(hits < 3);
+    }
+    assert!(fewer > 0, "no attack rolled fewer blows");
+}
+
+#[test]
+fn an_attack_that_kills_or_misses_still_makes_its_swings() {
+    for kills in [true, false] {
+        let mut w = one_by_one();
+        if kills {
+            w.units[1].hp = 1;
+        } else {
+            w.units[1].stats.defence = 10_000;
+        }
+        uses(&mut w, DOUBLE);
+        for _ in 0..2 {
+            until_ready(&mut w);
+            let events = go(&mut w, Intent::NextSwing);
+            assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+            assert_eq!(landed(&events), 0);
+        }
+        assert!(!w.has_waiting_swings(ME));
+    }
+}
+
+#[test]
 fn a_burst_stops_when_its_target_falls() {
     let mut w = field(Rules::default());
     w.units[1].hp = 1_500;

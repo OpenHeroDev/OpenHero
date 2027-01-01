@@ -3,6 +3,7 @@
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
+use play::repeat::Asked;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
@@ -6835,14 +6836,19 @@ pub fn step(
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         u.one_swing_at_a_time = one_swing;
     }
+    // How the player asked for the next swing, and whether only a held button
+    // starts the attack of this tick.
+    let mut swing_asked = Asked::Press;
+    let mut from_hold = false;
     if !g.world.has_waiting_swings(PLAYER) {
         g.repeat.drop_swings();
     } else if g.world.next_swing_ready(PLAYER)
         && !pressed_use
         && !defeated
         && !g.ability_wheel.open
-        && g.repeat.take_swing()
+        && let Some(asked) = g.repeat.take_swing()
     {
+        swing_asked = asked;
         intents.push((PLAYER, Intent::NextSwing));
     }
     if pressed_use || defeated || one_swing.is_none() {
@@ -6881,6 +6887,7 @@ pub fn step(
             None => g.world.check_aim(PLAYER, basic, attack_aim).is_ok(),
         };
         if ready {
+            from_hold = !g.repeat.take_click();
             g.repeat.forget_click();
             crate::tactical::engage(g, basic, auto_target.map_or(attack_aim, Aim::Target));
             intents.push((
@@ -7064,16 +7071,20 @@ pub fn step(
                 ability,
                 ..
             } => {
-                driven::wait_for_player_swings(
-                    one_swing.filter(|basic| *basic == ability && !charged),
-                );
-                // A charged attack keeps its own swing.
-                swing_ways::attack_began(!charged);
+                let waits = one_swing.is_some_and(|basic| basic == ability && !charged);
+                let blows = g
+                    .world
+                    .ability(ability)
+                    .map_or(1, |d| d.follow_ups.len() as u32 + 1);
+                driven::wait_for_player_swings(waits.then_some((ability, blows)));
+                // A charged attack keeps its own swing. So does the flurry of
+                // a held button, when a click makes one swing.
+                swing_ways::attack_began(!charged && !(waits && from_hold));
             }
             Event::Swing {
                 by: PLAYER,
                 ability,
-            } => driven::allow_player_swing(ability),
+            } => driven::allow_player_swing(ability, swing_asked),
             _ => {}
         }
     }
