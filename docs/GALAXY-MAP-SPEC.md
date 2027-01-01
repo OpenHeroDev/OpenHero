@@ -137,3 +137,81 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 - The planet outside the ship's windows is not checked. The ship's scripts draw it with placeables that change state.
 - Whether a character is eligible for a mission (variable 4) is not worked out. It reads as no.
 - Variables that are linked to another mission's variable are not followed.
+
+---
+
+## 6. The window rebuilt in Bevy
+
+This section describes how SWTOR's window looks and behaves, and how the Rust version in `crates/openhero/src/flash/galaxy_map/` is put together. The art comes from the player's own installation. The program runs none of the window's class code. That behaviour is written again in Rust.
+
+### Parts
+
+| File | Work |
+| --- | --- |
+| `types.rs` | The plain data the parts hand to each other. |
+| `movie.rs` | Reads the movies into shapes, pictures, sprites and frame scripts. |
+| `stage.rs` | The clips on the screen, their timelines, their properties and the mouse test. Makes a draw list. |
+| `render.rs`, `map.wgsl` | Draws a draw list into a texture, and shows the texture as one interface node. |
+| `text.rs` | Lays out and draws the window's words. |
+| `widgets.rs` | Buttons, tooltips and scroll bars. |
+| `galaxy.rs` | The galaxy view. |
+| `planet.rs` | The close view. |
+| `mod.rs` | The plugin and the systems. |
+
+### Time
+
+The whole HUD runs at 30 frames a second. Clips from movies made for 24 frames a second also advance at 30. All the movement below happens once for each of these frames.
+
+### Screen layout
+
+`s = min(width / 1920, height / 1080)`. The window has the scale `s`, with no upper limit, and a virtual stage of `W = width / s` by `H = height / s`.
+
+| Part | Place on the virtual stage |
+| --- | --- |
+| Background, scan lines | Stretched to W by H |
+| Map | Centred: `((W - map width) / 2, (H - map height) / 2)`, measured at the map's 100% scale |
+| Transition | 1.1 W by 1.1 H |
+| Combat flash | W + 6 by H + 6 |
+| Exit button | y = H - 50, x = W - half its width |
+| World map button | (-25, H - 175) |
+| Ship button | (105, H - 175) |
+| Window title | x = W / 2 |
+| Close view | Its centre at (W / 2, H / 2), its background stretched to W by H |
+
+A change of the screen's size returns the map to 100%.
+
+### Zoom
+
+- The scale goes from 100% to 250% in steps of 50 for each wheel notch. A notch taken during a movement counts from the movement's target.
+- Zooming in keeps the point under the pointer in place. Zooming out moves the map towards its centred place, by one step's share of the remaining offset. At 100% it returns to that place.
+- A click on a region moves the map to the region's own place and scale. That scale has no limit.
+- Each frame covers 10% of what remains. The position's step is cut to one decimal, towards zero. The scale jumps to its target when it is within 0.1. The movement ends when a frame changes nothing.
+- Regions take the mouse only while the target scale is 100%.
+
+### Panning
+
+The map can be dragged with the left button above 100%. The first move after the press only marks the start. Later moves shift the target by 1.1 times the distance. While dragging, the target is kept within `W - map width` to 0 and `H - map height` to 0.
+
+### Places
+
+- A place keeps its size on the screen at every zoom.
+- A place with a tracked mission, a fleet, a galaxy-wide event or a group member always shows its full icon and its name, and always takes the mouse.
+- Any other place is a small dot up to 110% and takes no mouse there. Above 110% it plays its growing animation once, and at 110% or below its shrinking one.
+- The names of these places fade by 7 points of 100 each frame, in while the target scale is above 100% and out while it is 100%.
+- The icon follows the first rule that fits: a mission (class, repeatable, PvP, exploration, other), an event, a fleet, a space battle, a plain place. A place shows the highest icon of its landing zones.
+- A press, not a release, opens the close view.
+
+### Close view
+
+- One landing zone is chosen at the start: the one asked for, else the player's own, else one with a space battle or group member, else the one with the place's own id, else the last.
+- The Travel Now button is off, with a reason in its tooltip, at the current location, at a closed landing zone, and when the credits do not cover the price. The first reason that fits is shown. Combat and death do not turn it off.
+- The levels line shows one number when both levels are equal, and "any level" when both are 0.
+- The codex moves to another place when there are no events, and the events box is hidden.
+
+### Escape and closing
+
+Escape in the close view returns to the galaxy, with a sound. Escape in the galaxy view closes the map at any zoom. A click on the back button makes no extra sound of its own.
+
+### Combat
+
+While the player is in combat, a red picture over the map fades in for 750 ms and out for 750 ms, again and again.

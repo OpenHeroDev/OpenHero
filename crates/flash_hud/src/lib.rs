@@ -67,6 +67,8 @@ pub use ruffle_core::events::{
 };
 pub use ruffle_core::external::{PrefsDockState, Value};
 pub use ruffle_core::{ScaleformConfig, SwfFontCache, WindowHitRect};
+/// The shape tessellator, for windows that draw SWTOR's art without Ruffle.
+pub use ruffle_render;
 pub use ruffle_render_wgpu::wgpu;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
