@@ -472,8 +472,8 @@ impl SwtorLightingUniform {
         self.fog_sky.w = tier.min(5) as f32;
     }
 
-    /// The fields in order, a texel each, as `swtor_read_lighting` reads
-    /// them in `swtor_char_lighting.wgsl`.
+    /// The fields in order, a texel each. `swtor_room_field` reads one of them
+    /// in `swtor_char_lighting.wgsl`, where constants name their places.
     pub fn texels(&self) -> [Vec4; 19] {
         [
             self.room_params,
@@ -1472,6 +1472,7 @@ impl Plugin for UberPlugin {
         })
         .add_plugins((
             BindlessPlugin,
+            crate::lamp_buffer::LampBufferPlugin,
             MaterialPlugin::<UberMaterial>::default(),
             crate::waterfall::WaterfallPlugin,
             crate::flat::FlatPlugin,

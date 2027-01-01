@@ -24,17 +24,19 @@
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
+#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_CHARACTER,
+    swtor_cell_count,
+    swtor_cell_light,
     swtor_light_cell,
-    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_near,
+    swtor_listed_light_reaches,
     swtor_set_local_specular_aa,
-    swtor_read_lighting,
+    swtor_read_bloom_params,
+    swtor_set_character_room,
     SWTOR_MIN_RETURN_COLOR,
     SwtorCssLight,
-    SwtorLightingUniform,
     swtor_fetch_directional_shadow_ex,
     swtor_sample_cloud_shadow,
     swtor_linear_to_srgb,
@@ -76,11 +78,6 @@ struct AtlasCharUniform {
     scroll_params: vec4<f32>,
     reflection_params: vec4<f32>,
 }
-
-#ifndef PREPASS_PIPELINE
-/// The room's lighting, read once for the pixel.
-var<private> swtor_lighting: SwtorLightingUniform;
-#endif
 
 #ifdef BINDLESS
 #import bevy_pbr::mesh_bindings::mesh
@@ -245,9 +242,6 @@ fn fragment(
 #ifdef BINDLESS
     bind_atlas_material(vertex_output.instance_index);
 #endif
-#ifndef PREPASS_PIPELINE
-    swtor_lighting = swtor_read_lighting(swtor_lighting_texels);
-#endif
     let in = vertex_output;
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -276,7 +270,7 @@ fn fragment(
                 pbr_input.material.base_color.a,
                 0.0,
                 0.0,
-                swtor_lighting,
+                swtor_lighting_texels,
                 vec2<f32>(1.0, 0.0),
                 1.0,
             ),
@@ -384,7 +378,7 @@ fn fragment(
     let flesh_brightness = atlas_ext.flush_tone.w;
     let rim_light_fade = atlas_ext.wrinkle_params.y;
 
-    let room_params = swtor_read_room_params(swtor_lighting);
+    let room_params = swtor_read_room_params(swtor_lighting_texels);
     let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
     let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
     // The game's character ambient-occlusion curve. The cutscene key and
@@ -448,7 +442,7 @@ fn fragment(
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
         let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let resolved = swtor_resolve_character_light(swtor_lighting, normalize((*key).direction_to_light), global_shadows);
+        let resolved = swtor_resolve_character_light(swtor_lighting_texels, normalize((*key).direction_to_light), global_shadows);
         let L = resolved.xyz;
         let ndotl_raw = dot(N, L);
         let geom_ndotl = dot(geom_N, L);
@@ -463,16 +457,16 @@ fn fragment(
         {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,
-                swtor_lighting, disable_self, shadow_id,
+                swtor_lighting_texels, disable_self, shadow_id,
             );
         }
         let cloud_shadow = swtor_sample_cloud_shadow(
-            swtor_lighting, pbr_input.world_position.xyz,
+            swtor_lighting_texels, pbr_input.world_position.xyz,
             swtor_cloud_texture, swtor_cloud_sampler, swtor_cloud_mask_texture,
         );
         var key_col: vec3<f32>;
         if room_params.w > 0.5 {
-            key_col = swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25);
+            key_col = swtor_read_diffuse_tint(swtor_lighting_texels) * max(room_params.z, 0.25);
         } else {
             key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
         }
@@ -489,7 +483,7 @@ fn fragment(
             * swtor_char_ao_brightness(ndotl_eye, ao, shadow_term);
             let light_boost = shadow_term * 0.15 * clamp(ndotl_eye, 0.0, 1.0) + 0.925;
             let base_light = ramp_col * light_boost * key_col;
-            let css = swtor_eval_css_lighting(swtor_lighting, N, false);
+            let css = swtor_eval_css_lighting(swtor_lighting_texels, N, false);
             // Eye omits `cssKeyLight` and includes `cssAmbient` in both diffuse and specular light.
             let eff_eye_light = base_light * css.base_weight + css.amb_rgb * css_ao;
             let diff_light = eff_eye_light + vec3<f32>(0.3) + eff_ambient;
@@ -622,9 +616,9 @@ fn fragment(
             let shadow_lift = clamp(0.35 - ndotl, 0.0, 1.0) * 0.1125;
             var css: SwtorCssLight;
             if garment_w > 0.5 {
-                css = swtor_eval_garment_css_lighting(swtor_lighting, N, V, metallic);
+                css = swtor_eval_garment_css_lighting(swtor_lighting_texels, N, V, metallic);
             } else {
-                css = swtor_eval_css_lighting(swtor_lighting, N, skin_w > 0.5 || hair_w > 0.5);
+                css = swtor_eval_css_lighting(swtor_lighting_texels, N, skin_w > 0.5 || hair_w > 0.5);
             }
             let eff_light_no_lift = base_light * css.base_weight + css.key_rgb * css_ao;
             let eff_light = eff_light_no_lift + vec3<f32>(shadow_lift);
@@ -636,7 +630,7 @@ fn fragment(
             let rdotv = clamp(dot(R, V), 0.0, 1.0);
             let spec_pow = pow(rdotv, gloss.a * 64.0 + 1.0);
             let phong_spec = (spec_shadow * spec_gloss) * spec_pow * clamp(ndotl * 6.0, 0.0, 1.0);
-            spec_bloom = swtor_spec_bloom(vec3<f32>(1.0), spec_gloss, shadow_raw, spec_pow, swtor_lighting.bloom_params.zw);
+            spec_bloom = swtor_spec_bloom(vec3<f32>(1.0), spec_gloss, shadow_raw, spec_pow, swtor_read_bloom_params(swtor_lighting_texels).zw);
 
             var hair_spec = phong_spec;
             let hair_tint = normalize(diffuse_srgb + vec3<f32>(0.05));
@@ -711,66 +705,72 @@ fn fragment(
     }
 
     swtor_set_local_specular_aa(N);
-    let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
-    if eye_w > 0.5 {
-        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-            let near = swtor_listed_light_near(
-                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-            );
-            if !near.reaches {
-                continue;
+    swtor_set_character_room(swtor_lighting_texels);
+    let cell = swtor_light_cell(
+        swtor_local_lights, pbr_input.world_position.xyz, pbr_input.frag_coord.xy,
+    );
+    loop {
+        let now = one_at_a_time(cell);
+        if now == cell {
+            let count = swtor_cell_count(swtor_local_lights, now);
+            if eye_w > 0.5 {
+                for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                    let li = swtor_cell_light(swtor_local_lights, now, ci);
+                    if !swtor_listed_light_reaches(
+                        swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+                    ) {
+                        continue;
+                    }
+                    lit_srgb = lit_srgb + swtor_eval_eye_local_light_one(
+                        pbr_input, N, N_eye_inv, geom_N, V, diffuse_srgb, gloss.rgb, eye_iris_mask, view_z,
+                        swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                    );
+                }
+            } else if skin_w > 0.5 {
+                for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                    let li = swtor_cell_light(swtor_local_lights, now, ci);
+                    if !swtor_listed_light_reaches(
+                        swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+                    ) {
+                        continue;
+                    }
+                    lit_srgb = lit_srgb + swtor_eval_skin_local_light_one(
+                        pbr_input, N, geom_N, V, diffuse_srgb, diffuse_srgb,
+                        flush_tone, vec3<f32>(1.0), flesh_brightness, gloss, view_z,
+                        swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                    );
+                }
+            } else if hair_w > 0.5 {
+                let hair_tint_loc = normalize(diffuse_srgb + vec3<f32>(0.05));
+                for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                    let li = swtor_cell_light(swtor_local_lights, now, ci);
+                    if !swtor_listed_light_reaches(
+                        swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+                    ) {
+                        continue;
+                    }
+                    lit_srgb = lit_srgb + swtor_eval_hair_local_light_one(
+                        pbr_input, N, geom_N, V, diffuse_srgb, hair_tint_loc, gloss,
+                        mask_sample.b, has_dir, direction_map_texture, direction_map_sampler, view_z,
+                        swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                    );
+                }
+            } else {
+                let metallic_loc = clamp(pbr_input.material.metallic, 0.0, 1.0);
+                for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                    let li = swtor_cell_light(swtor_local_lights, now, ci);
+                    if !swtor_listed_light_reaches(
+                        swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+                    ) {
+                        continue;
+                    }
+                    lit_srgb = lit_srgb + swtor_eval_garment_local_light_one(
+                        pbr_input, N, geom_N, V, diffuse_srgb, gloss, metallic_loc, view_z,
+                        swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                    );
+                }
             }
-            lit_srgb = lit_srgb + swtor_eval_eye_local_light_one(
-                pbr_input, N, N_eye_inv, geom_N, V, diffuse_srgb, gloss.rgb, eye_iris_mask, view_z,
-                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
-            );
-        }
-    } else if skin_w > 0.5 {
-        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-            let near = swtor_listed_light_near(
-                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-            );
-            if !near.reaches {
-                continue;
-            }
-            lit_srgb = lit_srgb + swtor_eval_skin_local_light_one(
-                pbr_input, N, geom_N, V, diffuse_srgb, diffuse_srgb,
-                flush_tone, vec3<f32>(1.0), flesh_brightness, gloss, view_z,
-                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
-            );
-        }
-    } else if hair_w > 0.5 {
-        let hair_tint_loc = normalize(diffuse_srgb + vec3<f32>(0.05));
-        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-            let near = swtor_listed_light_near(
-                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-            );
-            if !near.reaches {
-                continue;
-            }
-            lit_srgb = lit_srgb + swtor_eval_hair_local_light_one(
-                pbr_input, N, geom_N, V, diffuse_srgb, hair_tint_loc, gloss,
-                mask_sample.b, has_dir, direction_map_texture, direction_map_sampler, view_z,
-                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
-            );
-        }
-    } else {
-        let metallic_loc = clamp(pbr_input.material.metallic, 0.0, 1.0);
-        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-            let near = swtor_listed_light_near(
-                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-            );
-            if !near.reaches {
-                continue;
-            }
-            lit_srgb = lit_srgb + swtor_eval_garment_local_light_one(
-                pbr_input, N, geom_N, V, diffuse_srgb, gloss, metallic_loc, view_z,
-                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
-            );
+            break;
         }
     }
 
@@ -781,7 +781,7 @@ fn fragment(
     let eff_emissive_mask = max(emissive_mask, auto_emissive_mask);
     lit_srgb = lit_srgb * (1.0 - eff_emissive_mask);
 
-    let fogged = swtor_apply_character_fog(lit_srgb, pbr_input.world_position.xyz, swtor_lighting);
+    let fogged = swtor_apply_character_fog(lit_srgb, pbr_input.world_position.xyz, swtor_lighting_texels);
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
     var final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0))
         + emissive_srgb * emissive_atten;
@@ -802,7 +802,7 @@ fn fragment(
         pbr_input.material.base_color.a,
         spec_bloom,
         eff_emissive_mask * emissive_atten,
-        swtor_lighting,
+        swtor_lighting_texels,
         vec2<f32>(1.0, 0.0),
         1.0,
     );

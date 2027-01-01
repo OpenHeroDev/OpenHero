@@ -145,6 +145,11 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @group(0) @binding(40) var<uniform> spot_shadow_views: array<types::SpotShadowViewData, 128u>;
 #endif
 
+// OpenHero change: the application's own list of lamps (`SurfaceLamps`).
+#ifdef SURFACE_LAMPS_ARE_USABLE
+@group(0) @binding(41) var<storage> surface_lamps: array<vec4<f32>>;
+#endif
+
 #ifdef ENVIRONMENT_MAP
 #ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
 @group(1) @binding(0) var diffuse_environment_maps: binding_array<texture_cube<f32>, 8u>;

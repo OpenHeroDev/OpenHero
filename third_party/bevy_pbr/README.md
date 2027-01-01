@@ -26,4 +26,6 @@ The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. Th
 
 - **The alpha test of leaves reads less.** An AMD chip works on groups of 64 pixels. It looked up each texture in a loop of its own, because the pixels of a group can belong to different materials. If the shaders are built with `ONE_AT_A_TIME`, a group does its work for one material at a time. The function `one_at_a_time` in `src/render/utils.wgsl` describes this. In the shadow maps of the sun and of lamps, the test also reads the texture in one place, in the mip level that fits the size of the pixel. The usual filter reads up to 16 places. See `src/render/pbr_prepass_functions.wgsl` and `SHADOW_MAP_PASS` in `src/prepass/mod.rs`.
 
+- **The application can give all materials a list of lamps.** The resource `SurfaceLamps` holds a storage buffer that the materials of every view can read as `surface_lamps`. A material that shares its bind group with others cannot bring such a buffer by itself. The new file is `src/render/surface_lamps.rs`.
+
 Bevy 0.20 has the first fix (pull request 25848). The other changes must be carried over by hand when OpenHero moves to a newer Bevy.

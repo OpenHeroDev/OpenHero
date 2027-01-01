@@ -380,6 +380,7 @@ impl Plugin for PbrPlugin {
                     init_shadow_samplers,
                     init_global_clusterable_object_meta,
                     init_spot_shadow_meta, // OpenHero change
+                    init_surface_lamps, // OpenHero change
                     init_fallback_bindless_resources,
                 ),
             )

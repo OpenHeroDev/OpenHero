@@ -3082,7 +3082,10 @@ fn patch_swtor_local_light_shadow_hints(
     >,
     gpu_images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     render_queue: Res<bevy::render::renderer::RenderQueue>,
-    mut cache: ResMut<SwtorShadowHintCache>,
+    (mut cache, mut lamp_image): (
+        ResMut<SwtorShadowHintCache>,
+        Option<ResMut<viewer::lamp_buffer::LampImage>>,
+    ),
     mut main_to_cluster: Local<Vec<(Entity, u32)>>,
 ) {
     let Some(image_id) = slots.image_id else {
@@ -3130,6 +3133,9 @@ fn patch_swtor_local_light_shadow_hints(
             continue;
         }
         cache.hints.insert(slot, hint);
+        if let Some(lamp_image) = &mut lamp_image {
+            lamp_image.set_changed();
+        }
         let texel = viewer::swtor_lights::shadow_hint_texel_bytes(meta_xyz, cluster_idx);
         render_queue.write_texture(
             bevy::render::render_resource::TexelCopyTextureInfo {

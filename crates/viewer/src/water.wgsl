@@ -33,15 +33,17 @@
     swtor_specular_aa_max_power,
     swtor_world_sun_mask,
 }
+#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_LIGHT_FLAG_DO_SPECULAR,
     SWTOR_LIGHT_TYPE_DIRECTIONAL,
     SWTOR_LIGHT_TYPE_OMNI,
     SWTOR_SURFACE_WATER,
+    swtor_cell_count,
+    swtor_cell_light,
     swtor_light_cell,
-    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_near,
+    swtor_listed_light_reaches,
     swtor_set_surface_room,
 }
 #ifdef DEPTH_PREPASS
@@ -476,48 +478,56 @@ fn fragment(
     // (`SWTOR_LIGHT_FLAG_DO_WATER`).
     var local_spec = vec3<f32>(0.0);
     swtor_set_surface_room(ramp_texture);
-    let cell = swtor_light_cell(swtor_local_lights, vertex_output.world_position.xyz);
-    for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-        let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-        let near = swtor_listed_light_near(
-            swtor_local_lights, li, vertex_output.world_position.xyz, SWTOR_SURFACE_WATER,
-        );
-        if !near.reaches {
-            continue;
+    let cell = swtor_light_cell(
+        swtor_local_lights, vertex_output.world_position.xyz, vertex_output.position.xy,
+    );
+    loop {
+        let now = one_at_a_time(cell);
+        if now == cell {
+            let count = swtor_cell_count(swtor_local_lights, now);
+            for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                let li = swtor_cell_light(swtor_local_lights, now, ci);
+                if !swtor_listed_light_reaches(
+                    swtor_local_lights, li, vertex_output.world_position.xyz, SWTOR_SURFACE_WATER,
+                ) {
+                    continue;
+                }
+                let light = swtor_listed_light(swtor_local_lights, li);
+                if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) == 0u || light.color_intensity.w <= 0.0001 {
+                    continue;
+                }
+                let to_light = light.pos_range.xyz - vertex_output.world_position.xyz;
+                let dist_sq = dot(to_light, to_light);
+                let range_m = max(light.pos_range.w, 0.1);
+                if dist_sq >= range_m * range_m {
+                    continue;
+                }
+                let dist = sqrt(max(dist_sq, 1e-6));
+                let light_type = light.flags_meta.x;
+                let L_loc = select(to_light / dist, -light.dir_cos_outer.xyz, light_type == SWTOR_LIGHT_TYPE_DIRECTIONAL);
+                let ndotl_loc = dot(N, L_loc);
+                if ndotl_loc <= 0.0 {
+                    continue;
+                }
+                let rf = clamp(1.0 - dist_sq / (range_m * range_m), 0.0, 1.0);
+                var atten = rf * rf;
+                if light_type != SWTOR_LIGHT_TYPE_OMNI && light_type != SWTOR_LIGHT_TYPE_DIRECTIONAL {
+                    let cd = dot(light.dir_cos_outer.xyz, -L_loc);
+                    let cos_outer = light.dir_cos_outer.w;
+                    let cos_inner = max(light.proj_right_cos_inner.w, cos_outer + 0.001);
+                    let cone = clamp((cd - cos_outer) / (cos_inner - cos_outer), 0.0, 1.0);
+                    atten = atten * cone * cone;
+                }
+                if atten < 0.0078125 {
+                    continue;
+                }
+                let R_loc = reflect(-L_loc, N);
+                let rdotv_loc = clamp(dot(R_loc, V), 0.0, 1.0);
+                let s_loc = pow(rdotv_loc, spec_power) * atten * w.params3.w;
+                local_spec = local_spec + light.color_intensity.rgb * w.gloss_color.rgb * s_loc;
+            }
+            break;
         }
-        let light = swtor_listed_light(swtor_local_lights, near);
-        if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) == 0u || light.color_intensity.w <= 0.0001 {
-            continue;
-        }
-        let to_light = light.pos_range.xyz - vertex_output.world_position.xyz;
-        let dist_sq = dot(to_light, to_light);
-        let range_m = max(light.pos_range.w, 0.1);
-        if dist_sq >= range_m * range_m {
-            continue;
-        }
-        let dist = sqrt(max(dist_sq, 1e-6));
-        let light_type = light.flags_meta.x;
-        let L_loc = select(to_light / dist, -light.dir_cos_outer.xyz, light_type == SWTOR_LIGHT_TYPE_DIRECTIONAL);
-        let ndotl_loc = dot(N, L_loc);
-        if ndotl_loc <= 0.0 {
-            continue;
-        }
-        let rf = clamp(1.0 - dist_sq / (range_m * range_m), 0.0, 1.0);
-        var atten = rf * rf;
-        if light_type != SWTOR_LIGHT_TYPE_OMNI && light_type != SWTOR_LIGHT_TYPE_DIRECTIONAL {
-            let cd = dot(light.dir_cos_outer.xyz, -L_loc);
-            let cos_outer = light.dir_cos_outer.w;
-            let cos_inner = max(light.proj_right_cos_inner.w, cos_outer + 0.001);
-            let cone = clamp((cd - cos_outer) / (cos_inner - cos_outer), 0.0, 1.0);
-            atten = atten * cone * cone;
-        }
-        if atten < 0.0078125 {
-            continue;
-        }
-        let R_loc = reflect(-L_loc, N);
-        let rdotv_loc = clamp(dot(R_loc, V), 0.0, 1.0);
-        let s_loc = pow(rdotv_loc, spec_power) * atten * w.params3.w;
-        local_spec = local_spec + light.color_intensity.rgb * w.gloss_color.rgb * s_loc;
     }
 
     var alpha = clamp(spec * spec_mask + base_alpha, 0.0, 1.0);
