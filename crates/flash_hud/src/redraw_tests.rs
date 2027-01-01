@@ -695,13 +695,17 @@ mod compared {
         }
     }
 
-    /// The corners of every line rectangle in the list, at any depth. With more
-    /// than one sample a pixel, the ends of two lines meet there on the edge of
-    /// a sample. The GPU may count that sample or not, depending on the size of
-    /// the target, so these pixels are not compared.
+    /// The corners of every line rectangle and the ends of every line in the
+    /// list, at any depth. With more than one sample a pixel, a line ends there
+    /// on the edge of a sample. The GPU may count that sample or not, depending
+    /// on the size of the target, so these pixels are not compared.
     fn outline_corners(commands: &CommandList, out: &mut Vec<(f64, f64)>) {
         for command in &commands.commands {
             match command {
+                Command::DrawLine { matrix, .. } => {
+                    let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
+                    out.extend([(x, y), (x + f64::from(matrix.a), y + f64::from(matrix.d))]);
+                }
                 Command::DrawLineRect { matrix, .. } => {
                     let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
                     let (right, below) = (x + f64::from(matrix.a), y + f64::from(matrix.d));
@@ -950,6 +954,7 @@ mod small_targets {
     use ruffle_render::commands::{Command, CommandHandler, CommandList};
     use ruffle_render::matrix::Matrix;
     use ruffle_render::quality::StageQuality;
+    use ruffle_render_wgpu::backend::DrawnFrame;
 
     use super::compared::*;
 
@@ -979,6 +984,7 @@ mod small_targets {
                 let [_, _, w, h] = compared.draw_part(&what, &scene(changed));
                 assert!(w <= 20 && h <= 20, "{what}: {w} by {h}");
             }
+            compared.draw("all the spots at once", &scene(0));
         });
     }
 
@@ -1628,11 +1634,22 @@ mod small_targets {
         }
     }
 
-    /// Draws random lists, each changed a few times at random. The time limit
-    /// only matters for a very slow GPU.
     #[test]
     fn random_lists_changed_at_random() {
-        const SEEDS: u32 = 120;
+        random_lists(0..120, 1);
+    }
+
+    /// Between two frames a list changes in up to four places, which then are
+    /// drawn as several parts.
+    #[test]
+    fn random_lists_changed_in_several_places() {
+        random_lists(1000..1120, 4);
+    }
+
+    /// Draws random lists, each changed a few times at random, in up to
+    /// `at_once` places between two frames. The time limit only matters for a
+    /// very slow GPU.
+    fn random_lists(seeds: std::ops::Range<u32>, at_once: u32) {
         const STEPS: u32 = 8;
         const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
         let started = std::time::Instant::now();
@@ -1640,10 +1657,12 @@ mod small_targets {
             return;
         };
         let mut high = Compared::new(StageQuality::High).unwrap();
-        let (mut frames, mut parts) = (0, 0);
-        for seed in 0..SEEDS {
+        let (mut frames, mut parts, mut several) = (0, 0, 0);
+        let mut all = true;
+        for seed in seeds {
             if started.elapsed() > TIME_LIMIT {
                 println!("stopped before seed {seed} because of the time");
+                all = false;
                 break;
             }
             let compared = if seed % 2 == 0 { &mut low } else { &mut high };
@@ -1662,7 +1681,12 @@ mod small_targets {
                 .map(|_| list(|c| random_command(&mut numbers, &art, 3, c)))
                 .collect();
             for step in 0..STEPS {
-                if step > 0 {
+                let changes = match step {
+                    0 => 0,
+                    _ if at_once == 1 => 1,
+                    _ => 1 + numbers.below(at_once),
+                };
+                for _ in 0..changes {
                     let at = numbers.below(items.len() as u32) as usize;
                     let new = list(|c| random_command(&mut numbers, &art, 3, c));
                     match numbers.below(8) {
@@ -1684,16 +1708,20 @@ mod small_targets {
                 });
                 let drawn = compared.draw(&format!("seed {seed}, step {step}"), &commands);
                 frames += u32::from(drawn.is_some());
-                parts += u32::from(matches!(
-                    drawn,
-                    Some(ruffle_render_wgpu::backend::DrawnFrame::Part(_))
-                ));
+                if let Some(DrawnFrame::Part(drawn)) = drawn {
+                    parts += 1;
+                    several += u32::from(drawn.as_slice().len() > 1);
+                }
             }
         }
         println!(
-            "{parts} of {frames} random frames drew a part, in {:?}",
+            "{parts} of {frames} random frames drew a part and {several} of them several, in {:?}",
             started.elapsed()
         );
+        // They are rare, so a slow GPU may not get to that many in time.
+        if at_once > 1 && all {
+            assert!(several > 20, "only {several} frames drew several parts");
+        }
         assert!(frames > 100, "only {frames} frames were compared");
         assert!(parts * 4 > frames, "only {parts} of {frames} drew a part");
     }

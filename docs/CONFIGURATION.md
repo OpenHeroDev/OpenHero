@@ -468,5 +468,6 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_SIM_POP` | How many simulated players an area has: `low`, `medium` or `high`, or `0` for none. |
 | `OPENHERO_PERF_OVERLAY` | `1` shows the performance overlay and `0` hides it. |
 | `OPENHERO_MOD_DEV` | Set it to `1` and changed mod menus load again while the program runs. |
+| `OPENHERO_HUD_REDRAW_CAUSE` | `1` has the log name what the interface is redrawn for, every 15 seconds. Without it, the log does so once a minute at most, while the redraws are costly. |
 | `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
 | `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |
