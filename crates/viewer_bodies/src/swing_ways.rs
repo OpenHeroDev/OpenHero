@@ -61,33 +61,34 @@ impl Way {
 }
 
 /// The swings of `weapon` that go `way`, best first. A weapon that is not here
-/// keeps SWTOR's own order of swings. `@back9` plays a clip backwards from its
-/// frame 9, which is after its cut, to the stance that it starts from.
+/// keeps SWTOR's own order of swings. `@back8` plays a clip backwards from its
+/// frame 8, which is after its cut, to the stance that it starts from.
 pub fn clips(weapon: Weapon, way: Way) -> &'static [&'static str] {
     match (weapon, way) {
-        (Weapon::Saber, Way::Down) => &["cb_knight_saber_slash_1", "cb_saber_attack_right_7"],
+        (Weapon::Saber, Way::Down) => &["cb_saber_attack_right_7"],
         (Weapon::Saber, Way::Right) => &["cb_consular_saber_strike_2", "cb_knight_saber_slash_3"],
-        (Weapon::Saber, Way::Left) => &["cb_inquisitor_saber_strike_2", "cb_saber_attack_right_5"],
+        (Weapon::Saber, Way::Left) => &["cb_warrior_assault_1"],
         (Weapon::Saber, Way::DownRight) => &["cb_saber_attack_right_2", "cb_warrior_assault_2"],
         (Weapon::Saber, Way::DownLeft) => &["cb_saber_attack_right_1", "cb_warrior_assault_3"],
         (Weapon::Saber, Way::UpRight) => &["cb_inquisitor_saber_strike_3"],
         (Weapon::Saber, Way::UpLeft) => &["cb_consular_saber_strike_1"],
 
         (Weapon::DualSaber, Way::Down) => &["cb_warrior_2saber_assault_3"],
-        (Weapon::DualSaber, Way::Right) => &["cb_warrior_2saber_assault_2"],
+        // In SWTOR's own swings to these three sides the two blades go apart, or
+        // go a short way. These are the cuts to the other side, backwards.
+        (Weapon::DualSaber, Way::Right) => &["cb_2saber_attack_right_3@back8"],
+        (Weapon::DualSaber, Way::UpRight) => &["cb_2saber_attack_right_1@back8"],
+        (Weapon::DualSaber, Way::UpLeft) => &["cb_2saber_attack_right_2@back8"],
         (Weapon::DualSaber, Way::Left) => {
             &["cb_2saber_attack_right_3", "cb_warrior_2saber_assault_1"]
         }
         (Weapon::DualSaber, Way::DownRight) => &["cb_2saber_attack_right_2"],
         (Weapon::DualSaber, Way::DownLeft) => &["cb_2saber_attack_right_1"],
-        (Weapon::DualSaber, Way::UpRight) => &["cb_2saber_attack_right_6"],
-        // SWTOR's one is small, so this is the cut to the lower right, backwards.
-        (Weapon::DualSaber, Way::UpLeft) => &["cb_2saber_attack_right_2@back8"],
 
         (Weapon::Staff, Way::Down) => &["cb_inquisitor_pole_strike_3"],
         (Weapon::Staff, Way::Right) => &["cb_inquisitor_pole_strike_2"],
         // SWTOR has none, so this is the cut to the lower left, backwards.
-        (Weapon::Staff, Way::UpRight) => &["cb_pole_attack_right_1@back9"],
+        (Weapon::Staff, Way::UpRight) => &["cb_pole_attack_right_1@back7"],
         (Weapon::Staff, Way::Left) => &["cb_pole_attack_west_right", "cb_pole_attack_right_3"],
         (Weapon::Staff, Way::DownRight) => &["cb_pole_attack_right_2", "cb_pole_attack_right_4"],
         (Weapon::Staff, Way::DownLeft) => &["cb_pole_attack_right_1"],

@@ -6280,3 +6280,146 @@ fn trace_28_a_guard_shows_each_blocked_melee_hit_once() {
         set_ability_scripts(abl, Vec::new());
     }
 }
+
+/// The player's basic attack with each kind of lightsaber, swung each way that the
+/// movement keys can choose. The body plays a swing of that way, the blade's clash
+/// point travels that way during its cut, and the hand never jumps. Each swing is
+/// the second of its attack too, so both ways to start one are covered.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_29_the_keys_send_each_lightsaber_their_way() {
+    use viewer_bodies::SkinnedBody;
+    use viewer_bodies::driven::{FlurryHit, Wait, push_flurry_hit, wait_for_player_swings};
+    use viewer_bodies::swing_ways::{self, Way};
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(2902);
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let me = viewer::PLAYER;
+    let mut wrong = Vec::new();
+    for saber in GUARD_SABERS {
+        let weapon = saber.0;
+        // A Jedi Knight has no swing with a double-bladed lightsaber.
+        let name = if weapon == Weapon::Staff {
+            "abl.flurry.sith_inquisitor.saber_strike_optimize"
+        } else {
+            "abl.flurry.jedi_knight.strike_optimize"
+        };
+        let abl = ability_id(name);
+        let plans = load_ability_plans(env, &env.humanoid_table, name, weapon.token());
+        assert!(!plans.is_empty(), "{name}");
+        set_ability_scripts(abl, plans);
+        let def = sim::AbilityDef::instant(abl, 100, 400);
+        let mut app = blocking_player(env, saber, (FOE, Weapon::Saber, 2.5), def);
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let unit = game.world.units.iter_mut().find(|u| u.id == me).unwrap();
+            unit.blocking = false;
+        }
+        for _ in 0..60 {
+            step_app(&mut app, DT);
+        }
+        for way in Way::ALL {
+            swing_ways::set(Some((abl, way)));
+            swing_ways::attack_began(true);
+            wait_for_player_swings(None);
+            let world = app.world_mut();
+            world.resource_mut::<FxCues>().0.push(FxCue {
+                caster: me,
+                target: Some(FOE),
+                ability: abl,
+                on_hit: false,
+                ground_pos: None,
+                result: None,
+                part: HitPart::Whole,
+                blow: None,
+            });
+            world
+                .resource_mut::<Asks>()
+                .0
+                .push((me, Ask::Ability(abl), Wait::Seconds(0.0)));
+            push_flurry_hit(FlurryHit {
+                who: me,
+                ability: abl,
+                blows: 2,
+            });
+            // The path of the blade in each clip, by the clip's time.
+            let mut seen: Vec<(String, Vec<(f32, Vec3)>)> = Vec::new();
+            let mut hand = look_at_guard(&mut app, weapon).1;
+            let mut fastest = 0.0f32;
+            for _ in 0..110 {
+                step_app(&mut app, DT);
+                let (clash, now, _) = look_at_guard(&mut app, weapon);
+                fastest = fastest.max(now.distance(hand));
+                hand = now;
+                let world = app.world_mut();
+                let play = world
+                    .query::<(&FxId, &SkinnedBody, &Driven)>()
+                    .iter(world)
+                    .find(|(id, ..)| id.0 == me)
+                    .and_then(|(_, _, d)| {
+                        let pose = d.pose.as_ref()?;
+                        let play = pose.full.as_ref().or(pose.upper.as_ref())?;
+                        Some((play.clip.clone(), play.time))
+                    });
+                let Some((clip, time)) = play else { continue };
+                let new = seen
+                    .last()
+                    .is_none_or(|(c, path)| *c != clip || path.last().is_some_and(|p| time < p.0));
+                if new {
+                    seen.push((clip, Vec::new()));
+                }
+                seen.last_mut().unwrap().1.push((time, clash));
+            }
+            let listed = swing_ways::clips(weapon, way);
+            println!(
+                "[trace 29] {weapon:?} {way:?}: {:?}, hand at most {fastest:.2} m a frame",
+                seen.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>()
+            );
+            let swings: Vec<_> = seen
+                .iter()
+                .filter(|(c, _)| listed.contains(&c.as_str()))
+                .collect();
+            if swings.len() != 2 || seen.len() != 2 {
+                wrong.push(format!("{weapon:?} {way:?}: {} swings", swings.len()));
+            }
+            if fastest > 0.6 {
+                wrong.push(format!("{weapon:?} {way:?}: the hand jumps {fastest} m"));
+            }
+            // The player faces -Z, so their right is +X.
+            let goal = match way {
+                Way::Down => Vec3::NEG_Y,
+                Way::Right => Vec3::X,
+                Way::Left => Vec3::NEG_X,
+                Way::DownRight => Vec3::new(1.0, -1.0, 0.0),
+                Way::DownLeft => Vec3::new(-1.0, -1.0, 0.0),
+                Way::UpRight => Vec3::new(1.0, 1.0, 0.0),
+                Way::UpLeft => Vec3::new(-1.0, 1.0, 0.0),
+            }
+            .normalize();
+            for (n, (clip, path)) in swings.into_iter().enumerate() {
+                // The furthest that either blade goes that way in 0.2 s.
+                let best = path
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, a)| path[i..].iter().map(move |b| (a, b)))
+                    .filter(|(a, b)| b.0 - a.0 <= 0.2 && a.0 < 0.45)
+                    .map(|(a, b)| (b.1 - a.1, a.0))
+                    .max_by(|a, b| a.0.dot(goal).total_cmp(&b.0.dot(goal)));
+                let (go, at) = best.unwrap_or_default();
+                println!(
+                    "[trace 29]   {clip} from {at:.2} s: right {:.2}, up {:.2}, ahead {:.2} m",
+                    go.x, go.y, -go.z
+                );
+                // The second swing starts before the first one is quite through.
+                let least = if n == 0 { 0.3 } else { 0.5 };
+                if go.dot(goal) < least {
+                    wrong.push(format!("{weapon:?} {way:?}: {clip} goes {go}"));
+                }
+            }
+        }
+        set_ability_scripts(abl, Vec::new());
+    }
+    swing_ways::set(None);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

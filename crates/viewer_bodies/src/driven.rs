@@ -136,6 +136,10 @@ pub struct ClipFacts {
     pub events: Vec<(u32, f32)>,
 }
 
+/// How long a clip that plays backwards at least blends in, in seconds. This is
+/// OpenHero's own number.
+const BACKWARDS_BLEND_IN: f32 = 0.14;
+
 /// The file behind a clip's name, and for a clip that plays backwards the
 /// frame it starts at: `cb_swing@back9` is `cb_swing` from its frame 9 to its
 /// first one.
@@ -1109,6 +1113,11 @@ fn script_clip(
     clip.looped = choice.looped && activating;
     clip.blend_in = choice.blend_in;
     clip.blend_out = choice.blend_out;
+    // It starts far from the stance, where its cut ended.
+    if backwards(&clip.clip).1.is_some() {
+        let least = clip.blend_in.unwrap_or(0.0).max(BACKWARDS_BLEND_IN);
+        clip.blend_in = Some(least);
+    }
     clip
 }
 
@@ -5291,8 +5300,10 @@ mod defeat_ragdoll_tests {
         let names = swtor_world::clips::game_clip_names(&install);
         let set = crate::body_type_set(&install, &names, "bmn").expect("the bmn body set");
         for (clip, from) in [
-            ("cb_pole_attack_right_1", 9),
+            ("cb_pole_attack_right_1", 7),
+            ("cb_2saber_attack_right_1", 8),
             ("cb_2saber_attack_right_2", 8),
+            ("cb_2saber_attack_right_3", 8),
         ] {
             let mut bank = ClipBank::default();
             let mut load = |name: &str| {

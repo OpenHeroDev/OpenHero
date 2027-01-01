@@ -138,8 +138,7 @@ The keys work as in KJK, which takes them from Jedi Academy. They are read when 
 - SWTOR's data does not say which way a swing goes. The list of swings was measured from the path of the blade through the clips of the average male body (`crates/viewer_bodies/src/swing_ways.rs`).
 - A heavy attack keeps its own swing.
 - SWTOR has no basic swing of the double-bladed lightsaber that rises to the right. OpenHero plays the cut to the lower left backwards instead. The backwards swing starts just after that cut and ends in the ready stance.
-- SWTOR's rising swing to the left with two lightsabers is small. OpenHero plays their cut to the lower right backwards instead.
-- With two lightsabers, the other blade can travel another way in the same swing.
+- In SWTOR's own swings with two lightsabers to the right, to the upper right and to the upper left, the two blades go apart or go a short way. OpenHero plays their cuts to the left, to the lower left and to the lower right backwards instead.
 - KJK's special attacks, such as its attack to the back, are not here.
 
 ### Bash
