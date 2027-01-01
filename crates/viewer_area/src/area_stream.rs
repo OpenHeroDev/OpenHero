@@ -5883,6 +5883,32 @@ pub fn show_area(
                 [i32; 3],
                 viewer::uber::SwtorRoomHandle,
             > = Default::default();
+            // The loop below makes the materials of the placeables that are
+            // drawn on their own. Reading them one after another took 1.1
+            // seconds on Tython, so every core reads a part of them first.
+            let on_its_own = |at: usize| {
+                let Some(index) = at.checked_sub(first_placeable) else {
+                    return false;
+                };
+                let place = Vec3::from(placed[at].position);
+                !undrawn.contains(&at)
+                    && (changing_visuals.contains_key(&at)
+                        || placement_visuals.contains_key(&at)
+                        || movers.contains_key(&at)
+                        || platform_models.iter().any(|p| p.index == index)
+                        || destroyable_spots
+                            .iter()
+                            .any(|s| s.distance(place) < DESTROYABLE_REACH_M))
+            };
+            let names: Vec<&str> = parts
+                .iter()
+                .filter(|part| on_its_own(part.placement))
+                .filter_map(|part| part.material.as_deref())
+                .collect();
+            for made in viewer::materials::decode_named_materials(&install, &names) {
+                library.absorb_decoded(made);
+            }
+            steps.mark("materials of single placeables read on every core");
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -6461,7 +6487,7 @@ pub fn show_area(
             commands.insert_resource(sky_lights.ramps);
             steps.mark("props sorted and spawned");
             steps.note("sky materials", sky_materials);
-            steps.note("materials of single placeables", own_materials);
+            steps.note("materials of single placeables made", own_materials);
             for (key, group) in merge_batches {
                 const MAX_MERGED_MESH_REPEATS: usize = 3;
                 let (to_merge, mut unmerged) =

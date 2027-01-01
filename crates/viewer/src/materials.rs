@@ -550,6 +550,54 @@ pub fn decode_named_maps_with_images(install: &Install, name: &str) -> DecodedPr
     }
 }
 
+/// [`decode_named_maps_with_images`] for many materials, on as many threads as
+/// the calling thread may use. Every thread has one library for all of its
+/// materials, so it reads a texture that they share only once.
+pub fn decode_named_materials(install: &Install, names: &[&str]) -> Vec<DecodedPropMaterial> {
+    /// A thread takes this many neighbours from the sorted list at a time. The
+    /// materials of one object have similar names and often share textures.
+    const TOGETHER: usize = 4;
+    let mut paths: Vec<String> = names
+        .iter()
+        .filter_map(|name| fmt_swtor::mat::install_path(swtor_world::areas::split_tint(name).0))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let groups: Vec<&[String]> = paths.chunks(TOGETHER).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let priority = tor_vfs::priority::Inherit::here();
+    let decode = || {
+        tor_vfs::priority::inherit(priority);
+        let mut library = swtor_world::materials::Library::with_budget(TEXEL_BUDGET);
+        library.set_prefer_gpu_textures(true);
+        while let Some(group) = groups.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            for path in *group {
+                library.capped_maps_dyed(
+                    install,
+                    path,
+                    PROP_MAX_SIDE,
+                    swtor_world::materials::Maps::All,
+                    None,
+                );
+            }
+        }
+        DecodedPropMaterial {
+            images: prebuild_prop_images(&library),
+            gpu_images: prebuild_prop_gpu_images(&library),
+            library,
+        }
+    };
+    std::thread::scope(|scope| {
+        let workers = tor_vfs::priority::workers().min(groups.len());
+        let threads: Vec<_> = (0..workers).map(|_| scope.spawn(decode)).collect();
+        threads
+            .into_iter()
+            .filter_map(|thread| thread.join().ok())
+            .collect()
+    })
+}
+
 /// The handles one run has made: each material and each image once, by the
 /// file and cap it came from.
 pub struct Library {
@@ -2218,6 +2266,13 @@ impl Library {
                 }
             }
         }
+    }
+
+    /// Takes the materials of one thread of [`decode_named_materials`], with
+    /// the images of their maps.
+    pub fn absorb_decoded(&mut self, made: DecodedPropMaterial) {
+        self.absorb_gpu_images(made.gpu_images);
+        self.absorb_with_images(vec![made.library], made.images);
     }
 
     /// Registers worker-prebuilt (or tail-sliced) GPU-compressed images so
@@ -3928,6 +3983,99 @@ mod tests {
             assert_eq!(ahead.texture_descriptor, on_main.texture_descriptor);
             assert_eq!(ahead.data, on_main.data, "{derived}");
         }
+    }
+
+    /// An install with `count` prop materials that share two normal maps.
+    fn install_with_props(count: usize) -> (std::path::PathBuf, Install) {
+        let mut files = Vec::new();
+        for n in 0..count {
+            let input = |name: &str, value: &str| {
+                format!(
+                    "<input><semantic>{name}</semantic><type>texture</type>\
+                     <value>\\art\\{value}</value></input>"
+                )
+            };
+            let mat = [
+                format!("<Material><Name>m{n}</Name><Derived>Uber</Derived>"),
+                format!("<AlphaMode>{}</AlphaMode>", ["None", "Test"][n % 2]),
+                input("DiffuseMap", &format!("m{n}_d")),
+                input("RotationMap1", ["shared_n", "other_n"][n % 2]),
+                "</Material>".to_string(),
+            ];
+            files.push((format!("m{n}.mat"), mat.concat().into_bytes()));
+            // A part of them is not compressed. Each has a colour of its own.
+            let compressed = n % 3 != 0;
+            let mut picture = red_dds(compressed);
+            let colour = 128 + if compressed { 8 } else { 0 };
+            picture[colour..colour + 2].copy_from_slice(&(n as u16).to_le_bytes());
+            files.push((format!("m{n}_d.dds"), picture));
+        }
+        files.push(("shared_n.dds".to_string(), red_dds(true)));
+        files.push(("other_n.dds".to_string(), red_dds(false)));
+        let root = std::env::temp_dir().join(format!("openhero-props-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let hash = |name: &str| tor_vfs::hash::file_hash(&format!("/resources/art/{name}"));
+        let entries: Vec<(u64, &[u8], bool)> = files
+            .iter()
+            .map(|(name, bytes)| (hash(name), bytes.as_slice(), false))
+            .collect();
+        let archive = root.join("Assets/swtor_main_art_1.tor");
+        std::fs::write(archive, tor_vfs::myp::build(&entries)).unwrap();
+        let install = Install::open(&root).unwrap();
+        install.set_override_dir(None);
+        (root, install)
+    }
+
+    /// The materials of a loading screen's objects are the same, whether many
+    /// threads read them or the main thread does.
+    #[test]
+    fn materials_read_on_several_threads_are_the_ones_read_in_a_row() {
+        // More than all threads take in one go.
+        const PROPS: usize = 300;
+        let (root, install) = install_with_props(PROPS);
+        let mut names: Vec<String> = (1..PROPS).map(|n| format!(r"\art\m{n}")).collect();
+        let tint = Some([1.0, 0.5, 0.25, 1.0]);
+        names.push(swtor_world::areas::tinted_material(r"\art\m0", tint));
+        names.push(r"\art\m4".to_string());
+        names.push(r"\art\missing".to_string());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+
+        let build = |library: &mut Library| {
+            let mut materials = Assets::<StandardMaterial>::default();
+            let mut images = Assets::<Image>::default();
+            let mut looks = Vec::new();
+            for name in &names {
+                let made = library.named(&install, name, &mut materials, &mut images);
+                let made = made.and_then(|made| materials.get(&made));
+                looks.push(made.map(|made| {
+                    let textures = [&made.base_color_texture, &made.normal_map_texture];
+                    let pictures = textures.map(|texture| {
+                        let image = images.get(texture.as_ref().expect("a texture")).unwrap();
+                        (image.data.clone(), image.texture_descriptor.format)
+                    });
+                    (pictures, made.base_color, made.alpha_mode)
+                }));
+            }
+            (looks, materials.len(), images.len())
+        };
+        let in_a_row = build(&mut Library::default());
+        let found = in_a_row.0.iter().flatten().count();
+        assert_eq!(found, PROPS + 1, "one is there twice and one is missing");
+        assert_ne!(in_a_row.0[0], in_a_row.0[2]);
+        assert_eq!(in_a_row.2, PROPS + 2, "two maps are shared");
+
+        let mut library = Library::default();
+        for made in decode_named_materials(&install, &names) {
+            library.absorb_decoded(made);
+        }
+        let ahead = |library: &Library| library.prebuilt.len() + library.prebuilt_gpu.len();
+        assert_eq!(ahead(&library), PROPS + 2, "every image is made");
+        let read = library.textures_read();
+        assert_eq!(build(&mut library), in_a_row);
+        assert_eq!(library.textures_read(), read, "nothing is read again");
+        assert_eq!(ahead(&library), 0, "every image is used");
+        assert!(decode_named_materials(&install, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
