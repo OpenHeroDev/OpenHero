@@ -22,4 +22,8 @@ The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. Th
 
 - **Compressed normal maps cannot make a pixel black.** A normal map with two channels leaves the third one to the shader, which works it out with a square root. A steep normal can come out of the compression a little longer than 1, and the number under the root is then below 0. The change is in `apply_normal_mapping` in `src/render/pbr_functions.wgsl`.
 
+- **The application can measure each material.** If the application adds the resource `BeforeMaterialDraw`, Bevy calls its function before it draws a batch. The function gets the pass, the view and the type of the batch's material. The shadow maps of the sun and of lamps are also measured as passes of their own. OpenHero's own builds write these times to their log. See `src/material.rs`, `src/prepass/mod.rs` and `src/render/light.rs`.
+
+- **The alpha test of leaves reads less.** An AMD chip works on groups of 64 pixels. It looked up each texture in a loop of its own, because the pixels of a group can belong to different materials. If the shaders are built with `ONE_AT_A_TIME`, a group does its work for one material at a time. The function `one_at_a_time` in `src/render/utils.wgsl` describes this. In the shadow maps of the sun and of lamps, the test also reads the texture in one place, in the mip level that fits the size of the pixel. The usual filter reads up to 16 places. See `src/render/pbr_prepass_functions.wgsl` and `SHADOW_MAP_PASS` in `src/prepass/mod.rs`.
+
 Bevy 0.20 has the first fix (pull request 25848). The other changes must be carried over by hand when OpenHero moves to a newer Bevy.
