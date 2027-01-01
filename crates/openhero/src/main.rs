@@ -1357,6 +1357,13 @@ fn render_plugin() -> bevy::render::RenderPlugin {
         bevy::render::settings::Backends::from_env(),
         cfg!(target_os = "windows"),
     ));
+    // wgpu cuts the memory of textures and models from blocks. Its own sizes of
+    // 128 to 256 MB leave more of it unused, and on a computer like the Steam
+    // Deck the graphics chip shares the memory with everything else.
+    const MB: u64 = 1024 * 1024;
+    wgpu_settings.memory_hints = bevy::render::settings::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 32 * MB..64 * MB,
+    };
     bevy::render::RenderPlugin {
         render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(wgpu_settings)),
         ..default()
