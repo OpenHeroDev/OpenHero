@@ -4689,18 +4689,31 @@ pub fn show_area(
                     .collect();
                 steps.mark("placeable lists");
                 let class = viewer::run_env::var("OPENHERO_CLASS").ok();
-                let exits =
-                    crate::area_exits::read(&install, &catalog, &id, class.as_deref(), &infos);
+                let uses = prepared
+                    .as_mut()
+                    .and_then(|g| g.uses.take())
+                    .filter(|uses| uses.fit(class.as_deref(), infos.len()))
+                    .unwrap_or_else(|| {
+                        crate::area_prefetch::PlaceableUses::read(
+                            &install,
+                            &catalog,
+                            &id,
+                            parsed_area.as_deref().map(|p| &*p.0),
+                            class,
+                            &infos,
+                        )
+                    });
                 // Elevator panels, whose floors open the HUD's elevator
                 // window. A shuttle with an elevator package is an
                 // elevator first: its floors are its stops.
-                let panels = crate::elevators::read(
-                    &install,
-                    &catalog,
-                    &id,
-                    parsed_area.as_deref().map(|p| &*p.0),
-                    &infos,
-                );
+                let crate::area_prefetch::PlaceableUses {
+                    exits,
+                    panels,
+                    markers,
+                    loot,
+                    ..
+                } = uses;
+                crate::elevators::set_markers(markers);
                 steps.mark("exits and elevators");
                 let panel_indexes: std::collections::HashSet<usize> =
                     panels.iter().map(|(i, _)| *i).collect();
@@ -4732,8 +4745,7 @@ pub fn show_area(
                             s.event_named("On Use").is_some()
                                 || s.event_named("On Party Gathered").is_some()
                         });
-                        let has_loot =
-                            swtor_story::placeables::has_loot_data(&source, &info.record);
+                        let has_loot = loot[idx];
                         let is_gathering = info.gathering_skill().is_some();
                         let kind = if info.is_decoration() && !has_loot {
                             play::interact::InteractableKind::Decoration

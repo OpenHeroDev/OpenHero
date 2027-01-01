@@ -1084,7 +1084,9 @@ fn trace_live_elevator_floor_names_end_to_end() {
             .filter(|s| s.kind == swtor_world::spawners::SpawnerKind::Placeable)
             .collect();
         let infos = swtor_world::placeables::placeable_infos(&source, &placeable_spawners);
-        let panels = crate::elevators::read(&install, &catalog, area_id, Some(&parsed), &infos);
+        let (panels, markers) =
+            crate::elevators::read(&install, &catalog, area_id, Some(&parsed), &infos);
+        crate::elevators::set_markers(markers);
         if panels.is_empty() {
             continue;
         }

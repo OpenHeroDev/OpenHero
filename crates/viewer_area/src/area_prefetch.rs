@@ -617,6 +617,8 @@ pub struct AreaGeometry {
     /// arrival's frame does not read them again.
     pub spawners: Option<Vec<viewer::model::Spawner>>,
     pub infos: Option<Vec<swtor_story::placeables::PlaceableInfo>>,
+    /// What these placeables lead to and hold.
+    pub uses: Option<PlaceableUses>,
     /// The area's `.hms` terrain tiles, decoded.
     pub terrain: Option<TerrainTiles>,
     /// The terrain's material textures and layer arrays, decoded, when the
@@ -672,12 +674,72 @@ pub type TerrainTiles = Result<
 #[derive(Resource)]
 pub struct AreaGeometryBuild(pub bevy::tasks::Task<AreaGeometry>);
 
+/// What an area's placeables lead to and hold.
+pub struct PlaceableUses {
+    /// The class of the player's character. The door of a class's hangar leads
+    /// only this class to its ship.
+    class: Option<String>,
+    /// The placeables that lead out of the area, by their index.
+    pub exits: Vec<(usize, crate::area_exits::Exit)>,
+    /// The elevator panels, by the index of their placeable.
+    pub panels: Vec<(usize, crate::elevators::Panel)>,
+    /// The places that the scripts of the elevators go to, by name.
+    pub markers: std::collections::HashMap<String, swtor_world::elevators::Marker>,
+    /// Whether each placeable has loot data.
+    pub loot: Vec<bool>,
+}
+
+impl PlaceableUses {
+    /// Reads them for the placeables `infos` of area `here`. `parsed` is this
+    /// area if it has been read already.
+    pub fn read(
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+        here: &str,
+        parsed: Option<&swtor_world::areas::ParsedArea>,
+        class: Option<String>,
+        infos: &[swtor_story::placeables::PlaceableInfo],
+    ) -> Self {
+        let (exits, ((panels, markers), loot)) = beside(
+            || crate::area_exits::read(install, catalog, here, class.as_deref(), infos),
+            || {
+                beside(
+                    || crate::elevators::read(install, catalog, here, parsed, infos),
+                    || {
+                        let source = swtor_world::catalog::InstallSource { catalog, install };
+                        infos
+                            .iter()
+                            .map(|info| {
+                                swtor_story::placeables::has_loot_data(&source, &info.record)
+                            })
+                            .collect()
+                    },
+                )
+            },
+        );
+        Self {
+            class,
+            exits,
+            panels,
+            markers,
+            loot,
+        }
+    }
+
+    /// Whether they were read for a character of `class` and for as many
+    /// placeables.
+    pub fn fit(&self, class: Option<&str>, placeables: usize) -> bool {
+        self.class.as_deref() == class && self.loot.len() == placeables
+    }
+}
+
 /// An area's placeables, as the loading screen's worker reads them.
 struct Placeables {
     models: Vec<viewer::model::Placed>,
     placements: Vec<swtor_story::placeables::PlaceablePlacement>,
     problems: Vec<String>,
     infos: Vec<swtor_story::placeables::PlaceableInfo>,
+    uses: PlaceableUses,
     loops: Vec<([f32; 3], swtor_story::placeables::PathLoop)>,
     platforms: Vec<swtor_story::placeables::Platform>,
     patrols: Vec<swtor_story::patrols::NpcPatrolRoute>,
@@ -692,15 +754,26 @@ fn read_placeables(
 ) -> Placeables {
     let source = || swtor_world::catalog::InstallSource { catalog, install };
     let paths = &parsed.area.paths;
-    let ((mut models, placements, problems), (infos, loops, platforms, patrols)) = beside(
+    let ((mut models, placements, problems), ((infos, uses), (loops, platforms, patrols))) = beside(
         || swtor_story::placeables::placeable_models_with_placements(install, &source(), spawners),
         || {
-            let source = source();
-            (
-                swtor_story::placeables::placeable_infos(&source, spawners),
-                swtor_story::placeables::placeable_loops(&source, spawners, paths),
-                swtor_story::placeables::placeable_platforms(&source, spawners, paths),
-                swtor_story::patrols::area_npc_patrols(&source, spawners, paths),
+            beside(
+                || {
+                    let infos = swtor_story::placeables::placeable_infos(&source(), spawners);
+                    let class = viewer::run_env::var("OPENHERO_CLASS").ok();
+                    let here = &parsed.area_id;
+                    let uses =
+                        PlaceableUses::read(install, catalog, here, Some(parsed), class, &infos);
+                    (infos, uses)
+                },
+                || {
+                    let source = source();
+                    (
+                        swtor_story::placeables::placeable_loops(&source, spawners, paths),
+                        swtor_story::placeables::placeable_platforms(&source, spawners, paths),
+                        swtor_story::patrols::area_npc_patrols(&source, spawners, paths),
+                    )
+                },
             )
         },
     );
@@ -711,6 +784,7 @@ fn read_placeables(
         placements,
         problems,
         infos,
+        uses,
         loops,
         platforms,
         patrols,
@@ -786,6 +860,7 @@ fn build_area_geometry(
         placements: placeable_placements,
         problems: placeable_problems,
         infos,
+        uses,
         loops,
         platforms,
         patrols,
@@ -913,6 +988,7 @@ fn build_area_geometry(
         levels,
         spawners: Some(spawners),
         infos: Some(infos),
+        uses: Some(uses),
         terrain: Some(terrain),
         terrain_pixels,
         stages: Some(stages),
@@ -1105,15 +1181,29 @@ mod tests {
             .flatten()
             .map(|i| &*i.record)
             .collect();
-        assert_eq!(infos, ["plc.door"]);
+        assert_eq!(infos, ["plc.galaxy_map_door"]);
+        let uses = geometry.uses.as_ref().unwrap();
+        let exit = crate::area_exits::Exit {
+            id: 0,
+            record: "plc.galaxy_map_door".into(),
+            leads: crate::area_exits::Leads::GalaxyMap,
+        };
+        assert_eq!(uses.exits, [(0, exit)]);
+        assert!(uses.panels.is_empty());
+        assert_eq!(uses.loot, [true]);
+        let class = viewer::run_env::var("OPENHERO_CLASS").ok();
+        assert!(uses.fit(class.as_deref(), 1));
+        assert!(!uses.fit(class.as_deref(), 2));
+        assert!(!uses.fit(Some("another class"), 1));
         let (placed, problems) = geometry.placeables.as_ref().unwrap();
         assert!(placed.is_empty());
         assert!(problems[0].contains("art/door.gr2"), "{problems:?}");
     }
 
     /// An area with a person who talks and a door, and the install with their
-    /// records. The model of the door is not in it. The table of names has the
-    /// name of this person, and one of somebody else that cannot be read.
+    /// records. The door leads to the galaxy map and has loot. Its model is not
+    /// in the install. The table of names has the name of this person, and one
+    /// of somebody else that cannot be read.
     fn area_with_a_talker_and_a_door(
         root: &std::path::Path,
     ) -> (swtor_world::areas::ParsedArea, tor_vfs::Install) {
@@ -1123,6 +1213,7 @@ mod tests {
         use fmt_swtor::gom::write::{bucket_of, bucket_record};
         use swtor_world::catalog::{CONVERSATION_NAME, SPAWNED_FQN, SPAWNER_ROWS};
         const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
+        const PLC_LOOT_LEVEL: u64 = 0x4000_0005_8368_38f1;
 
         let field = |id: u64, value: Value| Field { id, kind: 0, value };
         let record = |id: u64, name: &str, fields: Vec<Field>| {
@@ -1145,7 +1236,7 @@ mod tests {
         ]);
         let bucket = bucket_of(&[
             record(1, "spn.talker", spawns("npc.talker")),
-            record(2, "spn.door", spawns("plc.door")),
+            record(2, "spn.door", spawns("plc.galaxy_map_door")),
             record(
                 3,
                 "npc.talker",
@@ -1154,7 +1245,14 @@ mod tests {
                     field(cnv::LINE, Value::Map(vec![(text("text"), name)])),
                 ],
             ),
-            record(4, "plc.door", vec![field(PLC_MODEL, text("/art/door.gr2"))]),
+            record(
+                4,
+                "plc.galaxy_map_door",
+                vec![
+                    field(PLC_MODEL, text("/art/door.gr2")),
+                    field(PLC_LOOT_LEVEL, Value::Int(4)),
+                ],
+            ),
         ]);
         let lines: [(u64, &[u8]); 2] = [(6 << 32, &[0xff]), (NAME, b"Somebody")];
         let mut names = vec![1, 0, 0];
