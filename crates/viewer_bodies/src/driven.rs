@@ -3621,7 +3621,8 @@ impl Driven {
         let hides = CoverPose::choose(&present, weapon, seen.in_cover, false, 0).hides();
         self.action.aiming = seen.aiming && shoots(weapon) && !stunned;
         let armed = hides || self.action.aiming;
-        self.driver.hold_weapon(armed);
+        // A raised guard keeps the weapon out too, however long the fight is calm.
+        self.driver.hold_weapon(armed || self.action.guards());
         if armed && !stunned {
             self.ask(Ask::Fight, bank, install, set);
         }
