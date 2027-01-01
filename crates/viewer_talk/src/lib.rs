@@ -513,6 +513,22 @@ pub fn open_npc_conversation_with(
     }
 }
 
+/// Opens an NPC's conversation at `node` if none of its starts is for this
+/// player.
+pub fn open_npc_conversation_at(
+    game: &mut Game,
+    npc: &str,
+    spec: &str,
+    node: i64,
+    shared_install: Option<&tor_vfs::Install>,
+    shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
+) {
+    open_at(game, spec, Some(node), shared_install, shared_catalog);
+    if let Some(talk) = &mut game.talk {
+        talk.npc = Some(npc.to_string());
+    }
+}
+
 pub fn open_conversation(game: &mut Game, spec: &str) {
     open_conversation_with(game, spec, None, None);
 }
@@ -520,6 +536,18 @@ pub fn open_conversation(game: &mut Game, spec: &str) {
 pub fn open_conversation_with(
     game: &mut Game,
     spec: &str,
+    shared_install: Option<&tor_vfs::Install>,
+    shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
+) {
+    open_at(game, spec, None, shared_install, shared_catalog);
+}
+
+/// Opens a conversation where it starts for this player. If no start applies,
+/// it opens at the node `otherwise`.
+fn open_at(
+    game: &mut Game,
+    spec: &str,
+    otherwise: Option<i64>,
     shared_install: Option<&tor_vfs::Install>,
     shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) {
@@ -613,7 +641,8 @@ pub fn open_conversation_with(
     }
     let class = conversation_class(game);
     let female = player_female();
-    match viewer::talk::start(&c, quests, &game.world.quests, &class, female) {
+    let start = viewer::talk::start(&c, quests, &game.world.quests, &class, female);
+    match start.or_else(|| otherwise.filter(|id| c.resolve(*id).is_some())) {
         Some(id) => {
             let speaker = c
                 .node(id)

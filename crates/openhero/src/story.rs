@@ -19,6 +19,7 @@
 //! whole chain.
 
 use bevy::prelude::*;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use swtor_world::mission_watch::{MissionWatch, Note};
 use swtor_world::story::{self, ClassStart, Event, Story};
@@ -335,6 +336,8 @@ pub(crate) fn story_start_progress(
 pub(crate) struct StoryIndex {
     story: Option<Arc<Story>>,
     pending: Option<Mutex<mpsc::Receiver<Story>>>,
+    /// Where the class stories start, by class, as far as it was read.
+    pub(crate) starts: HashMap<String, ClassStart>,
 }
 
 impl StoryIndex {
@@ -356,7 +359,7 @@ impl StoryIndex {
 
     /// The links when the worker has them, never waiting: read cold they
     /// took 47 s, a frozen window as a mission was turned in.
-    fn ready(&mut self) -> Option<Arc<Story>> {
+    pub(crate) fn ready(&mut self) -> Option<Arc<Story>> {
         if self.story.is_none() {
             let got = self
                 .pending
@@ -414,17 +417,16 @@ pub(crate) fn spawn_read(
         .spawn(async move { read_start(&install, &catalog, &class) })
 }
 
-/// Reads where the class's story starts: its missions, its intro, the area
-/// and the spot to arrive at. Touches nothing of the game, so it runs on a
-/// worker; [`apply_start`] sets the game up from it.
-pub(crate) fn read_start(
-    install: &Arc<tor_vfs::Install>,
-    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+/// Reads where the class's story starts, with the spawner of the person who
+/// plays its intro: the start, its area and that spawner. Of `missions` it only
+/// needs the class's own.
+pub(crate) fn read_class_start(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    missions: &swtor_world::quests::Missions,
     class: &str,
-) -> Result<FoundStart, String> {
-    let started = std::time::Instant::now();
-    let missions = swtor_world::quests::Missions::load(install, catalog, "en-us");
-    let mut start = story::class_start(install, catalog, &missions, class)
+) -> Result<(ClassStart, String, swtor_world::spawners::Spawner), String> {
+    let mut start = story::class_start(install, catalog, missions, class)
         .map_err(|why| format!("story {class}: {why}"))?;
     let Some(area) = start.area.map(|a| a.to_string()) else {
         return Err(format!("story {class}: its first mission names no area"));
@@ -450,17 +452,27 @@ pub(crate) fn read_start(
         .and_then(|name| spawners.iter().find(|s| s.fqn == name))
         .or_else(|| by_name(&start.npc))
         .or_else(|| by_name(&start.conversation));
-    if start.spawner.is_none()
-        && let Some(s) = found
-    {
-        start.spawner = Some(s.fqn.clone());
-    }
-    let Some(npc) = found else {
+    let Some(npc) = found.cloned() else {
         return Err(format!(
             "story {class}: {} is not placed in area {area}",
             start.spawner.as_deref().unwrap_or("the intro's NPC")
         ));
     };
+    start.spawner.get_or_insert_with(|| npc.fqn.clone());
+    Ok((start, area, npc))
+}
+
+/// Reads where the class's story starts: its missions, its intro, the area
+/// and the spot to arrive at. Touches nothing of the game, so it runs on a
+/// worker; [`apply_start`] sets the game up from it.
+pub(crate) fn read_start(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    class: &str,
+) -> Result<FoundStart, String> {
+    let started = std::time::Instant::now();
+    let missions = swtor_world::quests::Missions::load(install, catalog, "en-us");
+    let (start, area, npc) = read_class_start(install, catalog, &missions, class)?;
     // Off the NPC's back along its turn applied to +Z, flattened: the
     // Knight's Derrin Weller works at a console, and this is the open floor
     // behind him. The intro's stage places both for the scene.
@@ -541,6 +553,7 @@ pub(crate) fn apply_start(
     ));
     info!("story {class}: start read in {millis:.0} ms (on a worker): {start:?}");
     stories.start(install.clone(), catalog.clone());
+    stories.starts.insert(class.to_string(), start.clone());
     if let Some(shots) = StoryShots::from_env() {
         commands.insert_resource(shots);
     }
@@ -755,20 +768,8 @@ pub(crate) fn play_intro(
             }
         }
     }
-    // The run may have started over the log: the intro's step again.
-    for (quest, step) in &run.start.held {
-        if game.world.quests.progress(*quest).is_none() {
-            game.world.quests.take(*quest);
-            game.world.quests.set_step(*quest, *step);
-        }
-    }
     let from = game.log.len();
-    let intro = Intro {
-        toon: current_toon(),
-        npc: npc.name.clone(),
-        conversation: run.start.conversation.clone(),
-        node: run.start.node,
-    };
+    let intro = Intro::new(&run.start, &npc.name);
     let opening = std::time::Instant::now();
     open_intro(
         &mut game,
@@ -801,17 +802,71 @@ pub(crate) fn play_intro(
 
 /// A class story's intro: its NPC, its conversation and the node it starts
 /// from. Kept from when it opens until it is played to its end, so leaving
-/// it part way (Escape) and talking to the NPC again starts it over.
+/// it part way (Escape) and talking to the NPC again starts it over. It also
+/// waits for a character who gave up the story's first mission
+/// ([`crate::first_mission`]).
 #[derive(Clone)]
-struct Intro {
+pub(crate) struct Intro {
     /// The character whose story it opens.
     toon: Option<u32>,
     npc: String,
     conversation: String,
     node: i64,
+    /// The missions its start asks for, each at its step. No conversation gives
+    /// them, so the intro puts them in the quest log as it opens.
+    held: Vec<(u64, i64)>,
+    /// The missions it clears from the log before that.
+    clears: Vec<u64>,
+}
+
+impl Intro {
+    /// The intro of the played character's story, which `npc` plays.
+    pub(crate) fn new(start: &ClassStart, npc: &str) -> Intro {
+        Intro {
+            toon: current_toon(),
+            npc: npc.to_string(),
+            conversation: start.conversation.clone(),
+            node: start.node,
+            held: start.held.clone(),
+            clears: vec![],
+        }
+    }
+
+    /// The same intro for a story that starts over. It clears `missions` from
+    /// the log, as their variables would tell the conversations that the story
+    /// has begun.
+    pub(crate) fn starting_over(self, missions: Vec<u64>) -> Intro {
+        Intro {
+            clears: missions,
+            ..self
+        }
+    }
+
+    /// Puts the log where the intro starts.
+    fn set_log(&self, log: &mut sim::quests::Log) {
+        for quest in &self.clears {
+            log.forget(*quest);
+        }
+        for (quest, step) in &self.held {
+            if log.progress(*quest).is_none() {
+                log.take(*quest);
+                log.set_step(*quest, *step);
+            }
+        }
+    }
+
+    /// Those of its missions that `log` does not have.
+    fn missing(&self, log: &sim::quests::Log) -> Vec<u64> {
+        let quests = self.held.iter().map(|(quest, _)| *quest);
+        quests.filter(|q| log.progress(*q).is_none()).collect()
+    }
 }
 
 static INTRO: Mutex<Option<Intro>> = Mutex::new(None);
+
+/// Held by the tests that let an intro wait.
+#[cfg(test)]
+pub(crate) static INTRO_TESTS: Mutex<()> = Mutex::new(());
 
 /// Forgets an intro that was left part way, because the story is read again
 /// from a file or starts over.
@@ -821,18 +876,51 @@ pub(crate) fn forget_intro() {
     }
 }
 
+/// The intro that waits for the played character, if any.
+fn with_waiting_intro<T>(look: impl FnOnce(&Intro) -> T) -> Option<T> {
+    let intro = INTRO.lock().ok()?;
+    let intro = intro.as_ref().filter(|i| i.toon == current_toon())?;
+    Some(look(intro))
+}
+
+/// Lets `intro` wait for the player to talk to its NPC.
+pub(crate) fn offer_intro(intro: Intro) {
+    if let Ok(mut waiting) = INTRO.lock() {
+        *waiting = Some(intro);
+    }
+}
+
+/// Whether an intro waits that would start the played character's story over:
+/// one whose missions are not in `log`.
+pub(crate) fn intro_starts_over(log: &sim::quests::Log) -> bool {
+    with_waiting_intro(|i| !i.missing(log).is_empty()).unwrap_or(false)
+}
+
+/// The missions that talking to `npc` gives the played character by starting
+/// their story over. An intro that was only left part way gives none, as the
+/// log still has its missions.
+pub(crate) fn missions_of_intro(npc: &str, log: &sim::quests::Log) -> Vec<u64> {
+    with_waiting_intro(|i| (i.npc == npc).then(|| i.missing(log)))
+        .flatten()
+        .unwrap_or_default()
+}
+
 /// Opens `intro`'s conversation with its NPC from the intro's own start
-/// node.
+/// node, with its missions in the quest log. The player can have given them up
+/// since the character was made. It opens there even if what an earlier try
+/// left in the log rules the start out.
 fn open_intro(
     game: &mut Game,
     intro: &Intro,
     install: Option<&tor_vfs::Install>,
     catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) {
-    viewer_talk::open_npc_conversation_with(
+    intro.set_log(&mut game.world.quests);
+    viewer_talk::open_npc_conversation_at(
         game,
         &intro.npc,
-        Some(&intro.conversation),
+        &intro.conversation,
+        intro.node,
         install,
         catalog,
     );
@@ -854,12 +942,7 @@ pub(crate) fn reopen_intro(
     install: Option<&tor_vfs::Install>,
     catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) -> bool {
-    let Some(intro) = INTRO
-        .lock()
-        .ok()
-        .and_then(|i| i.clone())
-        .filter(|i| i.npc == npc && i.toon == current_toon())
-    else {
+    let Some(intro) = with_waiting_intro(Intro::clone).filter(|i| i.npc == npc) else {
         return false;
     };
     open_intro(game, &intro, install, catalog);
@@ -870,14 +953,7 @@ pub(crate) fn reopen_intro(
 /// Returns true when the given NPC currently holds a pending story intro
 /// conversation waiting to reopen when spoken to.
 pub(crate) fn has_pending_intro(npc_name: &str) -> bool {
-    INTRO
-        .lock()
-        .ok()
-        .and_then(|i| {
-            i.as_ref()
-                .map(|intro| intro.npc == npc_name && intro.toon == current_toon())
-        })
-        .unwrap_or(false)
+    with_waiting_intro(|i| i.npc == npc_name).unwrap_or(false)
 }
 
 /// Deferred Hydra hooks and actions queued during a conversation to flush
@@ -2359,6 +2435,42 @@ mod tests {
             Some("You failed the mission Dead Pulse.")
         );
         assert_eq!(line(Note::Ended { quest: 8 }), None);
+    }
+
+    #[test]
+    fn an_intro_left_part_way_gives_back_a_mission_given_up_since() {
+        let _intro = INTRO_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let intro = Intro {
+            toon: None,
+            npc: "overseer".into(),
+            conversation: "cnv.test.overseer".into(),
+            node: 1,
+            held: vec![(1, 2), (2, 1)],
+            clears: vec![],
+        };
+        let mut log = sim::quests::Log::default();
+        for quest in [1, 2, 3] {
+            log.take(quest);
+        }
+        log.set_step(1, 4);
+        offer_intro(intro.clone());
+        assert!(has_pending_intro("overseer"));
+        assert!(!has_pending_intro("someone else"));
+        // The log still has both, as the intro was only left.
+        assert!(!intro_starts_over(&log));
+        assert!(missions_of_intro("overseer", &log).is_empty());
+        let before = log.clone();
+        intro.set_log(&mut log);
+        assert_eq!(log, before);
+
+        log.abandon(1);
+        assert!(intro_starts_over(&log));
+        assert_eq!(missions_of_intro("overseer", &log), [1]);
+        intro.set_log(&mut log);
+        assert_eq!(log.step(1), Some(2), "back at the step it starts from");
+        assert_eq!((log.step(2), log.step(3)), (Some(1), Some(1)));
+        forget_intro();
+        assert!(!has_pending_intro("overseer"));
     }
 
     #[test]

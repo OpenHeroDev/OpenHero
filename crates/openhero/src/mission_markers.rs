@@ -364,7 +364,8 @@ impl PhasingReport {
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
 /// Re-evaluates when the quest log, the companions, the player's level, the
-/// NPC/foe/alias counts, or `PhaseState::dirty_epoch` change. The effects on
+/// NPC/foe/alias counts, `PhaseState::dirty_epoch` or who stays in sight to
+/// give a mission back ([`crate::map_givers`]) change. The effects on
 /// the player count too if a condition here looked at them the last time.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase_visibility(
@@ -399,6 +400,7 @@ pub(crate) fn sync_phase_visibility(
     >,
     aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
     cutscene: Option<Res<viewer::state::CutsceneState>>,
+    givers: Option<Res<crate::map_givers::MissionGivers>>,
     mut last: Local<Option<(sim::quests::Log, usize, usize, usize, u64, u64)>>,
     mut scratch: Local<(
         HashSet<String>,
@@ -459,6 +461,8 @@ pub(crate) fn sync_phase_visibility(
         }
     };
     comp_fp = (comp_fp ^ looked).wrapping_mul(0x0000_0100_0000_01b3);
+    let stays_changed = givers.as_deref().map_or(0, |m| m.stays_changed());
+    comp_fp = (comp_fp ^ stays_changed).wrapping_mul(0x0000_0100_0000_01b3);
     let same = last.as_ref().is_some_and(|(log, n, f, a, epoch, cfp)| {
         *log == g.world.quests
             && *n == g.npcs.len()
@@ -483,7 +487,7 @@ pub(crate) fn sync_phase_visibility(
                 (*epoch != dirty_epoch, "a script or an object"),
                 (
                     *rest != comp_fp,
-                    "the companions, the objects, the level or the effects",
+                    "the companions, the objects, the level, the effects or a mission giver",
                 ),
             ]
         });
@@ -550,7 +554,11 @@ pub(crate) fn sync_phase_visibility(
                 player_class: pctx.player_class.as_deref(),
                 unlocked_contacts: &pctx.unlocked_contacts,
                 quest_steps: &quest_step_refs,
-                missions_phase: missions.phase(&npc.record, &log),
+                missions_phase: if givers.as_deref().is_some_and(|m| m.stays(&npc.record)) {
+                    Some(true)
+                } else {
+                    missions.phase(&npc.record, &log)
+                },
                 default_visible: true,
                 place: Some(npc.position),
                 now_ms,

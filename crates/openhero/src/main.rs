@@ -224,6 +224,8 @@ mod companions;
 mod config;
 mod dynamic_resolution;
 #[cfg(feature = "flash_hud")]
+mod first_mission;
+#[cfg(feature = "flash_hud")]
 mod flash;
 mod graphics;
 mod harness;
@@ -1189,6 +1191,13 @@ fn main() {
         )
         .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World))
         .add_systems(Update, mission_markers::arrive_on_pages.after(sync))
+        .add_systems(
+            Update,
+            first_mission::offer_first_mission
+                .after(story::story_shots)
+                .before(map_givers::update_mission_givers)
+                .in_set(Stage::Input),
+        )
         .add_systems(
             Update,
             (experience::find_rest_area, experience::rest)

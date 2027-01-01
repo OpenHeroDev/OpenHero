@@ -1536,9 +1536,12 @@ pub fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
 }
 
 /// Whether `n` has something to say or to sell, and stands there to do it.
-/// One a mission's step has phased out isn't there to talk to.
+/// One a mission's step has phased out isn't there to talk to. Who plays the
+/// story's intro need not have a conversation of their own.
 fn talks_or_trades(g: &Game, n: &Npc) -> bool {
-    (n.conversation.is_some() || !n.vendor_packages.is_empty())
+    (n.conversation.is_some()
+        || !n.vendor_packages.is_empty()
+        || (openhero_state::hooks().has_pending_intro)(&n.name))
         && !n.phased_out
         && !fought_homes(g).any(|(spawner, home)| spawner == n.record && home == n.position)
 }
@@ -9681,6 +9684,31 @@ mod respawn_tests {
         let taken = take_vendor_open().expect("queued vendor");
         assert_eq!(taken.record, vendor.record);
         assert!(take_vendor_open().is_none());
+    }
+
+    #[test]
+    fn who_plays_a_waiting_intro_is_talked_to_without_a_conversation_of_their_own() {
+        // Every other test sees the same hooks as before.
+        openhero_state::register_hooks(openhero_state::OpenHeroHooks {
+            has_pending_intro: |npc| npc == "plays_the_test_intro",
+            ..Default::default()
+        });
+        let mut g = crate::new_game(false);
+        let pos = g.world.unit(PLAYER).expect("player").position;
+        let npc = |name: &str| Npc {
+            name: name.into(),
+            record: format!("spn.test.{name}"),
+            position: [pos[0] + 100, pos[1], pos[2]],
+            conversation: None,
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        };
+        g.npcs = vec![npc("says_nothing"), npc("plays_the_test_intro")];
+        assert_eq!(near_npc_index(&g), Some(1));
+        g.npcs[1].phased_out = true;
+        assert_eq!(near_npc_index(&g), None);
     }
 
     #[test]
