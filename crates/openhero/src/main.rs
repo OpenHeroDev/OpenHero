@@ -229,7 +229,6 @@ mod dynamic_resolution;
 mod first_mission;
 #[cfg(feature = "flash_hud")]
 mod flash;
-mod frame_report;
 mod freed_memory;
 mod graphics;
 mod harness;
@@ -583,6 +582,7 @@ fn main() {
     .add_plugins(viewer::crash::DeviceLostPlugin)
     .add_plugins(stall_probe::StallProbePlugin)
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
+    .add_plugins(viewer::shader_threads::ShaderThreadsPlugin)
     .add_plugins(viewer::piece_ready::PieceReadyPlugin)
     .add_plugins(viewer::piece_watch::PieceWatchPlugin)
     .add_plugins(viewer::look_swap::LookSwapPlugin)
