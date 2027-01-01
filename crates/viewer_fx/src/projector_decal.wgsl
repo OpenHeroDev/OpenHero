@@ -143,6 +143,15 @@ fn angle_term(angle: vec4<f32>, nz: f32) -> f32 {
     return clamp((nz - angle.z) / span, 0.0, 1.0);
 }
 
+// The brightness of a linear colour as the game stores it. The game tests
+// stored colours against 1/128, which is almost black. The same number on linear
+// light is about a tenth of full brightness on the screen, and testing against
+// it cuts the soft edge off a faint glow.
+fn stored_luma(linear_rgb: vec3<f32>) -> f32 {
+    let stored = pow(max(linear_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return dot(stored, vec3<f32>(0.299, 0.587, 0.114));
+}
+
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
@@ -284,8 +293,7 @@ fn fragment(
     }
 
     if clip_on_luma {
-        let luma = out.color.r * 0.299 + out.color.g * 0.587 + out.color.b * 0.114;
-        if luma < 0.0078125 {
+        if stored_luma(out.color.rgb) < 0.0078125 {
             discard;
         }
     } else {

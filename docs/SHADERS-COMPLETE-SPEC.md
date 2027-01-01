@@ -523,6 +523,14 @@ fog_atten = 1 - saturate(fog_amount * 0.75)
 out = colour * fog_atten
 ```
 
+The discard depends on the blending of the particle:
+
+- **Alpha blending:** the shader discards a pixel whose `tex.a * vertex_alpha * fade` is below `1/128`.
+- **Additive with source alpha:** the shader discards a pixel whose `tex.a * vertex_alpha` is below `1/128`, and a pixel whose colour has a luminance below `1/128`. The luminance is `dot(colour, (0.299, 0.587, 0.114))`, without the alpha and before the fade.
+- **Additive without source alpha:** the shader discards a pixel whose `colour * fade` has a luminance below `1/128`. It does not test the alpha.
+
+The colours in these tests are stored (gamma encoded) values. A renderer that works in linear light must encode the colour before it tests the luminance. Otherwise the threshold is about a tenth of full brightness on the screen, and faint glows lose their soft edges.
+
 The soft-particle fade removes the hard intersection between the particle and scene geometry. The fade is disabled beyond 150 to 190 metres.
 
 The vertex stage runs one preset. It turns `SoftParticleParams.x` into a boolean that selects whether the particle depth is written from the ordinary projection or from the unmanipulated projection.

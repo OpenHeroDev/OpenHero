@@ -1447,3 +1447,32 @@ fn character_palette_shaders_validate() {
         }
     }
 }
+
+/// The game discards additive pixels by the brightness of their stored colour.
+/// Testing the linear colour cut the light shafts under a holocall into hard
+/// shapes.
+#[test]
+fn additive_discards_test_the_stored_brightness() {
+    for (name, wgsl) in [
+        (
+            "soft_particle",
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+        ),
+        (
+            "projector_decal",
+            include_str!("../../viewer_fx/src/projector_decal.wgsl"),
+        ),
+        (
+            "saber_blade",
+            include_str!("../../viewer_fx/src/saber_blade.wgsl"),
+        ),
+    ] {
+        assert!(wgsl.contains("vec3<f32>(1.0 / 2.2)"), "{name}");
+        assert!(
+            wgsl.contains("stored_luma(out.color.rgb) < 0.0078125")
+                || wgsl.contains("stored_luma(rgb) < 0.0078125"),
+            "{name}"
+        );
+        assert!(!wgsl.contains("luma < 0.0078125"), "{name}");
+    }
+}
