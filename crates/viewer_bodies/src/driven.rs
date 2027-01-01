@@ -832,9 +832,13 @@ pub enum Ask {
         ability: play::AbilityId,
         perfect: bool,
     },
-    /// The weapons meet in a blocked melee blow. It makes the clash and the
-    /// sparks ([`take_block_contacts`]) and moves no body.
-    BlockContact { by: EntityId, perfect: bool },
+    /// The weapons are about to meet in a blocked melee blow. They are followed
+    /// from now on ([`take_block_contacts`]), and no body moves for it.
+    BlockContact {
+        by: EntityId,
+        perfect: bool,
+        reels: bool,
+    },
     /// Timed 500 ms Roll Dodge. It follows the dodge rule.
     RollDodge { dir: [i32; 2], duration_secs: f32 },
     /// Quick hilt-shove / pommel bash. It follows the bash rule.
@@ -852,6 +856,29 @@ pub use swtor_physics::driver::{HIT_DELAY, Wait};
 /// The fight's asks this frame, by body, each with how long it waits.
 #[derive(Resource, Default)]
 pub struct Asks(pub Vec<(EntityId, Ask, Wait<EntityId>)>);
+
+impl Asks {
+    /// Lets the answer to a blocked melee blow wait for the weapons to meet. That
+    /// is the clash, and after a Perfect Block also the short stop of both bodies
+    /// and the stagger of the attacker. Whoever shows the contact asks for these
+    /// ([`BlockContact::answers`]).
+    pub fn wait_for_contact(&mut self, by: EntityId, on: EntityId, perfect: bool) {
+        let mut reels = false;
+        self.0.retain(|(who, ask, wait)| {
+            if !perfect || *wait != Wait::Strike(by) {
+                return true;
+            }
+            let staggers = *who == by && matches!(ask, Ask::Stagger);
+            reels |= staggers;
+            !staggers && !matches!(ask, Ask::Hitstop(_))
+        });
+        self.0.push((
+            on,
+            Ask::BlockContact { by, perfect, reels },
+            Wait::Before(by, CONTACT_EARLY_SECS),
+        ));
+    }
+}
 
 /// An attachment anchor on a weapon hilt (such as `fx_saber`) that drives
 /// the weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on draw and stow.
@@ -1134,35 +1161,72 @@ pub fn take_script_actions() -> Vec<ScriptAction> {
     std::mem::take(&mut *SCRIPT_ACTIONS.lock().unwrap())
 }
 
-/// A blocked melee blow whose weapons meet now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How long before a blocked blow lands its weapons are followed, in seconds.
+pub const CONTACT_EARLY_SECS: f32 = 0.15;
+
+/// A blocked melee blow whose weapons are about to meet, or have met.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockContact {
     /// Who blocks.
     pub on: EntityId,
     /// Who strikes.
     pub by: EntityId,
     pub perfect: bool,
+    /// Whether the attacker staggers from it.
+    pub reels: bool,
+    /// Where the weapons met, when they came near each other.
+    pub at: Option<Vec3>,
 }
 
-/// The blocked blows whose weapons have met since somebody last looked.
+impl BlockContact {
+    /// What the contact asks of the two bodies.
+    pub fn answers(&self, asks: &mut Asks) {
+        if !self.reels {
+            return;
+        }
+        let now = Wait::Seconds(0.0);
+        let stop = Ask::Hitstop(crate::action_anim::HITSTOP_DURATION_SECS);
+        asks.0.extend([
+            (self.on, stop, now),
+            (self.by, stop, now),
+            (self.by, Ask::Stagger, now),
+        ]);
+    }
+}
+
+/// The blocked blows whose weapons are about to meet.
 static BLOCK_CONTACTS: std::sync::Mutex<Vec<BlockContact>> = std::sync::Mutex::new(Vec::new());
+/// The blocked blows whose weapons have met since somebody last looked.
+static BLADES_MET: std::sync::Mutex<Vec<BlockContact>> = std::sync::Mutex::new(Vec::new());
 
 /// Notes the blocked blows among the asks that are due.
 pub(crate) fn note_block_contacts(asked: &[(EntityId, Ask)]) {
     let contacts = asked.iter().filter_map(|(on, ask)| match *ask {
-        Ask::BlockContact { by, perfect } => Some(BlockContact {
+        Ask::BlockContact { by, perfect, reels } => Some(BlockContact {
             on: *on,
             by,
             perfect,
+            reels,
+            at: None,
         }),
         _ => None,
     });
     BLOCK_CONTACTS.lock().unwrap().extend(contacts);
 }
 
-/// Takes the blocked blows whose weapons have met since the last call.
+/// Takes the blocked blows whose weapons are about to meet.
 pub fn take_block_contacts() -> Vec<BlockContact> {
     std::mem::take(&mut *BLOCK_CONTACTS.lock().unwrap())
+}
+
+/// Notes that the weapons of a blocked blow have met.
+pub fn note_blades_met(contact: BlockContact) {
+    BLADES_MET.lock().unwrap().push(contact);
+}
+
+/// Takes the blocked blows whose weapons have met since the last call.
+pub fn take_blades_met() -> Vec<BlockContact> {
+    std::mem::take(&mut *BLADES_MET.lock().unwrap())
 }
 
 /// An action an appearance script asked the target to play: a defence
@@ -1919,6 +1983,24 @@ mod tests {
         assert_eq!(wait(on, stagger), Wait::Seconds(0.0));
         let stop = |ask: &Ask| matches!(ask, Ask::Hitstop(_));
         assert_eq!(wait(on, stop), Wait::Strike(by));
+
+        // The contact takes these over, and leaves the stagger of somebody else.
+        asks.wait_for_contact(by, on, true);
+        let count =
+            |asks: &Asks, of: fn(&Ask) -> bool| asks.0.iter().filter(|(_, ask, _)| of(ask)).count();
+        assert_eq!((count(&asks, stop), count(&asks, stagger)), (0, 1));
+        let reels = |ask: &Ask| matches!(ask, Ask::BlockContact { reels: true, .. });
+        assert_eq!(count(&asks, reels), 1);
+        let mut answers = Asks::default();
+        BlockContact {
+            on,
+            by,
+            perfect: true,
+            reels: true,
+            at: None,
+        }
+        .answers(&mut answers);
+        assert_eq!((count(&answers, stop), count(&answers, stagger)), (2, 1));
     }
 
     #[test]

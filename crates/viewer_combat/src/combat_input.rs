@@ -4769,8 +4769,9 @@ pub fn show_block_contacts(
     game: Option<ResMut<Game>>,
     mut sounds: ResMut<driven::CombatSoundQueue>,
     mut sparks: ResMut<viewer_bodies::fx::ActionFxQueue>,
+    mut asks: ResMut<driven::Asks>,
 ) {
-    let contacts = driven::take_block_contacts();
+    let contacts = driven::take_blades_met();
     if contacts.is_empty() {
         return;
     }
@@ -4778,9 +4779,11 @@ pub fn show_block_contacts(
         return;
     };
     for contact in contacts {
-        let Some(pos) = game.world.unit(contact.on).map(|u| to_bevy(u.position)) else {
+        contact.answers(&mut asks);
+        let Some(stands) = game.world.unit(contact.on).map(|u| to_bevy(u.position)) else {
             continue;
         };
+        let pos = contact.at.unwrap_or(stands);
         let cue = if contact.perfect {
             openhero_state::ActionSoundCue::PerfectBlockChime
         } else {
@@ -4793,6 +4796,7 @@ pub fn show_block_contacts(
                 defender: contact.on,
                 attacker: contact.by,
                 perfect: contact.perfect,
+                at: contact.at,
             });
         if contact.perfect && contact.on == PLAYER {
             let tuned = viewer::tune::ActionMode::current();
@@ -7348,12 +7352,8 @@ pub fn step(
             Event::Blocked {
                 by, on, perfect, ..
             } if clashes_later(&g.world, e) && !held.iter().any(|h| h.holds_event(at)) => {
-                // `show_block_contacts` goes on when the swing lands.
-                asks.0.push((
-                    on,
-                    driven::Ask::BlockContact { by, perfect },
-                    driven::Wait::Strike(by),
-                ));
+                // `show_block_contacts` goes on when the weapons meet.
+                asks.wait_for_contact(by, on, perfect);
             }
             Event::Blocked {
                 on,

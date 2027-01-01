@@ -288,7 +288,7 @@ pub struct Held<'w, 's> {
 }
 
 impl Held<'_, '_> {
-    fn body(&self, id: EntityId) -> Option<(Entity, &SkinnedBody)> {
+    pub(super) fn body(&self, id: EntityId) -> Option<(Entity, &SkinnedBody)> {
         self.bodies
             .iter()
             .find(|(_, own, _)| own.0 == id)
@@ -298,7 +298,7 @@ impl Held<'_, '_> {
     /// The blades in the hand `left`, or in both hands when it is not known or
     /// empty. Each goes from the hand to its tip. A lit lightsaber is its light,
     /// and any other weapon is the long side of its model.
-    fn blades(&self, body: &SkinnedBody, left: Option<bool>) -> Vec<(Vec3, Vec3)> {
+    pub(super) fn blades(&self, body: &SkinnedBody, left: Option<bool>) -> Vec<(Vec3, Vec3)> {
         let hand = |left: bool| {
             let bones = &body.set.compiled;
             let bone = if left {

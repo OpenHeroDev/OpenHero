@@ -10,6 +10,7 @@ mod appearance;
 mod attach;
 mod blade;
 mod blade_ready;
+mod clash;
 mod contact;
 mod cover_fx;
 mod free_shot;
@@ -41,6 +42,7 @@ pub use appearance::{
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use blade::{RoundBlades, SaberBladeMaterial, round_blades};
 pub use blade_ready::{ReadyBlades, ReadyShape, ready_blades};
+pub use clash::meet_blades;
 pub use contact::{OnSkin, place_on_skin};
 pub use cover_fx::cue_cover_effects;
 pub use graph::{

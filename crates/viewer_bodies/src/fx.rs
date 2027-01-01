@@ -516,12 +516,14 @@ pub enum ActionTelegraphKind {
 }
 
 /// A queued effect trigger of the fight, drained each frame by `viewer_fx`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ActionFxTrigger {
     BlockSparks {
         defender: EntityId,
         attacker: EntityId,
         perfect: bool,
+        /// Where the weapons met. `None` is ahead of the defender's hand.
+        at: Option<Vec3>,
     },
     StartTelegraph {
         who: EntityId,
@@ -592,6 +594,7 @@ pub fn push_action_fx_events(events: &[sim::Event], rules: sim::Rules, queue: &m
                     defender: on,
                     attacker: by,
                     perfect,
+                    at: None,
                 });
             }
             sim::Event::Telegraph {

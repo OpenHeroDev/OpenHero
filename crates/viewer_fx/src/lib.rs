@@ -126,6 +126,7 @@ impl Plugin for FxPlugin {
                     fx::ready_blades.before(fx::step_fx_instances),
                     skin_hit::find_sight.before(fx::step_fx_instances),
                     fx::place_on_skin.before(fx::step_fx_instances),
+                    fx::meet_blades,
                     (
                         fx::step_fx_instances,
                         fx::keep_apart,
