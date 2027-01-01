@@ -100,6 +100,15 @@ pub const CATEGORY: u64 = 0x4000_0035_0898_6660;
 /// The quest's codex entry, as a codex id (`qstMissionIcon`).
 pub const ICON: u64 = 0x4000_0029_e459_61b0;
 pub const HIDDEN: u64 = 0x4000_0003_bdd6_f0f3;
+/// The quest's category tags (`qstCategoryTags`), as map keys. Some of them
+/// pick the icon the quest is shown with ([`MarkerKind::from_tags`]).
+pub const CATEGORY_TAGS: u64 = 0x4000_010f_65a8_b3c0;
+const TAG_STORY: i64 = -556_910_077_717_145_926;
+const TAG_REPEATABLE: i64 = -7_504_336_769_529_289_130;
+const TAG_EXPLORATION: i64 = 2_008_055_252_524_652_482;
+const TAG_PVP: i64 = -9_183_069_649_482_714_247;
+const TAG_ONBOARDING: i64 = 189_413_330_612_026_632;
+const TAG_WORLD_ARC: i64 = 6_832_333_347_571_666_197;
 /// What the character must have done to be given the quest, compiled the
 /// way a conversation's condition is ([`crate::cnv::eval_condition`]):
 /// A New Master asks for Slaying the Beast's [`QUEST_TERM_COMPLETED`].
@@ -308,6 +317,50 @@ pub struct Step {
     pub hydra_on_increment: Option<HydraScriptRef>,
 }
 
+/// The kind of icon a mission is shown with, over its giver's head and on the
+/// map. The game goes by the mission's category tags, not by whether it
+/// belongs to a class story or can be repeated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MarkerKind {
+    #[default]
+    Standard,
+    Story,
+    Repeatable,
+    Exploration,
+    Pvp,
+    Onboarding,
+    WorldArc,
+}
+
+impl MarkerKind {
+    /// The kind a quest's category tags give it. With several of these tags,
+    /// the first in this order counts.
+    pub fn from_tags(tags: &[i64]) -> MarkerKind {
+        [
+            (TAG_STORY, MarkerKind::Story),
+            (TAG_REPEATABLE, MarkerKind::Repeatable),
+            (TAG_EXPLORATION, MarkerKind::Exploration),
+            (TAG_PVP, MarkerKind::Pvp),
+            (TAG_ONBOARDING, MarkerKind::Onboarding),
+            (TAG_WORLD_ARC, MarkerKind::WorldArc),
+        ]
+        .into_iter()
+        .find(|(tag, _)| tags.contains(tag))
+        .map_or(MarkerKind::Standard, |(_, kind)| kind)
+    }
+
+    /// The kind to show for a character with a mission of this kind and one of
+    /// kind `other`. A story mission wins, and any special kind wins over the
+    /// standard one.
+    pub fn or(self, other: MarkerKind) -> MarkerKind {
+        if self == MarkerKind::Standard || other == MarkerKind::Story {
+            other
+        } else {
+            self
+        }
+    }
+}
+
 /// One of a quest's item variables ([`ITEM_VARIABLES`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QuestItem {
@@ -348,6 +401,8 @@ pub struct Quest {
     pub category: Option<u64>,
     pub icon: Option<String>,
     pub hidden: bool,
+    /// The icon its category tags give it ([`CATEGORY_TAGS`]).
+    pub marker: MarkerKind,
     pub branches: Vec<Branch>,
     /// Internal branch ID to branch number mapping (`qstBranchIdToBranchNumber`).
     pub branch_id_map: Vec<(i64, i64)>,
@@ -719,6 +774,13 @@ pub fn read(fields: &Fields) -> Option<Quest> {
         category: string_id(get(&fields.fields, CATEGORY)),
         icon: text(get(&fields.fields, ICON)),
         hidden: flag(get(&fields.fields, HIDDEN)),
+        marker: match get(&fields.fields, CATEGORY_TAGS) {
+            Some(Value::Map(entries)) => {
+                let tags: Vec<i64> = entries.iter().filter_map(|(k, _)| int(Some(k))).collect();
+                MarkerKind::from_tags(&tags)
+            }
+            _ => MarkerKind::Standard,
+        },
         branches,
         branch_id_map,
         variables,
@@ -821,6 +883,41 @@ mod tests {
                 ),
             ],
         }
+    }
+
+    #[test]
+    fn category_tags_pick_the_icon() {
+        assert_eq!(read(&quest()).unwrap().marker, MarkerKind::Standard);
+        let tagged = |tags: &[i64]| {
+            let mut fields = quest();
+            let tags = tags.iter().map(|t| (Value::Int(*t), Value::Bool(true)));
+            fields
+                .fields
+                .push(f(CATEGORY_TAGS, Value::Map(tags.collect())));
+            read(&fields).unwrap().marker
+        };
+        // A tag without an icon of its own leaves the standard one.
+        assert_eq!(tagged(&[3_465_947_290_801_567_056]), MarkerKind::Standard);
+        assert_eq!(
+            tagged(&[3_739_806_813_211_293_751, TAG_STORY]),
+            MarkerKind::Story
+        );
+        assert_eq!(
+            tagged(&[1_458_754_606_880_826_505, TAG_REPEATABLE]),
+            MarkerKind::Repeatable
+        );
+        assert_eq!(tagged(&[TAG_EXPLORATION]), MarkerKind::Exploration);
+        assert_eq!(tagged(&[TAG_WORLD_ARC, TAG_PVP]), MarkerKind::Pvp);
+    }
+
+    #[test]
+    fn a_story_mission_wins_the_icon() {
+        use MarkerKind::*;
+        assert_eq!(Standard.or(Repeatable), Repeatable);
+        assert_eq!(Repeatable.or(Standard), Repeatable);
+        assert_eq!(Repeatable.or(Exploration), Repeatable);
+        assert_eq!(Repeatable.or(Story), Story);
+        assert_eq!(Story.or(Repeatable), Story);
     }
 
     #[test]

@@ -1398,6 +1398,10 @@ pub enum Wait<K> {
     /// starts. When the attacker plays no clip with that event, the ask
     /// waits [`HIT_DELAY`] instead.
     Strike(K),
+    /// Until this many seconds before the blow of the attacker's clip lands,
+    /// for a movement of the target that has to meet the blow. A blow that
+    /// lands sooner than that lets the ask go at once.
+    Before(K, f32),
 }
 
 /// Asks waiting for their time, counted down a frame at a time.
@@ -1441,6 +1445,10 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
                 *wait = Wait::Seconds(lands(&by));
                 true
             }
+            Wait::Before(by, lead) if *seen => {
+                *wait = Wait::Seconds(lands(&by) - lead);
+                true
+            }
             _ => true,
         });
         self.waiting.extend(
@@ -1449,7 +1457,7 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
         );
         self.waiting
             .retain_mut(|(who, ask, wait, seen)| match wait {
-                Wait::Strike(_) => {
+                Wait::Strike(_) | Wait::Before(..) => {
                     *seen = true;
                     true
                 }
@@ -1875,6 +1883,27 @@ mod tests {
         }
         assert_eq!(due, vec![(2, "hurt")]);
         assert!((waited - 0.272f32).abs() < 0.02, "{waited}");
+    }
+
+    #[test]
+    fn a_block_starts_ahead_of_the_blow_it_meets() {
+        // How long a block with a lead of 0.3 s waits for a blow at `lands`.
+        let wait = |lands: f32| {
+            let mut pending: Pending<u32, &str> = Pending::default();
+            let new = vec![(2, "block", Wait::Before(1, 0.3))];
+            assert!(pending.due(new, 0.016).is_empty());
+            pending.strike(1, Some(lands));
+            let mut frames = 0;
+            while pending.due(Vec::new(), 0.016).is_empty() {
+                frames += 1;
+                assert!(frames < 100);
+            }
+            frames as f32 * 0.016
+        };
+        assert!((wait(0.7) - 0.4).abs() < 0.02);
+        // A quick blow does not wait at all.
+        assert_eq!(wait(0.3), 0.0);
+        assert_eq!(wait(0.2), 0.0);
     }
 
     #[test]

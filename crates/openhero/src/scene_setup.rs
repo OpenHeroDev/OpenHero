@@ -177,6 +177,7 @@ pub(crate) fn sync_shadow_settings(
             Entity,
             Has<bevy::core_pipeline::prepass::DepthPrepass>,
             Has<viewer::swtor_dof::SwtorDepthOfField>,
+            Has<viewer::hologram::HologramComposite>,
         ),
         With<MainCamera>,
     >,
@@ -234,12 +235,13 @@ pub(crate) fn sync_shadow_settings(
     // DLSS and ambient occlusion read the depth prepass, so it stays on while
     // either runs, even at the lowest shadow quality. Shoreline foam finds the
     // water's edge with it. Depth of field needs it only while a conversation
-    // or a character screen is filmed.
+    // or a character screen is filmed, and a hologram needs it to be hidden by
+    // what stands in front of it.
     let need_prepass = (!force_disable_prepass && (tier >= 1 || graphics.shoreline_foam))
         || crate::graphics::dlss_active(graphics)
         || graphics.ambient_occlusion_active();
-    for (cam_ent, has_prepass, has_focus) in &main_cam {
-        let need_prepass = need_prepass || has_focus;
+    for (cam_ent, has_prepass, has_focus, has_hologram) in &main_cam {
+        let need_prepass = need_prepass || has_focus || has_hologram;
         if need_prepass && !has_prepass {
             commands
                 .entity(cam_ent)

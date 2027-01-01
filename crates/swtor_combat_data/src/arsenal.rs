@@ -1387,6 +1387,37 @@ pub fn self_help(a: &Ability) -> bool {
             || !a.heal.is_empty())
 }
 
+/// Whether an ability runs an event of a script (`ExecuteHydraHook`). Some of
+/// an enemy's abilities do nothing else, such as Lieutenant Ironfist's call for
+/// helpers.
+pub fn runs_script(a: &Ability) -> bool {
+    a.effect_records
+        .iter()
+        .flat_map(|(_, _, r)| r.actions())
+        .any(|(_, x)| x.kind == fmt_swtor::gom::effect::ACTION_EXECUTE_HYDRA_HOOK)
+}
+
+/// The health percentage its user must have fallen to before an ability can be
+/// used, from the health its record number 0 asks of the user. That record
+/// holds the ability's own conditions. 0 stands for no limit.
+pub fn own_health_limit(a: &Ability) -> u32 {
+    use fmt_swtor::gom::effect;
+    // 2 is "less than" and 5 is "at most". A record without one means 2.
+    a.effect_records
+        .iter()
+        .filter(|(n, _, _)| *n == 0)
+        .flat_map(|(_, _, r)| r.subs.iter())
+        .flat_map(|s| s.checks.iter())
+        .filter(|c| {
+            c.kind == effect::COND_IF_HEALTH
+                && c.actor == Some(effect::ACTOR_CASTER)
+                && !c.negated
+                && matches!(c.comparison.unwrap_or(2), 2 | 5)
+        })
+        .find_map(|c| c.per_mille)
+        .map_or(0, |p| (p / 10).clamp(0, 100) as u32)
+}
+
 /// The health percentage at which an enemy starts using a guard or a heal
 /// whose package entry sets no threshold. This is our choice.
 pub const NPC_SELF_HELP_THRESHOLD: u32 = 70;
@@ -1705,7 +1736,7 @@ fn npc_fight_up_to(
     read.sort_by_key(|(a, e)| (-e.priority.unwrap_or(0), e.chance_weight(), a.name.clone()));
     let npc_toughness = record.toughness.unwrap_or(3);
     for (a, entry) in read.iter().filter(|(a, entry)| {
-        (loadout::strikes(a) || (self_help(a) && !a.numbers.passive))
+        (loadout::strikes(a) || ((self_help(a) || runs_script(a)) && !a.numbers.passive))
             && entry
                 .required_toughness
                 .is_none_or(|req| npc_toughness >= req)
@@ -1719,8 +1750,11 @@ fn npc_fight_up_to(
                 out.priorities.push(entry.priority.unwrap_or(0));
                 // A guard or a heal with no threshold of its own waits until
                 // the enemy is hurt, so it is not spent at the pull.
+                // One that only runs a script's event waits for the health its
+                // own record asks for.
                 let threshold = match threshold_of(entry) {
-                    0 if !loadout::strikes(a) => NPC_SELF_HELP_THRESHOLD,
+                    0 if !loadout::strikes(a) && self_help(a) => NPC_SELF_HELP_THRESHOLD,
+                    0 if !loadout::strikes(a) => own_health_limit(a),
                     t => t,
                 };
                 out.thresholds.push(threshold);
@@ -2294,6 +2328,127 @@ mod tests {
             Some(&slots),
         );
         assert!(!has(&low, "abl.agent.skill.utility.advanced_cloaking"));
+    }
+
+    /// The health an ability's own record asks of its user.
+    #[test]
+    fn an_ability_that_calls_for_helpers_waits_for_its_own_health() {
+        use fmt_swtor::gom::effect::{self, Condition, EffectRecord, SubEffect};
+        use fmt_swtor::gom::known::Action;
+        let health = |actor, comparison| Condition {
+            kind: effect::COND_IF_HEALTH,
+            actor: Some(actor),
+            comparison: Some(comparison),
+            per_mille: Some(600),
+            ..Condition::default()
+        };
+        let of = |checks: Vec<Condition>| {
+            let mut a = Ability::from_record("abl.test.call", &ability_fields(vec![]));
+            let gate = EffectRecord {
+                subs: vec![SubEffect {
+                    checks,
+                    ..SubEffect::default()
+                }],
+                ..EffectRecord::default()
+            };
+            let runs = EffectRecord {
+                subs: vec![SubEffect {
+                    actions: vec![Action {
+                        kind: effect::ACTION_EXECUTE_HYDRA_HOOK,
+                        ..Action::default()
+                    }],
+                    ..SubEffect::default()
+                }],
+                ..EffectRecord::default()
+            };
+            a.effect_records = vec![
+                (0, "abl.test.call/0/0".into(), gate),
+                (1, "abl.test.call/1/1".into(), runs),
+            ];
+            a
+        };
+        let caster = effect::ACTOR_CASTER;
+        let calls = of(vec![health(caster, 5)]);
+        assert!(runs_script(&calls));
+        assert_eq!(own_health_limit(&calls), 60);
+        // Another actor's health, and a lower limit, set no such threshold.
+        assert_eq!(own_health_limit(&of(vec![health(caster + 1, 5)])), 0);
+        assert_eq!(own_health_limit(&of(vec![health(caster, 3)])), 0);
+        assert_eq!(own_health_limit(&of(vec![])), 0);
+    }
+
+    /// Lieutenant Ironfist fights with the abilities the game gives them, and
+    /// calls for helpers once, after losing enough health.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn live_ironfist_calls_for_helpers_when_hurt() {
+        use play::EntityId;
+        const CALL: &str = "abl.npc.ability.custom.boss.ironfist.logic.spawn_adds";
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let (tables, _) = crate::combat::Tables::read(&source);
+        let npc = source
+            .fields_by_name("npc.location.flashpoint.republic.act_one.capital.multi.ironfist")
+            .expect("Ironfist");
+        let fight = npc_fight(
+            &source,
+            &tables,
+            &Keys::default(),
+            &npc,
+            &Practice::default(),
+        );
+        let kit = &fight.kit;
+        let at = kit
+            .bar
+            .iter()
+            .position(|id| *id == play::rotation::ability(CALL))
+            .expect("the call for helpers is on the bar");
+        let limit = i64::from(kit.thresholds[at]);
+        println!("Ironfist calls for helpers at {limit}% health");
+        assert!((1..100).contains(&limit));
+
+        let (me, boss) = (EntityId(1), EntityId(2));
+        let mut w = sim::World::default();
+        w.abilities = kit.abilities.iter().map(|(d, _)| d.clone()).collect();
+        let player = sim::Unit::new(me, 1_000_000_000_000, [0, 0, 0], false);
+        let mut unit = sim::Unit::new(boss, 1_000_000, [0, 400, 0], true);
+        let mut brain = sim::ai::Brain::swtor(unit.position, kit.bar.clone(), 300, 3_000, None);
+        brain.chances = kit.chances.clone();
+        brain.priorities = kit.priorities.clone();
+        brain.thresholds = kit.thresholds.clone();
+        brain.target_thresholds = kit.target_thresholds.clone();
+        brain.attack_waves = kit.attack_waves.clone();
+        brain.add_threat(me, 1);
+        unit.brain = Some(brain);
+        w.units = vec![player, unit];
+        let mut calls_in_a_minute = |percent: i64| {
+            let mut calls = 0;
+            for _ in 0..60_000 / sim::TICK {
+                if let Some(u) = w.units.iter_mut().find(|u| u.id == boss) {
+                    u.hp = u.max_hp * percent / 100;
+                }
+                w.step(&[]);
+                calls += w
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        matches!(e, sim::Event::Hook { by, event, script: Some(_), .. }
+                            if *by == boss && event == "spawn_adds")
+                    })
+                    .count();
+            }
+            calls
+        };
+        assert_eq!(calls_in_a_minute(limit + 5), 0, "not while in good health");
+        assert_eq!(calls_in_a_minute(limit - 5), 1, "once when hurt");
+        assert_eq!(calls_in_a_minute(limit - 5), 0, "and never again");
     }
 
     #[test]

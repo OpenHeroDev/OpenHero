@@ -1756,6 +1756,253 @@ fn a_first_miss_ends_a_melee_flurry_but_not_a_burst() {
     }
 }
 
+/// A melee attack of three swings that lands one swing at a time.
+fn one_by_one() -> World {
+    let mut w = field(Rules::default());
+    w.units[0].one_swing_at_a_time = Some(DOUBLE);
+    change(&mut w, DOUBLE, |d| {
+        d.attack = Attack::Melee;
+        d.follow_ups = vec![1_000, 1_000];
+        d.off_hand.clear();
+    });
+    w
+}
+
+/// Steps until the next swing can land.
+fn until_ready(w: &mut World) {
+    for _ in 0..200 {
+        if w.next_swing_ready(ME) {
+            return;
+        }
+        w.step(&[]);
+    }
+    panic!("no swing became ready");
+}
+
+#[test]
+fn a_press_lands_one_swing_and_later_ones_the_rest() {
+    let mut w = one_by_one();
+    assert_eq!(landed(&uses(&mut w, DOUBLE)), 1);
+    assert!(w.has_waiting_swings(ME) && !w.next_swing_ready(ME));
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0, "too soon");
+    for left in [1, 0] {
+        until_ready(&mut w);
+        let events = go(&mut w, Intent::NextSwing);
+        assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+        assert_eq!(landed(&events), 1);
+        assert_eq!(w.has_waiting_swings(ME), left > 0);
+    }
+    assert_eq!(w.unit(FOE).unwrap().hp, 97_000, "all three swings");
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+}
+
+#[test]
+fn swings_nobody_asks_for_are_given_up() {
+    let mut w = one_by_one();
+    uses(&mut w, DOUBLE);
+    for _ in 0..200 {
+        w.step(&[]);
+    }
+    assert!(!w.has_waiting_swings(ME));
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+    assert_eq!(w.unit(FOE).unwrap().hp, 99_000);
+}
+
+#[test]
+fn a_target_out_of_reach_takes_no_later_swing() {
+    let mut w = one_by_one();
+    uses(&mut w, DOUBLE);
+    w.units[1].position[0] += 10_000;
+    until_ready(&mut w);
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+}
+
+#[test]
+fn every_swing_is_made_when_fewer_land() {
+    // The roll of the blows is random, so several worlds are tried.
+    let mut fewer = 0;
+    for seed in 0..12 {
+        let mut w = one_by_one();
+        for _ in 0..seed {
+            w.rng.next_u64();
+        }
+        change(&mut w, DOUBLE, |d| d.blows = Some((1, 3)));
+        let mut hits = landed(&uses(&mut w, DOUBLE));
+        for _ in 0..2 {
+            until_ready(&mut w);
+            let events = go(&mut w, Intent::NextSwing);
+            assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+            hits += landed(&events);
+        }
+        assert!(!w.has_waiting_swings(ME));
+        fewer += usize::from(hits < 3);
+    }
+    assert!(fewer > 0, "no attack rolled fewer blows");
+}
+
+#[test]
+fn an_attack_that_kills_or_misses_still_makes_its_swings() {
+    for kills in [true, false] {
+        let mut w = one_by_one();
+        if kills {
+            w.units[1].hp = 1;
+        } else {
+            w.units[1].stats.defence = 10_000;
+        }
+        uses(&mut w, DOUBLE);
+        for _ in 0..2 {
+            until_ready(&mut w);
+            let events = go(&mut w, Intent::NextSwing);
+            assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+            assert_eq!(landed(&events), 0);
+        }
+        assert!(!w.has_waiting_swings(ME));
+    }
+}
+
+#[test]
+fn a_later_swing_that_kills_is_a_death() {
+    // The second swing kills, then the third, then the off hand of the third.
+    for (hp, kills_at, off_hand) in [(1_500, 1, false), (2_500, 2, false), (3_050, 2, true)] {
+        let off = field(Rules::default())
+            .ability(DOUBLE)
+            .unwrap()
+            .off_hand
+            .clone();
+        assert!(!off.is_empty(), "the attack has an off hand");
+        // The off hand can miss, so several worlds are tried.
+        let killed = (0..40).any(|seed| {
+            let mut w = one_by_one();
+            w.rng = Rng(seed);
+            w.units[0].stats.accuracy = 2_000;
+            if off_hand {
+                change(&mut w, DOUBLE, |d| d.off_hand = off.clone());
+            }
+            w.units[1].hp = hp;
+            uses(&mut w, DOUBLE);
+            let mut deaths = Vec::new();
+            for swing in 1..=2 {
+                until_ready(&mut w);
+                let events = go(&mut w, Intent::NextSwing);
+                let died = |e: &&Event| matches!(e, Event::Died { who: FOE });
+                deaths.extend(events.iter().filter(died).map(|_| swing));
+            }
+            let dead = !w.unit(FOE).unwrap().alive();
+            assert_eq!(deaths, if dead { vec![kills_at] } else { vec![] });
+            dead
+        });
+        assert!(killed, "nobody died of {hp}");
+    }
+}
+
+/// A player whose melee swings hurt everyone they touch. They attack FOE, and
+/// OTHER stands beside it.
+fn sweeping(mut w: World) -> World {
+    w.rules.sweep = true;
+    let mut other = Unit::new(OTHER, 100_000, [200, 100, 0], true);
+    other.stats = FLAT;
+    w.units.push(other);
+    change(&mut w, DOUBLE, |d| {
+        d.attack = Attack::Melee;
+        d.range = 400;
+        d.follow_ups = vec![2_000, 3_000];
+        d.off_hand.clear();
+    });
+    w
+}
+
+fn lost(w: &World, who: EntityId) -> i64 {
+    100_000 - w.unit(who).unwrap().hp
+}
+
+#[test]
+fn a_swing_hurts_everyone_it_touches_once() {
+    let mut w = sweeping(field(Rules::default()));
+    uses(&mut w, DOUBLE);
+    assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (6_000, 0));
+    // Each pass of the blade is one strike of the attack, in its own order.
+    for total in [1_000, 3_000, 6_000] {
+        for _ in 0..3 {
+            go(&mut w, Intent::SweepHit(OTHER));
+            assert_eq!(lost(&w, OTHER), total, "two blades strike once");
+        }
+        run(&mut w, 300);
+    }
+    // The attack has no swing left, and its target is never struck twice.
+    go(&mut w, Intent::SweepHit(OTHER));
+    go(&mut w, Intent::SweepHit(FOE));
+    assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (6_000, 6_000));
+}
+
+#[test]
+fn a_touch_hurts_only_an_enemy_in_reach_of_an_attack_with_the_rule() {
+    let hurt = |set: fn(&mut World), ability: Option<AbilityId>| {
+        let mut w = sweeping(field(Rules::default()));
+        set(&mut w);
+        if let Some(ability) = ability {
+            uses(&mut w, ability);
+        }
+        let before = lost(&w, OTHER);
+        go(&mut w, Intent::SweepHit(OTHER));
+        lost(&w, OTHER) - before
+    };
+    assert_eq!(hurt(|_| {}, Some(SWING)), 1_000);
+    assert_eq!(hurt(|_| {}, None), 0, "no attack");
+    assert_eq!(hurt(|_| {}, Some(SHOT)), 0, "a shot");
+    assert_eq!(hurt(|w| w.rules.sweep = false, Some(SWING)), 0, "no rule");
+    let far = |w: &mut World| w.units[2].position = [2_000, 0, 0];
+    assert_eq!(hurt(far, Some(SWING)), 0, "out of reach");
+    let friend = |w: &mut World| w.units[2].alignment = w.units[0].alignment;
+    assert_eq!(hurt(friend, Some(SWING)), 0, "a friend");
+}
+
+#[test]
+fn a_touch_can_kill_and_is_too_late_after_the_attack() {
+    let mut w = sweeping(field(Rules::default()));
+    w.units[2].hp = 500;
+    uses(&mut w, SWING);
+    let events = go(&mut w, Intent::SweepHit(OTHER));
+    assert!(events.contains(&Event::Died { who: OTHER }));
+
+    let mut w = sweeping(field(Rules::default()));
+    uses(&mut w, SWING);
+    run(&mut w, 2_000);
+    go(&mut w, Intent::SweepHit(OTHER));
+    assert_eq!(lost(&w, OTHER), 0);
+}
+
+#[test]
+fn a_split_attack_touches_once_for_each_swing() {
+    let mut w = sweeping(one_by_one());
+    uses(&mut w, DOUBLE);
+    for total in [1_000, 3_000, 6_000] {
+        for _ in 0..2 {
+            go(&mut w, Intent::SweepHit(OTHER));
+            run(&mut w, 300);
+            assert_eq!(lost(&w, OTHER), total);
+        }
+        if w.has_waiting_swings(ME) {
+            until_ready(&mut w);
+            go(&mut w, Intent::NextSwing);
+        }
+    }
+}
+
+#[test]
+fn a_free_attack_with_the_rule_hurts_the_others_in_full() {
+    for (sweep, second) in [(false, 500), (true, 1_000)] {
+        let mut w = sweeping(field(Rules {
+            free_aim: true,
+            ..Default::default()
+        }));
+        w.rules.sweep = sweep;
+        w.units[2].position = [100, 300, 0];
+        along(&mut w, SWING, AHEAD);
+        go(&mut w, Intent::SweepHit(OTHER));
+        assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (1_000, second));
+    }
+}
+
 #[test]
 fn a_burst_stops_when_its_target_falls() {
     let mut w = field(Rules::default());

@@ -201,7 +201,6 @@ impl Plugin for PieceReadyPlugin {
         watch_material::<crate::opacity_fade::OpacityFadeMaterial>(app, "opacity fade");
         watch_material::<crate::animated_uv::AnimatedUvMaterial>(app, "animated UV");
         watch_material::<crate::animated_vfx::AnimatedVfxMaterial>(app, "animated effect");
-        watch_material::<crate::hologram::HologramMaterial>(app, "hologram");
         watch_material::<crate::force_ghost::ForceGhostMaterial>(app, "Force ghost");
         watch_material::<crate::skydome::SkydomeMaterial>(app, "sky");
         watch_material::<crate::water::WaterMaterial>(app, "water");

@@ -184,6 +184,8 @@ pub struct PrototypeCatalog {
     /// How many buckets and prototypes are in the install but could not be
     /// read, so that their records are missing here.
     unread: usize,
+    /// The size of each species, read at its first use.
+    species: std::sync::OnceLock<fmt_swtor::gom::known::SpeciesTable>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -413,6 +415,13 @@ impl PrototypeCatalog {
         // Fast path: locate `PINF` and `PBCK` inside `swtor_main_global*`
         // archives instead of sweeping all 812,754 entries across every `.tor`.
         let (proto_hashes, bucket_hashes) = Self::discover_sources(install);
+        // The game items that addons start a new item from, by name.
+        let new_items = install.new_items();
+        let likes: std::collections::HashSet<&str> = new_items
+            .iter()
+            .flat_map(|items| items.iter())
+            .filter_map(|item| item.like.as_deref())
+            .collect();
 
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -506,6 +515,7 @@ impl PrototypeCatalog {
                     || (node.kind() == "itm"
                         && (crate::scripted_items::named_by_scripts(node.name)
                             || node.name.contains(".ilvl_0160.artifact.")
+                            || likes.contains(node.name)
                             // A new character's gear (the inventory's
                             // starter items).
                             || node.name.starts_with("itm.gen.quest.starting_items.")
@@ -616,6 +626,7 @@ impl PrototypeCatalog {
             idles: std::sync::OnceLock::new(),
             files: None,
             unread: unread.into_inner(),
+            species: std::sync::OnceLock::new(),
         }
     }
 
@@ -709,7 +720,23 @@ impl PrototypeCatalog {
         &self,
         install: &tor_vfs::Install,
         spec: &str,
-    ) -> Option<&fmt_swtor::gom::outfits::WeaponAppearanceEntry> {
+    ) -> Option<std::borrow::Cow<'_, fmt_swtor::gom::outfits::WeaponAppearanceEntry>> {
+        use std::borrow::Cow;
+        // An addon's weapon: the row of the weapon it is like, with its mesh.
+        if let Some(item) = install.new_item(spec) {
+            let like = item.like.as_deref()?;
+            let id = match like.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).ok()?,
+                None => self.id_by_name(install, like)?,
+            };
+            let (_, fields) = self.fields_and_name_by_id(install, id).ok()?;
+            let like = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            let row = self.weapon_row(install, &like.weapon_appearance_spec?)?;
+            return Some(Cow::Owned(fmt_swtor::gom::outfits::WeaponAppearanceEntry {
+                model: item.weapon.clone(),
+                ..row.into_owned()
+            }));
+        }
         self.weapon_rows
             .get_or_init(|| {
                 self.fields_by_name(install, "itmAppearanceDatatable")
@@ -720,6 +747,21 @@ impl PrototypeCatalog {
                     .collect()
             })
             .get(&spec.to_ascii_lowercase())
+            .map(Cow::Borrowed)
+    }
+
+    /// The size of each species (`chrSpeciesScalePrototype`). Empty when the
+    /// install has no such table.
+    pub fn species_sizes(
+        &self,
+        install: &tor_vfs::Install,
+    ) -> &fmt_swtor::gom::known::SpeciesTable {
+        use fmt_swtor::gom::known;
+        self.species.get_or_init(|| {
+            self.fields_by_name(install, known::CHR_SPECIES_SCALE_PROTOTYPE)
+                .map(|fields| known::SpeciesTable::from_fields(&fields))
+                .unwrap_or_default()
+        })
     }
 
     /// One record by itself, with the bytes that hold it. Its bucket is only
@@ -747,6 +789,9 @@ impl PrototypeCatalog {
 
     /// A record by name, decoded.
     pub fn fields_by_name(&self, install: &tor_vfs::Install, name: &str) -> Result<Fields, String> {
+        if let Some(item) = install.new_item(name) {
+            return crate::new_items::record(self, install, &item, item.id).map(|(_, f)| f);
+        }
         if let Some(res) = install.read_node_override(name) {
             let bytes = res.map_err(|e| e.to_string())?;
             return fmt_swtor::gom::decode_node_override(&bytes).map_err(|e| e.to_string());
@@ -777,6 +822,11 @@ impl PrototypeCatalog {
         name: &str,
         wanted: &[u64],
     ) -> Result<Vec<Field>, String> {
+        if install.new_item(name).is_some() {
+            let mut fields = self.fields_by_name(install, name)?.fields;
+            fields.retain(|field| wanted.contains(&field.id));
+            return Ok(fields);
+        }
         if let Some(res) = install.read_node_override(name) {
             let bytes = res.map_err(|e| e.to_string())?;
             return fmt_swtor::gom::find_fields_node_override(&bytes, wanted)
@@ -808,6 +858,11 @@ impl PrototypeCatalog {
         id: u64,
         wanted: &[u64],
     ) -> Result<Vec<Field>, String> {
+        if install.new_item_by_id(id).is_some() {
+            let mut fields = self.fields_and_name_by_id(install, id)?.1.fields;
+            fields.retain(|field| wanted.contains(&field.id));
+            return Ok(fields);
+        }
         if let Some(record) = self.objects_by_id.get(&id) {
             let (record, bytes) = self.one_record(install, *record)?;
             if install.has_node_overrides()
@@ -920,6 +975,9 @@ impl PrototypeCatalog {
         install: &tor_vfs::Install,
         id: u64,
     ) -> Result<(String, Fields), String> {
+        if let Some(item) = install.new_item_by_id(id) {
+            return crate::new_items::record(self, install, &item, id);
+        }
         if let Some(record) = self.objects_by_id.get(&id) {
             let (record, bytes) = self.one_record(install, *record)?;
             let name = record.name_in(&bytes)?;
@@ -1019,6 +1077,9 @@ impl PrototypeCatalog {
     /// The id of an indexed record, by name: a bucket record's own id, or a
     /// prototype's id from its file.
     pub fn id_by_name(&self, install: &tor_vfs::Install, name: &str) -> Option<u64> {
+        if let Some(item) = install.new_item(name) {
+            return Some(item.id);
+        }
         if let Some(record) = self.bucket_names.get(name) {
             return Some(record.id);
         }
@@ -1038,15 +1099,17 @@ impl PrototypeCatalog {
         ids: impl IntoIterator<Item = u64>,
     ) -> HashMap<u64, String> {
         let mut by_bucket: HashMap<u64, Vec<(u64, BucketRecord)>> = HashMap::new();
+        let mut out = HashMap::new();
         for id in ids {
-            if let Some(record) = self.objects_by_id.get(&id) {
+            if let Some(item) = install.new_item_by_id(id) {
+                out.insert(id, item.record.clone());
+            } else if let Some(record) = self.objects_by_id.get(&id) {
                 by_bucket
                     .entry(record.bucket)
                     .or_default()
                     .push((id, *record));
             }
         }
-        let mut out = HashMap::new();
         for records in by_bucket.into_values() {
             let Some((_, first)) = records.first() else {
                 continue;
@@ -1064,6 +1127,9 @@ impl PrototypeCatalog {
     }
 
     pub fn name_by_id(&self, install: &tor_vfs::Install, id: u64) -> Option<String> {
+        if let Some(item) = install.new_item_by_id(id) {
+            return Some(item.record.clone());
+        }
         let record = *self.objects_by_id.get(&id)?;
         let (record, bytes) = self.one_record(install, record).ok()?;
         record.name_in(&bytes).ok()
@@ -1096,6 +1162,13 @@ impl PrototypeCatalog {
             .sorted_names
             .partition_point(|(k, _)| cmp_ascii_ci(k, prefix) == std::cmp::Ordering::Less);
         let mut out = Vec::new();
+        for item in install.new_items().iter().flat_map(|items| items.iter()) {
+            if starts_with_ascii_ci(&item.record, prefix)
+                && let Ok((name, fields)) = crate::new_items::record(self, install, item, item.id)
+            {
+                out.push((item.id, name, fields));
+            }
+        }
         let mut by_bucket: U64Map<Vec<BucketRecord>> = U64Map::default();
         for (name, target) in &self.sorted_names[start..] {
             if !starts_with_ascii_ci(name, prefix) {
@@ -1248,15 +1321,19 @@ impl PrototypeCatalog {
         mut read: impl FnMut(&str, &Fields) -> T,
     ) -> HashMap<u64, T> {
         let mut by_bucket: U64Map<Vec<(u64, BucketRecord)>> = U64Map::default();
+        let mut out = HashMap::with_capacity(wanted.len());
         for id in wanted {
-            if let Some(record) = self.objects_by_id.get(id) {
+            if install.new_item_by_id(*id).is_some() {
+                if let Ok((name, fields)) = self.fields_and_name_by_id(install, *id) {
+                    out.insert(*id, read(&name, &fields));
+                }
+            } else if let Some(record) = self.objects_by_id.get(id) {
                 by_bucket
                     .entry(record.bucket)
                     .or_default()
                     .push((*id, *record));
             }
         }
-        let mut out = HashMap::with_capacity(wanted.len());
         for records in by_bucket.into_values() {
             let Some((_, first)) = records.first() else {
                 continue;
@@ -1281,10 +1358,14 @@ impl PrototypeCatalog {
     /// records themselves and nothing else.
     pub fn objects(&self, install: &tor_vfs::Install, wanted: &[u64]) -> Objects {
         let mut out = Objects::default();
-        let mut records: Vec<(u64, BucketRecord)> = wanted
-            .iter()
-            .filter_map(|id| Some((*id, *self.objects_by_id.get(id)?)))
-            .collect();
+        let mut records: Vec<(u64, BucketRecord)> = Vec::with_capacity(wanted.len());
+        for id in wanted {
+            if let Some(item) = install.new_item_by_id(*id) {
+                out.names.insert(*id, item.record.clone());
+            } else if let Some(record) = self.objects_by_id.get(id) {
+                records.push((*id, *record));
+            }
+        }
         // Bucket by bucket, so that none of them is unpacked twice.
         records.sort_unstable_by_key(|(_, record)| record.bucket);
         for (id, record) in records {

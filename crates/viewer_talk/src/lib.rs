@@ -116,6 +116,9 @@ pub struct CutscenePreloadState {
     /// `CutsceneState::spawned_cast` under the record they play, and go back
     /// to their posts when the scene ends.
     borrowed: std::collections::HashSet<Entity>,
+    /// The area's own body of each named speaker, by record, as the current
+    /// node found them.
+    speaker_bodies: Vec<(String, Entity)>,
     /// Who the scene's sounds belong to, so its endless ones end with it.
     sound_owner: Option<Entity>,
     /// A marker at each named object of the area that the open scene plays
@@ -152,6 +155,7 @@ impl CutscenePreloadState {
         self.companion_entities = [None; 4];
         self.companion_fqns = Default::default();
         self.area_cast = None;
+        self.speaker_bodies.clear();
     }
 
     /// Returns the cached [`swtor_story::cutscene::AreaCast`], rebuilding it
@@ -1023,7 +1027,8 @@ fn line_speaker(
         };
         // The caller of a personal holocall is one for the whole call.
         who.is_some_and(|who| {
-            d.holograms.contains(&who) || d.holocall.as_ref().is_some_and(|h| h.caller == who)
+            (d.holograms.contains(&who) && !d.force_ghosts.contains(&who))
+                || d.holocall.as_ref().is_some_and(|h| h.caller == who)
         })
     });
     swtor_story::voice_effects::Speaker {
@@ -1094,6 +1099,21 @@ fn voice_holds_line(voice: &viewer::state::VoiceState, node: i64, over: f32) -> 
 
 /// The clip a conversation actor stands in between gestures.
 const DIALOGUE_IDLE: &str = "dl_idle";
+
+/// Draws an actor as a hologram, in the look of a Force ghost or of a
+/// projector.
+fn show_hologram(commands: &mut Commands, actor: Entity, ghost: bool) {
+    let mut actor = commands.entity(actor);
+    if ghost {
+        actor
+            .remove::<viewer::hologram::HologramActor>()
+            .insert(viewer::force_ghost::ForceGhostActor);
+    } else {
+        actor
+            .remove::<viewer::force_ghost::ForceGhostActor>()
+            .insert(viewer::hologram::HologramActor);
+    }
+}
 
 /// Hands the camera shakes a scene asked for to the effect camera shake
 /// (`viewer_bodies::fx::FxCameraShake`), which moves whichever camera is
@@ -1391,7 +1411,7 @@ fn area_cast(
 
 /// Tells the director where the area's own body of each speaker stands, so an
 /// automatic shot can film one whom the scene sets on no mark. A body that is
-/// not shown is left out.
+/// not shown is left out. Answers the bodies it found, by record.
 #[allow(clippy::type_complexity)]
 fn stand_speakers(
     director: &mut swtor_story::cutscene::Director,
@@ -1404,21 +1424,25 @@ fn stand_speakers(
     )>,
     homes: &Query<&NpcSpawner>,
     borrowed: &[(String, Entity)],
-) {
+) -> Vec<(String, Entity)> {
+    let mut found_bodies = Vec::new();
     let mut standing = std::collections::HashMap::new();
     for record in director.speaker_names.values() {
         let bodies = actors.iter().filter_map(|(e, body, _, at, shown)| {
             let home = homes.get(e).ok().map(|h| h.0.as_str());
-            Some((body.spawner.as_deref()?, home, (at, shown)))
+            Some((body.spawner.as_deref()?, home, (e, at, shown)))
         });
         let borrowed = borrowed.iter().filter_map(|(record, e)| {
             let (_, _, _, at, shown) = actors.get(*e).ok()?;
-            Some((record.as_str(), (at, shown)))
+            Some((record.as_str(), (*e, at, shown)))
         });
         let found = director
             .area
             .scene_body(record, &director.cast_names, false, bodies, borrowed);
-        let Some((at, shown)) = found else { continue };
+        let Some((entity, at, shown)) = found else {
+            continue;
+        };
+        found_bodies.push((record.clone(), entity));
         if matches!(*shown, Visibility::Hidden) {
             continue;
         }
@@ -1433,6 +1457,7 @@ fn stand_speakers(
         );
     }
     director.standing = standing;
+    found_bodies
 }
 
 /// Picks the area actor entity whose spawner name matches, preferring the
@@ -1587,9 +1612,13 @@ fn npc_names(
         npcs.iter()
             .filter(|n| n.name == name)
             .min_by_key(|n| {
-                (0..3)
-                    .map(|i| (i64::from(n.position[i]) - i64::from(pos[i])).pow(2))
-                    .sum::<i64>()
+                // One that walked away is meant by either of its places.
+                let away = |at: [i32; 3]| {
+                    (0..3)
+                        .map(|i| (i64::from(at[i]) - i64::from(pos[i])).pow(2))
+                        .sum::<i64>()
+                };
+                away(n.position).min(away(n.stands_at()))
             })
             .map(|n| &n.record)
     } else {
@@ -1663,9 +1692,10 @@ pub fn film(
         &mut Transform,
         &mut Visibility,
     )>,
-    (joints, homes, placements, arrivals): (
+    (joints, homes, own_sizes, placements, arrivals): (
         Query<&GlobalTransform>,
         Query<&NpcSpawner>,
+        Query<&OwnSize>,
         Query<&NpcPlacement>,
         Query<(Entity, &NpcPlacement), Added<NpcPlacement>>,
     ),
@@ -1921,7 +1951,7 @@ pub fn film(
                         })
                         .filter(|npc| !elsewhere(&npc.name, npc.position))
                         .find_map(|npc| {
-                            resolve_spawner(&npc.name, Some(viewer::to_bevy(npc.position)))
+                            resolve_spawner(&npc.name, Some(viewer::to_bevy(npc.stands_at())))
                         })
                 };
                 linked(|a, b| a.eq_ignore_ascii_case(b))
@@ -1973,8 +2003,7 @@ pub fn film(
             .or_else(|| names.first().map(|own| (*own).to_string()))
         });
         // Someone spoken to in person stands there solid; only a stage
-        // group's holocall role or a timeline's hologram action makes them
-        // a projection again.
+        // group's holocall role makes them a projection again.
         if let Some(npc) = primary_npc {
             commands
                 .entity(npc)
@@ -2833,7 +2862,9 @@ pub fn film(
         let (_, body, _, tr, _) = actors.get(e).ok()?;
         let head = joints.get(viewer_bodies::head_joint(body)?).ok()?;
         let h = head.translation().y - tr.translation.y;
-        (0.3..3.0).contains(&h).then_some(h)
+        // A body larger than life has its head higher up.
+        let most = 3.0 * tr.scale.y.max(1.0);
+        (0.3..most).contains(&h).then_some(h)
     };
     let npc_head = cutscene.primary_npc.and_then(head_height);
     let player_head = actors
@@ -2842,6 +2873,12 @@ pub fn film(
             sim.is_some_and(|b| b.0 == PLAYER) && !matches!(**vis, Visibility::Hidden)
         })
         .and_then(|(e, _, _, _, _)| head_height(e));
+    let cast_heads: std::collections::HashMap<String, f32> = preload
+        .speaker_bodies
+        .iter()
+        .chain(&cutscene.spawned_cast)
+        .filter_map(|(record, e)| Some((record.clone(), head_height(*e)?)))
+        .collect();
 
     steps.mark("scene set up");
     // Step the cutscene director and collect timed events for this frame.
@@ -2865,11 +2902,12 @@ pub fn film(
             if player_head.is_some() {
                 director.player_head_height = player_head;
             }
+            director.cast_head_heights = cast_heads;
             director.camera_anchor_drop = viewer::tune::Talk::current().camera_anchor_drop;
             director.ots_side_scale = viewer::tune::Talk::current().ots_side_scale;
             if let Some(node) = t.walk.node().cloned() {
                 if !director.has_entered(node.id) {
-                    stand_speakers(director, &actors, &homes, &borrowed);
+                    preload.speaker_bodies = stand_speakers(director, &actors, &homes, &borrowed);
                 }
                 events.extend(director.enter_node(&t.walk.conversation, &node, &t.class, t.female));
                 events.extend(director.advance(dt));
@@ -2912,7 +2950,8 @@ pub fn film(
                     t.walk.skip_silent_routing(&t.class, t.female);
                     t.selected = 0;
                     if let Some(next_node) = t.walk.node().cloned() {
-                        stand_speakers(director, &actors, &homes, &borrowed);
+                        preload.speaker_bodies =
+                            stand_speakers(director, &actors, &homes, &borrowed);
                         events.extend(director.enter_node(
                             &t.walk.conversation,
                             &next_node,
@@ -3369,11 +3408,17 @@ pub fn film(
                     {
                         // Newly spawned temporary cast actor whose components
                         // have not been flushed by `ApplyDeferred` yet.
-                        commands.entity(entity).insert((
-                            Transform::from_translation(Vec3::from(pose.position))
-                                .with_rotation(Quat::from_rotation_y(pose.model_yaw())),
-                            Visibility::Inherited,
-                        ));
+                        // They keep the size they were dressed at.
+                        let at = Vec3::from(pose.position);
+                        let turn = Quat::from_rotation_y(pose.model_yaw());
+                        commands.entity(entity).insert(Visibility::Inherited).queue(
+                            move |mut e: EntityWorldMut| {
+                                if let Some(mut t) = e.get_mut::<Transform>() {
+                                    t.translation = at;
+                                    t.rotation = turn;
+                                }
+                            },
+                        );
                     } else if let Some(entity) = entity
                         && let Ok((_, mut body, _, mut transform, mut vis)) = actors.get_mut(entity)
                     {
@@ -3864,20 +3909,25 @@ pub fn film(
                         .saved_npcs
                         .entry(entity)
                         .or_insert((*transform, *vis));
-                    transform.scale = saved.0.scale * scale;
+                    // The size is a share of the actor's own, as in SWTOR.
+                    let own = own_sizes
+                        .get(entity)
+                        .map_or(saved.0.scale, |own| Vec3::splat(own.0));
+                    transform.scale = own * scale;
                 } else if let Some(entity) = entity {
                     // A cast actor dressed this frame: its transform is not
-                    // there to read yet, so the size goes on once it is, and
-                    // its saved size is its spawned life size (a cast actor is
-                    // despawned at the end, never restored), so later lines
-                    // scale from that rather than from the size set here.
+                    // there to read yet, so the size goes on once it is. Later
+                    // lines scale from its own size, not from the one set here.
+                    // A cast actor is despawned at the end and never restored,
+                    // so what is saved for it does not matter.
                     cutscene
                         .saved_npcs
                         .entry(entity)
                         .or_insert((Transform::IDENTITY, Visibility::Inherited));
                     commands.entity(entity).queue(move |mut e: EntityWorldMut| {
+                        let own = e.get::<OwnSize>().map_or(1.0, |own| own.0);
                         if let Some(mut t) = e.get_mut::<Transform>() {
-                            t.scale = Vec3::splat(scale);
+                            t.scale = Vec3::splat(own * scale);
                         }
                     });
                 }
@@ -3921,6 +3971,30 @@ pub fn film(
                     cutscene.shakes.push((shake.magnitude, shake.duration));
                 }
             }
+            swtor_story::cutscene::CutsceneEvent::HologramLook { ghost, actors: who } => {
+                if let Some(look) = ghost {
+                    let [red, green, blue] = look.hue;
+                    commands.insert_resource(viewer::force_ghost::ForceGhostSettings {
+                        hue: Vec4::new(red, green, blue, 1.0),
+                        blend_control: look.blend,
+                        transparency: look.transparency,
+                        // The game drops the part after the point.
+                        gaussian_sigma: look.blur.trunc(),
+                        gaussian_kernel_sample_count: look.samples,
+                    });
+                }
+                for target in who {
+                    if let Some(entity) = find_target(
+                        &target,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    ) {
+                        show_hologram(&mut commands, entity, ghost.is_some());
+                    }
+                }
+            }
             swtor_story::cutscene::CutsceneEvent::HologramMode {
                 target,
                 enabled,
@@ -3933,25 +4007,8 @@ pub fn film(
                     &preload.companion_entities,
                     &actors,
                 ) {
-                    let is_force_ghost = ghost
-                        || g.talk.as_ref().is_some_and(|t| {
-                            t.walk
-                                .at
-                                .and_then(|id| t.walk.conversation.node(id))
-                                .and_then(|n| n.holocom_scale.as_deref())
-                                .is_some_and(|s| s.to_ascii_lowercase().contains("ghost"))
-                                || t.name.to_ascii_lowercase().contains("ghost")
-                        });
                     if enabled {
-                        if is_force_ghost {
-                            commands
-                                .entity(entity)
-                                .insert(viewer::force_ghost::ForceGhostActor);
-                        } else {
-                            commands
-                                .entity(entity)
-                                .insert(viewer::hologram::HologramActor);
-                        }
+                        show_hologram(&mut commands, entity, ghost);
                     } else {
                         commands
                             .entity(entity)

@@ -1494,10 +1494,17 @@ pub(crate) fn follow_conversations(
         // The object whose use opened it: the use counts now.
         if let Some(record) = game.talk_object.take() {
             info!("story: used {record}, its scene played to the end");
-            crate::tick_missions(
+            // What the use and the scene have done already counts once.
+            let before = game
+                .object_use
+                .take()
+                .filter(|(used, _)| *used == record)
+                .map(|(_, log)| log);
+            crate::combat_input::tick_missions_since(
                 &mut game,
                 &record,
                 true,
+                before.as_ref(),
                 &mut index,
                 install.as_ref(),
                 catalog.as_ref(),
@@ -2549,6 +2556,8 @@ mod tests {
             phased_out: false,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         });
         world.insert_resource(game);
         world.insert_resource(viewer::SharedInstall(install.clone()));

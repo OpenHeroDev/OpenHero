@@ -757,7 +757,7 @@ impl VendorSession {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| npc.name.clone());
-        self.vendor_pos = npc.position;
+        self.vendor_pos = npc.stands_at();
         self.can_repair = npc.vendor_repair;
         self.offers = offers;
 
@@ -1247,6 +1247,8 @@ mod tests {
             phased_out: false,
             vendor_packages: vec!["pkg.vendor.b".into(), "pkg.vendor.a".into()],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         let go_on = Arc::new(AtomicBool::new(false));
         let held_up = go_on.clone();

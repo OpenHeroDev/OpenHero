@@ -49,6 +49,8 @@ override/
       force_lightning.txt
     looks/                      # optional: appearance records (see 4.5)
       jaesadark.txt
+    items/                      # optional: new items (see 4.6)
+      robe.txt
     data/                       # optional: patches to our own text data (5)
     saber-parts/                # optional: lightsaber parts (SABERS.md)
   x.dds                         # still a loose file: an anonymous edit
@@ -366,6 +368,60 @@ run wears a look.
 applied first and the explicit `set` wins. That notice waits with the reader,
 because only the record reader knows which of its paths are slots.
 
+### 4.6 New items
+
+An addon can add items the game does not have. Each `.txt` file in the
+package's `items/` folder holds one or more of them:
+
+```text
+# override/my-robes/items/robes.txt
+item robe
+name Robe of the Example
+slot chest
+quality custom
+armor adaptive
+icon my_robe
+model art/dynamic/chest/model/chest_myrobe_[bt].gr2
+material art/shaders/materials/myrobe_cloth.mat
+material 1 art/shaders/materials/myrobe_trim.mat
+attach art/dynamic/chest/model/chest_myrobe_[bt]_cape.gr2
+```
+
+The meshes, materials, textures and icons that an item names go in the
+package's `files/` folder, at the same paths.
+
+| line | holds |
+|---|---|
+| `item <name>` | Starts an item. The name uses lower-case letters, digits and `_`. The record is called `itm.addon.<addon id>.<name>`. |
+| `name <text>` | The name players see. |
+| `like <itm.…>` | A game item to start from. The new item keeps everything that it does not name itself. |
+| `slot <place>` | `head`, `chest`, `hands`, `waist`, `legs`, `feet` or `wrists`. |
+| `quality <word>` | `cheap`, `standard`, `premium`, `prototype`, `artifact`, `custom` or `legendary`. |
+| `armor <weight>` | `adaptive`, `light`, `medium` or `heavy`. |
+| `level`, `rating`, `value` | Whole numbers. |
+| `icon <name>` | A 52 by 52 picture in `gfx/icons/`, without `.dds`. |
+| `model <file.gr2>` | The worn mesh. `[bt]` stands for the body type and `[gen]` for `f` or `m`. |
+| `material <file.mat>` | The material on the mesh and on its attachments. |
+| `material <n> <file.mat>` | The material on group `n` of the mesh and of its attachments. |
+| `skin <n>` | The group that shows the wearer's own skin. |
+| `attach <file.gr2>` | A further mesh worn with the item. It can be repeated. |
+| `weapon <file.gr2>` | The mesh of a weapon. It needs a `like` line that names a game weapon. |
+
+- **A worn mesh needs a `material` line.** A group without one is drawn plain.
+- **Cloth is an attachment.** A mesh of the cloth kind needs a `.clo` file with
+  the same name beside it.
+- **The file name of a helmet says what it hides.** The game's rules read the
+  words between the `_` marks. A mesh called `face_helmetclosed_…` hides the
+  hair, the beard and the head, and one called `face_helmetopen_…` hides the
+  hair.
+- **The numbers of an item come from its name.** The same addon gives the same
+  item on every machine and in every save. Renaming an item or the addon's `id`
+  makes it a different item.
+- **New items are found in the wardrobe.** Their looks count as collected from
+  the start. No vendor, loot table or mission gives them.
+- A line that cannot be read is skipped with an `ItemBroken` notice. An item
+  that cannot be worn or held at all is left out.
+
 ## 5. Data patches
 
 OpenHero's own text data — the motion vocabulary, rotations, control profiles
@@ -421,6 +477,7 @@ rather than a package, so neither is repeated here.
 | `OverlayRecordMissing { file, record }` (**planned**) | the named record is not in the base game (renamed or removed by a patch) |
 | `OverlayFieldMissing { file, path }` (**planned**) | the path names no field |
 | `OverlayStale { file, path, expected, found }` (**planned**) | a `check` failed; the file is skipped |
+| `ItemBroken { file, line, message }` | an `items/` line that cannot be read, which is skipped, or an item that cannot be used, which is left out (4.6) |
 | `OverlayUnguarded { file }` | an overlay with no `check` line, listed so it is known. Informational: `tor check` exits 0 |
 | `OverlayBadValue { file, path, message }` (**planned**) | wrong type, unknown enum member, unresolvable `ref`; that line is skipped |
 
@@ -477,7 +534,8 @@ a peer on the stock game that `sith-tuning` can change the sim.
 
 - **Add or remove a record** in a bucket. A bucket's layout is fixed; only
   fields of a record that already exists can change (`disable` makes one
-  absent, which is an engine view, not a file edit). Adding records needs a
+  absent, which is an engine view, not a file edit). New items (4.6) are an
+  engine view too: no bucket holds them. Adding other records needs a
   bucket writer, which is the same work as §14's "readers that can write
   back".
 - **Change behaviour by itself.** A package supplies values and, later,

@@ -2220,6 +2220,7 @@ mod tests {
                 falloff_angle_stop: Curve::constant(180.0),
                 project_on_models_in_fx_only: false,
                 project_on_characters: false,
+                project_on_caster: false,
                 project_on_objects: false,
                 project_on_heightmaps: false,
                 attach_target: swtor_combat_data::fx::AttachTarget::Caster,

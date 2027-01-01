@@ -280,15 +280,26 @@ pub fn item_looks(
     items: &[u64],
     lang: &str,
 ) -> HashMap<u64, ItemLook> {
+    let mut fqns = Vec::new();
     let records = items
         .iter()
         .filter_map(|&id| {
-            let (_, fields) = catalog.fields_and_name_by_id(install, id).ok()?;
+            let (fqn, fields) = catalog.fields_and_name_by_id(install, id).ok()?;
+            fqns.push((id, fqn));
             Some((id, ItemRecord::from_fields(&fields)))
         })
         .collect();
     let names = install.read_kept(&fmt_swtor::stb::path(lang, "itm"));
-    looks_of(records, names.as_deref())
+    let mut looks = looks_of(records, names.as_deref());
+    // An item of an addon brings its own name.
+    for (id, fqn) in fqns {
+        if let Some(look) = looks.get_mut(&id).filter(|look| look.name.is_empty())
+            && let Some(name) = swtor_world::new_items::display_name(install, &fqn)
+        {
+            look.name = name;
+        }
+    }
+    looks
 }
 
 /// The looks of `records`, with their names from `names`, the `str.itm` table.

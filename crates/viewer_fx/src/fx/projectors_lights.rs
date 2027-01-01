@@ -74,7 +74,7 @@ pub(super) fn spawn_projector_node(
             commands,
             inst,
             p,
-            None,
+            Painted::Effect,
             install,
             cache,
             decal_materials,
@@ -104,7 +104,7 @@ pub(super) fn spawn_projector_node(
             commands,
             inst,
             p,
-            Some(weapon),
+            Painted::Weapon(weapon),
             install,
             cache,
             decal_materials,
@@ -112,6 +112,32 @@ pub(super) fn spawn_projector_node(
             bodies,
             places,
         );
+        return;
+    }
+    // The light of a hologram or of a Force ghost paints only the character the
+    // effect belongs to. It can hang from a helper node, so the character comes
+    // from the effect.
+    if p.project_on_caster
+        && !on_meshes
+        && !p.project_on_objects
+        && !p.project_on_heightmaps
+        && !p.project_on_characters
+        && inst.target_entity.is_none()
+    {
+        if let Some(super::place::End::Object(body)) = super::place::end(inst, false, bodies) {
+            spawn_fx_model_projector(
+                commands,
+                inst,
+                p,
+                Painted::Caster(body),
+                install,
+                cache,
+                decal_materials,
+                images,
+                bodies,
+                places,
+            );
+        }
         return;
     }
     if on_meshes {
@@ -1154,16 +1180,79 @@ fn queue_weapon_overlays(
     });
 }
 
+/// Lays a projector's picture on every piece of a character's body. The
+/// pictures hang from the pieces, so the ones of a level of detail that is not
+/// drawn are hidden with it.
+fn queue_caster_overlays(
+    commands: &mut Commands,
+    controller: Entity,
+    mat: Handle<ProjectorDecalMaterial>,
+    body: Entity,
+) {
+    commands.queue(move |world: &mut World| {
+        let refuses = |world: &World, e| world.get::<IgnoreExternalProjectors>(e).is_some();
+        if world.get_entity(controller).is_err() || refuses(world, body) {
+            return;
+        }
+        let pieces = world
+            .get::<SkinnedBody>(body)
+            .map(|body| body.pieces.clone())
+            .unwrap_or_default();
+        let mut spawned = Vec::new();
+        for piece in pieces {
+            if refuses(world, piece) {
+                continue;
+            }
+            let Some(mesh) = world.get::<Mesh3d>(piece).cloned() else {
+                continue;
+            };
+            let skin = world
+                .get::<bevy::mesh::skinning::SkinnedMesh>(piece)
+                .cloned();
+            let layers = overlay_layers(world, piece);
+            let mut overlay = world.spawn((
+                mesh,
+                MeshMaterial3d(mat.clone()),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NotShadowCaster,
+                FxNode,
+                FxDecalOverlay(controller),
+                layers.unwrap_or_else(|| RenderLayers::from_layers(&[0, 2])),
+                ChildOf(piece),
+            ));
+            if let Some(skin) = skin {
+                overlay.insert(skin);
+            }
+            spawned.push(overlay.id());
+        }
+        if let Some(mut shell) = world.get_mut::<FxDecalShell>(controller) {
+            shell.overlays.extend(spawned);
+        }
+    });
+}
+
+/// What a projector with a box of its own paints.
+#[derive(Clone, Copy)]
+enum Painted {
+    /// The models of its effect.
+    Effect,
+    /// The weapon that this entity is a point of.
+    Weapon(Entity),
+    /// The body of the character the effect belongs to.
+    Caster(Entity),
+}
+
 /// Paints a projector onto the models of its own effect, clipped by the
 /// projector's box. A `_fxProjectOnModelsInFxOnly` projector paints nothing
-/// else. One on a weapon paints the weapon at `weapon` too, and the effect's
-/// models only when it paints objects.
+/// else. One on a weapon paints that weapon too, and the effect's models only
+/// when it paints objects. One for the caster paints the caster's body alone.
 #[allow(clippy::too_many_arguments)]
 fn spawn_fx_model_projector(
     commands: &mut Commands,
     inst: &mut FxInstance,
     p: &ResolvedProjector,
-    weapon: Option<Entity>,
+    painted: Painted,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
     decal_materials: &mut Assets<ProjectorDecalMaterial>,
@@ -1211,7 +1300,8 @@ fn spawn_fx_model_projector(
     let l1_opt = resolve_layer1(p, cache, install, images);
     // The surface's angle does not weaken a picture that a weapon's own
     // texture coordinates place.
-    let any_angle = weapon.is_some() && p.projection_shape.eq_ignore_ascii_case("UVSPACE");
+    let any_angle =
+        matches!(painted, Painted::Weapon(_)) && p.projection_shape.eq_ignore_ascii_case("UVSPACE");
     let angle = |curve: Option<&Curve<f32>>| match curve {
         Some(curve) if !any_angle => curve.clone(),
         _ => Curve::constant(180.0),
@@ -1395,10 +1485,20 @@ fn spawn_fx_model_projector(
     ));
     // An effect that was made for another hilt has nothing to paint on this one.
     let own_hilt = inst.weapon_points.as_ref().is_none_or(|w| !w.other_hilt);
-    if let Some(weapon) = weapon.filter(|_| own_hilt) {
-        queue_weapon_overlays(commands, controller, mat.clone(), weapon);
-    }
-    if weapon.is_none() || p.project_on_objects {
+    let on_models = match painted {
+        Painted::Effect => true,
+        Painted::Weapon(weapon) => {
+            if own_hilt {
+                queue_weapon_overlays(commands, controller, mat.clone(), weapon);
+            }
+            p.project_on_objects
+        }
+        Painted::Caster(body) => {
+            queue_caster_overlays(commands, controller, mat.clone(), body);
+            false
+        }
+    };
+    if on_models {
         inst.fx_model_projectors.push((controller, mat.clone()));
         queue_fx_model_overlays(commands, controller, mat, inst.fx_model_nodes.clone());
     }
@@ -1818,6 +1918,46 @@ mod tests {
         armed.run(3);
         let meshes: Vec<_> = armed.painted().into_iter().map(|(mesh, _)| mesh).collect();
         assert_eq!(meshes, [armed.mesh(armed.torso)]);
+    }
+
+    /// The light of a hologram hangs from a helper node and names only the
+    /// caster. Its picture comes from its box, not from the texture coordinates.
+    #[test]
+    fn a_projector_for_the_caster_alone_paints_the_body_from_any_node() {
+        let node = swtor_combat_data::fx::NodeRef::Node("dummy_caster".into());
+        let mut armed = Armed::new(
+            |p| {
+                p.place.attach = node;
+                p.place.attach_bones.clear();
+                p.projection_shape = "DUAL_PLANAR".into();
+                p.project_on_objects = false;
+                p.project_on_heightmaps = false;
+                p.project_on_caster = true;
+            },
+            false,
+        );
+        let effect = armed.effect;
+        let world = &mut armed.world;
+        world
+            .get_mut::<viewer_bodies::fx::PendingFxSpawn>(effect)
+            .unwrap()
+            .target_entity = None;
+        armed.run(6);
+        let torso = armed.torso;
+        assert_eq!(armed.painted(), [(armed.mesh(torso), torso)]);
+        let world = &mut armed.world;
+        let mut pictures =
+            world.query_filtered::<&MeshMaterial3d<ProjectorDecalMaterial>, With<FxDecalOverlay>>();
+        let material = pictures.single(world).unwrap().0.clone();
+        let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
+        let look = &materials.get(&material).unwrap().extension;
+        assert_eq!(look.box_falloff, 2 | PLACED_BY_BOX);
+
+        world
+            .entity_mut(effect)
+            .insert(viewer_bodies::fx::FxStopNow);
+        armed.run(20);
+        assert!(armed.painted().is_empty());
     }
 
     #[test]

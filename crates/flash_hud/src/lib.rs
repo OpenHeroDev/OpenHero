@@ -49,14 +49,15 @@ mod focus_parts;
 mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
+#[cfg(test)]
+mod live_compare_tests;
 mod open_windows;
 pub mod options;
 mod presets;
 mod redraw_cause;
 #[cfg(test)]
 mod redraw_tests;
-#[cfg(test)]
-mod live_compare_tests;
+mod style_presets;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +110,7 @@ pub use options::{
     OptionPageProvider, OptionPageRegistry, register_option_page_provider,
 };
 pub use presets::PresetNews;
+pub use style_presets::StyleLayout;
 pub use thread::{Frame, HudThread, Status};
 
 pub use draw_quality::gpu_ms_per_second;
@@ -1024,8 +1026,23 @@ pub struct FlashHud {
     /// Game calls, direct calls, and variable sets made before the HUD was
     /// ready. They run in order once `Stage::Ready` is reached.
     queued: VecDeque<QueuedCommand>,
-    /// Options that hold for now, whatever the player's layout says.
+    /// Options that hold for now, whatever the player's layout says: those of
+    /// the host, and the combat style's default preset while it is in use.
     layout_overrides: Vec<game::ProfileOption>,
+    /// The ones of them that the host asked for.
+    host_overrides: Vec<game::ProfileOption>,
+    /// The combat style that the interface has to change to. It waits while the
+    /// Interface Editor is open, so that what the player changes there stays
+    /// with the preset they opened it on.
+    style_next: Option<StyleLayout>,
+    /// The player chose another preset for a style, so it has to be looked up
+    /// which one the interface shows.
+    style_due: bool,
+    /// The Interface Editor is open.
+    editing: bool,
+    /// `OPENHERO_PROFILE` gave the interface for this run, and no combat style
+    /// changes it.
+    one_interface: bool,
     /// The interface preset to start with in place of the one that was written
     /// down: the one that the movie before this one had.
     starting_preset: Option<String>,
@@ -1467,6 +1484,11 @@ impl FlashHud {
             stage: Stage::Loading,
             queued: VecDeque::new(),
             layout_overrides: Vec::new(),
+            host_overrides: Vec::new(),
+            style_next: None,
+            style_due: false,
+            editing: false,
+            one_interface: false,
             starting_preset: None,
             switched_off: SwitchedOff::default(),
             editor: editor::Watch::default(),
@@ -1983,6 +2005,7 @@ impl FlashHud {
                 self.enable_movable_windows();
                 self.hide_empty_party_frames();
                 self.send_default_gui_options();
+                self.refresh_overrides();
                 self.send_layout_overrides(&[]);
                 while let Some(cmd) = self.queued.pop_front() {
                     match cmd {
@@ -2079,32 +2102,7 @@ impl FlashHud {
                     self.panel_fixup_cadence = 0;
                 }
             }
-            let pending_opts: Vec<_> =
-                std::mem::take(&mut self.bridge.borrow_mut().pending_gui_options);
-            for (bucket, opt, val) in pending_opts {
-                // Kept with the layout, and used once the override ends.
-                let held = |o: &game::ProfileOption| o.bucket == bucket && o.option == opt;
-                if self.layout_overrides.iter().any(held) {
-                    continue;
-                }
-                self.record_layout_change(&bucket, &opt, &val);
-                if (bucket.as_str(), opt.as_str()) == SCALE
-                    && let Value::Number(scale) = val
-                {
-                    self.global_scale = Some(scale);
-                    self.tell_presets(Some(scale));
-                }
-                self.call(
-                    PROFILE_MANAGER,
-                    "handleGUIOptionChange",
-                    vec![
-                        Value::String(bucket),
-                        Value::String(opt),
-                        val,
-                        Value::Bool(false),
-                    ],
-                );
-            }
+            self.echo_gui_options();
             let pending_hud_opts: Vec<_> =
                 std::mem::take(&mut self.bridge.borrow_mut().pending_hud_options);
             if !pending_hud_opts.is_empty() {
@@ -2112,6 +2110,7 @@ impl FlashHud {
             }
             self.follow_editor();
             self.follow_presets();
+            self.follow_style();
             self.look_for_switched_off();
         }
         if let Some((state, wait)) = self.pending_dialog.take() {
@@ -2125,6 +2124,36 @@ impl FlashHud {
             } else {
                 self.pending_dialog = Some((state, wait - 1));
             }
+        }
+    }
+
+    /// Tells the movie of the options that it has set itself, as SWTOR does.
+    fn echo_gui_options(&mut self) {
+        let pending_opts: Vec<_> =
+            std::mem::take(&mut self.bridge.borrow_mut().pending_gui_options);
+        for (bucket, opt, val) in pending_opts {
+            // Kept with the layout, and used once the override ends.
+            let held = |o: &game::ProfileOption| o.bucket == bucket && o.option == opt;
+            if self.layout_overrides.iter().any(held) {
+                continue;
+            }
+            self.record_layout_change(&bucket, &opt, &val);
+            if (bucket.as_str(), opt.as_str()) == SCALE
+                && let Value::Number(scale) = val
+            {
+                self.global_scale = Some(scale);
+                self.tell_presets(Some(scale));
+            }
+            self.call(
+                PROFILE_MANAGER,
+                "handleGUIOptionChange",
+                vec![
+                    Value::String(bucket),
+                    Value::String(opt),
+                    val,
+                    Value::Bool(false),
+                ],
+            );
         }
     }
 
@@ -2219,24 +2248,17 @@ impl FlashHud {
             self.apply_shipped(presets::DEFAULT);
             self.apply_profile_xml(&xml);
             self.announce_preset(presets::DEFAULT);
+            self.one_interface = true;
         } else {
-            let name = match self.starting_preset.take() {
-                Some(name) => name,
-                None => {
-                    let bridge = self.bridge.borrow();
-                    bridge.presets.bring_back();
-                    bridge.presets.to_start_with()
-                }
+            let mut target = {
+                let bridge = self.bridge.borrow();
+                bridge.presets.bring_back();
+                bridge.presets.of_style(&bridge.style.key)
             };
-            let name = if self.apply_preset(&name) {
-                name
-            } else {
-                self.apply_shipped(presets::DEFAULT);
-                presets::DEFAULT.to_string()
-            };
-            eprintln!("SWTOR HUD interface preset: starts with {name}");
-            self.bridge.borrow_mut().use_preset(&name);
-            self.announce_preset(&name);
+            if let Some(name) = self.starting_preset.take() {
+                target.name = name;
+            }
+            self.show_preset(target);
         }
         if let Some(scale) = scale {
             self.set_global_scale(scale);
@@ -2245,11 +2267,37 @@ impl FlashHud {
         self.tell_presets(None);
     }
 
-    /// Loads a preset, by the name that SWTOR or the player gave it. It is the
-    /// one in use from then on.
+    /// Loads the preset that a combat style shows, or SWTOR's default one if it
+    /// cannot be read. This is no choice of the player's, so the names that are
+    /// written down stay as they are.
+    fn show_preset(&mut self, mut target: style_presets::Target) {
+        if !self.apply_preset(&target.name) {
+            self.apply_shipped(presets::DEFAULT);
+            target.name = presets::DEFAULT.to_string();
+        }
+        let name = target.name.clone();
+        eprintln!("SWTOR HUD interface preset: shows {name}");
+        {
+            let mut bridge = self.bridge.borrow_mut();
+            if target.slot == style_presets::SHARED {
+                bridge.presets.note_start(&name);
+            }
+            bridge.show_preset(target);
+        }
+        self.announce_preset(&name);
+    }
+
+    /// Loads the preset that the player chose, by the name that SWTOR or the
+    /// player gave it. It is the one in use from then on, for the combat style
+    /// being played if that has a preset of its own, and otherwise for all
+    /// styles without one.
     pub fn load_preset(&mut self, name: &str) {
         let before = self.global_scale;
         let name = presets::tidy(name);
+        if self.bridge.borrow().is_style_default(&name) {
+            self.choose_style_default();
+            return;
+        }
         if !self.apply_preset(&name) {
             return;
         }
@@ -2261,16 +2309,173 @@ impl FlashHud {
         };
         self.bridge.borrow_mut().use_preset(&name);
         self.announce_preset(&name);
+        self.refresh_overrides();
         self.tell_presets(self.global_scale.filter(|now| Some(*now) != before));
     }
 
-    /// The preset in use, for the movie that follows this one.
-    pub(crate) fn preset_in_use(&self) -> Option<String> {
-        if self.stage == Stage::Ready {
-            Some(self.bridge.borrow().preset.name.clone())
-        } else {
-            self.starting_preset.clone()
+    /// Changes to another combat style, or to another default preset of the
+    /// same style. It happens at once, or after the Interface Editor closes.
+    pub fn set_style(&mut self, style: StyleLayout) {
+        if self.stage != Stage::Ready {
+            let mut bridge = self.bridge.borrow_mut();
+            // The first style comes while the HUD loads, which then starts with
+            // that style's preset.
+            if bridge.style.key.is_empty() || bridge.style.key == style.key {
+                bridge.style = style;
+                self.style_next = None;
+                return;
+            }
         }
+        self.style_next = Some(style);
+        self.follow_style();
+    }
+
+    /// Gives a combat style this preset, or none of its own. Without a style,
+    /// the preset is the one that all styles without one of their own share.
+    /// The names that SWTOR or the player gave the presets are right for it.
+    pub fn choose_preset(&mut self, style: Option<&str>, name: Option<&str>) {
+        {
+            let mut bridge = self.bridge.borrow_mut();
+            let found = name.and_then(|name| bridge.presets.movie_name(name));
+            if name.is_some() && found.is_none() {
+                return;
+            }
+            match (style, found) {
+                (Some(style), found) => bridge.presets.styles.choose(style, found.as_deref()),
+                (None, Some(name)) => bridge.presets.choose_shared(&name),
+                (None, None) => return,
+            }
+            bridge.presets_changed = true;
+        }
+        if self.stage == Stage::Ready {
+            self.style_due = true;
+            self.follow_style();
+        } else {
+            self.starting_preset = None;
+        }
+    }
+
+    /// Shows the preset of the combat style being played, when the style or the
+    /// player's choice has changed. Nothing happens while the player edits the
+    /// interface, or while the movie waits for an answer about a preset.
+    pub(crate) fn follow_style(&mut self) {
+        let due = self.style_next.is_some() || self.style_due;
+        if !due || self.stage != Stage::Ready || self.editing || self.bridge.borrow().step_is_due()
+        {
+            return;
+        }
+        self.style_due = false;
+        // What the movie has changed until now belongs to the preset in use.
+        self.echo_gui_options();
+        let style = self.style_next.take();
+        self.show_style(style);
+    }
+
+    /// Shows the preset of `style`, or of the style being played.
+    fn show_style(&mut self, style: Option<StyleLayout>) {
+        let before = self.global_scale;
+        let (target, left, first, same) = {
+            let mut bridge = self.bridge.borrow_mut();
+            let first = bridge.style.key.is_empty();
+            if let Some(style) = style {
+                bridge.style = style;
+            }
+            let target = bridge.presets.of_style(&bridge.style.key);
+            let left = (target.slot != bridge.slot).then(|| bridge.slot.clone());
+            let used = bridge.presets.find(&bridge.preset.name);
+            let same = bridge.presets.find(&target.name) == used;
+            (target, left, first, same)
+        };
+        if !self.one_interface {
+            let slot = target.slot.clone();
+            // Each place keeps its own HUD scale. The scale that the HUD started
+            // with belongs to the style that was saved with it, and that is the
+            // first one the host names.
+            if let (Some(left), false) = (&left, first) {
+                let mut bridge = self.bridge.borrow_mut();
+                bridge.presets.styles.note_scale(left, before);
+            }
+            if same {
+                let mut bridge = self.bridge.borrow_mut();
+                bridge.slot.clone_from(&slot);
+            } else {
+                self.show_preset(target);
+            }
+            let noted = self.bridge.borrow().presets.styles.scale(&slot);
+            let scale = if first {
+                before
+            } else {
+                noted.filter(|_| left.is_some())
+            };
+            if let Some(scale) = scale
+                && self.global_scale != Some(scale)
+            {
+                self.set_global_scale(scale);
+            }
+        }
+        // The style's default preset is laid over the shared one, also when the
+        // editor is open and goes on with it.
+        let editing = std::mem::take(&mut self.editing);
+        self.refresh_overrides();
+        self.editing = editing;
+        if editing {
+            self.edit_style_default();
+        }
+        self.bridge.borrow_mut().forget_wanted_preset();
+        self.tell_presets(self.global_scale.filter(|now| Some(*now) != before));
+    }
+
+    /// The player chose the default preset of the style being played.
+    fn choose_style_default(&mut self) {
+        {
+            let mut bridge = self.bridge.borrow_mut();
+            let style = bridge.style.key.clone();
+            bridge.presets.styles.choose(&style, None);
+            // The shared preset is loaded even if it was the style's own. What
+            // was changed in it and not saved is given up, as with any other.
+            bridge.preset.name.clear();
+        }
+        self.show_style(None);
+    }
+
+    /// The Interface Editor opens on the style's default preset.
+    fn edit_style_default(&mut self) {
+        let name = self.bridge.borrow_mut().edit_style_default();
+        self.refresh_overrides();
+        if let Some(name) = name {
+            self.announce_preset(&name);
+            self.bridge.borrow_mut().forget_wanted_preset();
+        }
+    }
+
+    /// The Interface Editor is closed, and what was changed in it is saved or
+    /// given up.
+    fn after_editor(&mut self) {
+        if !std::mem::take(&mut self.editing) {
+            return;
+        }
+        let back = self.bridge.borrow_mut().end_style_default();
+        if let Some(name) = back {
+            // The host can have changed the scale in the meantime.
+            if let Some(scale) = self.global_scale {
+                self.bridge
+                    .borrow_mut()
+                    .set_by_host(SCALE.0, SCALE.1, format!("{scale}"));
+            }
+            self.announce_preset(&name);
+            self.bridge.borrow_mut().forget_wanted_preset();
+        }
+        self.refresh_overrides();
+    }
+
+    /// The preset in use, for the movie that follows this one. The combat style
+    /// says which one it is if the player is editing that style's default.
+    pub(crate) fn preset_in_use(&self) -> Option<String> {
+        if self.stage != Stage::Ready {
+            return self.starting_preset.clone();
+        }
+        let bridge = self.bridge.borrow();
+        (!bridge.is_style_default(&bridge.preset.name)).then(|| bridge.preset.name.clone())
     }
 
     /// Goes back to the preset in use, as it was when it was saved or loaded.
@@ -2331,7 +2536,8 @@ impl FlashHud {
 
     /// Does what the movie's editor wants with the presets.
     fn follow_presets(&mut self) {
-        if self.bridge.borrow().was_closed_by_x() {
+        let closed = self.bridge.borrow().was_closed_by_x();
+        if closed {
             self.switched_off.look_in = LOOKS.to_vec();
         }
         let step = self.bridge.borrow_mut().preset_step();
@@ -2342,9 +2548,20 @@ impl FlashHud {
                 Step::Saved => {
                     let name = self.bridge.borrow().preset.name.clone();
                     self.announce_preset(&name);
+                    self.refresh_overrides();
+                }
+                Step::StyleDefault => self.choose_style_default(),
+                Step::OwnIsGone => {
+                    // The one that stands in for it is loaded even if it has the
+                    // same name.
+                    self.bridge.borrow_mut().preset.name.clear();
+                    self.show_style(None);
                 }
             }
             self.bridge.borrow_mut().forget_wanted_preset();
+        }
+        if closed {
+            self.after_editor();
         }
         if self.bridge.borrow().presets_changed {
             self.tell_presets(None);
@@ -2358,6 +2575,13 @@ impl FlashHud {
                 .iter()
                 .any(|o| o.bucket == part && o.option == "enabled")
         };
+        // The combat style's default preset switches parts off as any other
+        // preset does.
+        let held_off = self
+            .layout_overrides
+            .iter()
+            .filter(|o| o.option == "enabled" && o.value == OptionValue::Bool(false))
+            .map(|o| o.bucket.clone());
         self.bridge
             .borrow()
             .profile_edits
@@ -2366,6 +2590,7 @@ impl FlashHud {
                 option == "enabled" && *value == "false" && !held(part)
             })
             .map(|((part, _), _)| part.clone())
+            .chain(held_off)
             .collect()
     }
 
@@ -2431,16 +2656,26 @@ impl FlashHud {
     /// Tells the host which presets there are and which one is in use, and the
     /// HUD scale if that came from one of them or from the editor.
     fn tell_presets(&mut self, scale: Option<f64>) {
-        let (names, used) = {
+        let mut told = {
             let mut bridge = self.bridge.borrow_mut();
             bridge.presets_changed = false;
-            bridge.presets.choices(&bridge.preset.name)
+            let (names, used) = bridge.presets.choices(&bridge.preset.name);
+            let (_, shared) = bridge.presets.choices(&bridge.presets.to_start_with());
+            PresetNews {
+                names,
+                used,
+                scale,
+                shared,
+                of_styles: bridge.presets.shown_choices(),
+                own: bridge.slot != style_presets::SHARED,
+                main_bars_off: bridge.is_off("QuickBar1") && bridge.is_off("QuickBar2"),
+            }
         };
         if let Ok(mut news) = self.preset_news.lock() {
             // One that the host has not taken yet can still say something of the
             // scale.
-            let scale = scale.or_else(|| news.as_ref()?.scale);
-            *news = Some(PresetNews { names, used, scale });
+            told.scale = scale.or_else(|| news.as_ref()?.scale);
+            *news = Some(told);
         }
     }
 
@@ -2910,14 +3145,37 @@ impl FlashHud {
             self.change_gui_option(option.bucket, option.option, value);
         }
         self.enable_movable_windows();
-        let overrides = std::mem::take(&mut self.layout_overrides);
-        self.set_layout_overrides(overrides);
+        if self.stage == Stage::Ready {
+            self.send_layout_overrides(&[]);
+        }
     }
 
     /// Hold these options at these values, whatever the player's layout says,
     /// and give back those held before. The layout itself, and so what is
     /// saved of it, does not change.
     pub fn set_layout_overrides(&mut self, overrides: Vec<game::ProfileOption>) {
+        self.host_overrides = overrides;
+        self.refresh_overrides();
+    }
+
+    /// Puts the options together that hold now: the host's, and the combat
+    /// style's default preset while the player has chosen no other one. The
+    /// editor shows that preset as its own ([`Self::edit_style_default`]).
+    fn refresh_overrides(&mut self) {
+        let mut overrides = self.host_overrides.clone();
+        {
+            let bridge = self.bridge.borrow();
+            if !self.editing && bridge.shows_style_default() {
+                for option in &bridge.style.layout {
+                    let same = |o: &game::ProfileOption| {
+                        o.bucket == option.bucket && o.option == option.option
+                    };
+                    if !self.host_overrides.iter().any(same) {
+                        overrides.push(option.clone());
+                    }
+                }
+            }
+        }
         let old = std::mem::replace(&mut self.layout_overrides, overrides);
         // The HUD gets those set earlier when it is ready.
         if self.stage == Stage::Ready {
@@ -3539,6 +3797,10 @@ impl FlashHud {
         if let Some(opens) = editor {
             self.bridge.borrow_mut().host_closes_editor = !opens;
             if opens {
+                // The editor is for the preset of the style being played.
+                self.follow_style();
+                self.editing = true;
+                self.edit_style_default();
                 self.note_switched_off();
                 self.editor = editor::Watch::start(&self.open_windows());
             } else {
@@ -3557,6 +3819,7 @@ impl FlashHud {
                 self.change_gui_option(part, "enabled".to_string(), Value::Bool(false));
             }
             self.bridge.borrow_mut().keep_preset_changes();
+            self.after_editor();
             self.switched_off.look_in = LOOKS.to_vec();
         }
         if dragger && self.awaiting_dragger.is_some() {
@@ -3999,5 +4262,4 @@ mod dialog_routing_tests {
             (true, &[3][..])
         );
     }
-
 }

@@ -84,6 +84,15 @@ fn vertex(in: Vertex) -> Varying {
     return out;
 }
 
+// The brightness of a linear colour as the game stores it. The game tests
+// stored colours against 1/128, which is almost black. The same number on linear
+// light is about a tenth of full brightness on the screen, and testing against
+// it cuts the soft edge off a faint glow.
+fn stored_luma(linear_rgb: vec3<f32>) -> f32 {
+    let stored = pow(max(linear_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return dot(stored, vec3<f32>(0.299, 0.587, 0.114));
+}
+
 fn hue(rgb: vec3<f32>) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
     let t0 = clamp((lum - blade.hue0.w) / max(blade.hue1.w - blade.hue0.w, 0.0001), 0.0, 1.0);
@@ -112,8 +121,7 @@ fn plane(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, uv: vec4<f32>, tint: vec4<
     }
     rgb *= tint.rgb;
     let a = texel.a * tint.a;
-    let luma = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
-    if a < 0.0078125 || (blade.is_additive != 0u && luma < 0.0078125) {
+    if a < 0.0078125 || (blade.is_additive != 0u && stored_luma(rgb) < 0.0078125) {
         return vec4<f32>(0.0);
     }
     if blade.is_additive == 1u {

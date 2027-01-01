@@ -89,7 +89,7 @@ pub fn opens_scene(actions: &[Action]) -> bool {
     for action in actions.iter().filter(|a| !a.ignored) {
         match action.name.trim().to_ascii_lowercase().as_str() {
             "wait" | "teleport to" | "travel to" | "travel to via path" => return false,
-            "play conversation" | "play ambush conversation" | "play transmission" => {
+            "play conversation" | "play ambush conversation" => {
                 return action.arg.trim().starts_with("cnv.");
             }
             _ => {}

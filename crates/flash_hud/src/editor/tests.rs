@@ -12,8 +12,9 @@ use ruffle_render::backend::null::NullRenderer;
 
 use super::*;
 use crate::backends::ClipboardBridge;
+use crate::game::{OptionValue, ProfileOption};
 use crate::presets::Presets;
-use crate::{FlashHud, GameData, HUD_ROOT, Mouse, Stage, Value};
+use crate::{FlashHud, GameData, HUD_ROOT, Mouse, Stage, StyleLayout, Value};
 
 // ---- The movie ----
 
@@ -393,6 +394,187 @@ fn an_editor_that_is_hidden_with_the_hud_is_still_open() {
     show(&mut hud, "quickbar", true);
     wait(&mut hud, 50);
     assert_eq!(told(&mut hud), 1);
+}
+
+// ---- The presets of the combat styles ----
+
+/// A style, with a default preset that moves the first quickbar or without.
+fn style(key: &str, default: bool) -> StyleLayout {
+    let moved = ProfileOption {
+        bucket: "QuickBar1".into(),
+        option: "anchorXOffset".into(),
+        value: OptionValue::Number(-50.0),
+    };
+    StyleLayout {
+        key: key.into(),
+        default_name: if default { "Tactical Default" } else { "" }.into(),
+        layout: if default { vec![moved] } else { Vec::new() },
+    }
+}
+
+/// The HUD with the shared preset "Shared" and with "Crosshair" for the action
+/// style. They have the first quickbar at 10 and at 20.
+fn hud_with_presets(name: &str) -> FlashHud {
+    let mut hud = hud(
+        name,
+        X {
+            says_so: true,
+            ..Default::default()
+        },
+    );
+    for (name, x) in [("Shared", 10), ("Crosshair", 20)] {
+        let xml = format!(
+            r#"<GUIProfile Version="5"><QuickBar1><anchorXOffset Type="3" Value="{x}" /></QuickBar1></GUIProfile>"#
+        );
+        let bridge = hud.bridge.borrow();
+        bridge.presets.save(name, &xml).expect("saved");
+    }
+    hud.choose_preset(None, Some("Shared"));
+    hud.choose_preset(Some("action"), Some("Crosshair"));
+    hud.set_style(style("classic", false));
+    wait(&mut hud, 2);
+    hud
+}
+
+/// The preset in use, and where its first quickbar is.
+fn shown(hud: &FlashHud) -> (String, String) {
+    let bridge = hud.bridge.borrow();
+    let key = ("QuickBar1".to_string(), "anchorXOffset".to_string());
+    let x = bridge.profile_edits.get(&key).cloned().unwrap_or_default();
+    (bridge.preset.name.clone(), x)
+}
+
+fn is(name: &str, x: &str) -> (String, String) {
+    (name.to_string(), x.to_string())
+}
+
+/// The player moves the first quickbar in the editor.
+fn drag(hud: &mut FlashHud, x: f64) {
+    let args = [
+        Value::String("QuickBar1".into()),
+        Value::String("anchorXOffset".into()),
+        Value::Number(x),
+    ];
+    hud.bridge
+        .borrow_mut()
+        .answer("openhero_setGUIOption", &args);
+    wait(hud, 2);
+}
+
+#[test]
+fn a_style_shows_its_own_preset_and_the_others_the_shared_one() {
+    let mut hud = hud_with_presets("styles");
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    hud.set_global_scale(1.0);
+    hud.set_style(style("action", false));
+    assert_eq!(shown(&hud), is("Crosshair", "20"));
+    hud.set_global_scale(1.3);
+    hud.set_style(style("tactical", false));
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    assert_eq!(hud.global_scale, Some(1.0), "each has its own HUD scale");
+    hud.set_style(style("action", false));
+    assert_eq!(hud.global_scale, Some(1.3));
+    let news = hud.preset_news.lock().unwrap().take().expect("news");
+    assert!(news.own);
+    assert_eq!(news.names[news.used], "Crosshair");
+    assert_eq!(news.names[news.shared], "Shared");
+    assert_eq!(news.of_styles["action"], "Crosshair");
+
+    // Without its file, the shared one stands in. The choice stays.
+    hud.set_style(style("classic", false));
+    let file = hud.bridge.borrow().presets.find("Crosshair");
+    let Some(crate::presets::Preset::Own(file)) = file else {
+        panic!("it is the player's own");
+    };
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    hud.set_style(style("action", false));
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    hud.set_style(style("classic", false));
+    std::fs::rename(&away, &file).unwrap();
+    hud.set_style(style("action", false));
+    assert_eq!(shown(&hud), is("Crosshair", "20"));
+
+    // The player gives the style back to the shared preset.
+    hud.choose_preset(Some("action"), None);
+    assert_eq!(shown(&hud), is("Shared", "10"));
+}
+
+#[test]
+fn what_is_changed_in_the_editor_stays_with_the_style_it_was_opened_in() {
+    for saves in [true, false] {
+        let mut hud = hud_with_presets(&format!("edits_{saves}"));
+        hud.set_style(style("action", false));
+        host_wants(&mut hud, true);
+        wait(&mut hud, 20);
+        drag(&mut hud, 25.0);
+        // The style changes while the editor is open.
+        hud.set_style(style("classic", false));
+        wait(&mut hud, 5);
+        assert_eq!(shown(&hud), is("Crosshair", "25"), "it waits");
+        if saves {
+            host_wants(&mut hud, false);
+        } else {
+            click_the_x(&mut hud);
+        }
+        wait(&mut hud, 5);
+        assert_eq!(shown(&hud), is("Shared", "10"));
+        assert_eq!(hud.bridge.borrow().style.key, "classic");
+        hud.set_style(style("action", false));
+        let x = if saves { "25" } else { "20" };
+        assert_eq!(shown(&hud), is("Crosshair", x));
+        hud.set_style(style("classic", false));
+        assert_eq!(shown(&hud), is("Shared", "10"));
+        assert_eq!(
+            hud.bridge.borrow().presets.players(),
+            ["Crosshair", "Shared"]
+        );
+    }
+}
+
+#[test]
+fn a_styles_default_preset_is_over_the_shared_one_and_is_edited_apart_from_it() {
+    let mut hud = hud_with_presets("default");
+    let held = |hud: &FlashHud| !hud.layout_overrides.is_empty();
+    hud.set_style(style("tactical", true));
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    assert!(held(&hud));
+    // The X gives up what was changed.
+    host_wants(&mut hud, true);
+    wait(&mut hud, 20);
+    assert_eq!(shown(&hud), is("Tactical Default", "-50"));
+    assert!(!held(&hud), "the editor has it as a preset");
+    drag(&mut hud, -60.0);
+    click_the_x(&mut hud);
+    wait(&mut hud, 5);
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    assert!(held(&hud));
+    assert_eq!(hud.bridge.borrow().presets.players().len(), 2);
+    // Another style has nothing of it.
+    hud.set_style(style("action", false));
+    assert_eq!(shown(&hud), is("Crosshair", "20"));
+    assert!(!held(&hud));
+
+    // Escape and Start keep it, as a preset of this style.
+    hud.set_style(style("tactical", true));
+    host_wants(&mut hud, true);
+    wait(&mut hud, 20);
+    drag(&mut hud, -70.0);
+    host_wants(&mut hud, false);
+    wait(&mut hud, 5);
+    let (made, x) = shown(&hud);
+    assert_eq!(x, "-70");
+    assert!(!held(&hud));
+    assert_eq!(hud.bridge.borrow().presets.players().len(), 3);
+    hud.set_style(style("classic", false));
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    hud.set_style(style("tactical", true));
+    assert_eq!(shown(&hud), (made, x));
+
+    // By its name, the player gets the default one back.
+    hud.load_preset("Tactical Default");
+    assert_eq!(shown(&hud), is("Shared", "10"));
+    assert!(held(&hud));
 }
 
 // ---- What stays open ----

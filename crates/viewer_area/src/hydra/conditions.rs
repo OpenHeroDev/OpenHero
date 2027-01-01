@@ -955,6 +955,11 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         }
         "has effect" => {
             let needle = c.value.trim();
+            if !is_player_actor(Some(actor_key)) {
+                // Only the player's effects are read here.
+                note_no_state(script, c.op.trim(), needle, "the script gets no answer");
+                return None;
+            }
             if needle.is_empty() {
                 None
             } else {
@@ -1077,7 +1082,20 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         }
         "is in combat" => {
             let want = parse_bool_arg(&c.value)?;
-            Some(ctx.in_combat == want)
+            // An object and a volume never fight, so their scripts mean the
+            // player.
+            let own = ctx.actor_ctx.self_actor.as_deref().filter(|me| {
+                let kind = me.split('.').next().unwrap_or_default();
+                ["npc", "spn", "enc"]
+                    .iter()
+                    .any(|k| kind.eq_ignore_ascii_case(k))
+            });
+            let who = resolved_actor.as_deref().or(own);
+            let fights = match who {
+                Some(who) if !is_player_actor(Some(who)) => actors::is_fighting(who),
+                _ => ctx.in_combat,
+            };
+            Some(fights == want)
         }
         "is in conversation" => {
             let want = parse_bool_arg(&c.value)?;
