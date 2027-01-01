@@ -287,6 +287,7 @@ impl Resolved {
             (&self.diffuse_gpu, colour_linear),
             (&self.emissive_gpu, colour_linear),
             (&self.gloss_gpu, true),
+            (&self.normal_gpu, true),
             (&self.raw_rotation_gpu, true),
             (&self.palette_map_gpu, true),
             (&self.palette_mask_gpu, true),
@@ -681,6 +682,17 @@ pub const HEAD_MAX_SIDE: u32 = crate::appearance::HEAD_MAX_SIDE;
 /// a large part of the view, so a prop's 512 texels show as blotches.
 pub const SKY_MAX_SIDE: u32 = 2048;
 
+/// The cap of the normal map of a material whose maps have the cap
+/// `max_side`. A sky is drawn unlit, so a normal map at its cap would cost
+/// sixteen times a prop's and never show.
+fn normal_side(max_side: u32) -> u32 {
+    if max_side == SKY_MAX_SIDE {
+        PROP_MAX_SIDE
+    } else {
+        max_side
+    }
+}
+
 /// The most texels one run decodes: 256 Mtexels, 1 GB at four bytes each.
 /// Large hubs like Carrick Station decode more than 64 Mtexels of prop maps;
 /// past this cap the rest are decoded smaller rather than left out, so a
@@ -1051,8 +1063,16 @@ pub struct Resolved {
     /// character's authored `skincolor` palette can tint specular without
     /// double-multiplying the `.mat`'s default palette specular.
     pub skin_raw_gloss: Option<Arc<Decoded>>,
-    /// Its packed rotation map, unpacked to tangent-space RGB.
+    /// Its packed rotation map, unpacked to tangent-space RGB. `None` when
+    /// `normal_gpu` has it.
     pub normal: Option<Arc<Decoded>>,
+    /// The normal map of `normal`, as a compressed (`BC5`) map made from the
+    /// blocks of its file when `prefer_gpu_textures` is enabled.
+    /// [`Library::decoded_normal`] has its pixels.
+    pub normal_gpu: Option<Arc<dds::GpuTexture>>,
+    /// The install path of the packed rotation map that the normal map is
+    /// made from.
+    pub normal_path: Option<String>,
     /// Raw packed `_n.dds` rotation map retained for `Eye` dual-normal and
     /// iris-mask evaluation.
     pub raw_rotation: Option<Arc<Decoded>>,
@@ -1315,6 +1335,8 @@ enum TexKey {
 struct GpuTexKey {
     max_side: Option<u32>,
     path: String,
+    /// The normal map made from a packed rotation map, not the file's own.
+    normal: bool,
 }
 
 /// One run's resolved materials and decoded textures, by file and cap, so a
@@ -1329,6 +1351,10 @@ pub struct Library {
     /// `emissive_gpu`. Defaults to `false` so software tools (such as `looktool`)
     /// continue receiving CPU-decoded RGBA pixels.
     prefer_gpu_textures: bool,
+    /// Whether normal maps stay compressed (`normal_gpu`). It is set with
+    /// `prefer_gpu_textures`, and stays on while a character's maps are
+    /// decoded to be painted, because nothing paints a normal map but a scar.
+    normals_on_gpu: bool,
     /// The sampler state each texture's `.tex` names, by its `.dds` path. A
     /// texture with no `.tex` beside it, or one that cannot be read, is
     /// remembered as none, so a run looks for a missing file once.
@@ -1370,6 +1396,7 @@ impl Default for Library {
             textures: HashMap::new(),
             gpu_textures: HashMap::new(),
             prefer_gpu_textures: false,
+            normals_on_gpu: false,
             samplers: HashMap::new(),
             materials_read: 0,
             textures_read: 0,
@@ -1422,9 +1449,11 @@ struct RecolourOutput {
 
 impl Library {
     /// Enables or disables zero-decode GPU-compressed (`BC1`/`BC3`) texture
-    /// loading for static world/prop diffuses and standalone emissive maps.
+    /// loading for static world/prop diffuses and standalone emissive maps,
+    /// and for the normal map (`BC5`) of every material.
     pub fn set_prefer_gpu_textures(&mut self, prefer: bool) {
         self.prefer_gpu_textures = prefer;
+        self.normals_on_gpu = prefer;
     }
 
     /// A library that may decode `budget` texels: a run keeps the default,
@@ -1532,11 +1561,12 @@ impl Library {
         made
     }
 
-    /// Like [`Library::capped_maps_dyed_hair`], with every character map
-    /// decoded on the CPU even when the library prefers GPU textures. A
-    /// caller that paints a skin colour or face layers into the pixels needs
-    /// the decoded diffuse and the [`SkinPalette`], which a material resolved
-    /// for the GPU does not hold. Both forms of a material are kept apart.
+    /// Like [`Library::capped_maps_dyed_hair`], with every character map but
+    /// the normal map decoded on the CPU even when the library prefers GPU
+    /// textures. A caller that paints a skin colour or face layers into the
+    /// pixels needs the decoded diffuse and the [`SkinPalette`], which a
+    /// material resolved for the GPU does not hold. Both forms of a material
+    /// are kept apart.
     pub fn cpu_maps_dyed_hair(
         &mut self,
         files: &dyn Files,
@@ -1620,18 +1650,6 @@ impl Library {
             .texture("RotationMap1")
             .or_else(|| material.texture("RotationMap"));
         let all = maps == Maps::All;
-        // A sky is drawn unlit, so a normal map at its cap would cost sixteen
-        // times a prop's to decode and never show.
-        let normal_side = if max_side == SKY_MAX_SIDE {
-            PROP_MAX_SIDE
-        } else {
-            max_side
-        };
-        let normal = all
-            .then(|| {
-                rotation.and_then(|packed| self.normal(files, &mat::full_path(packed), normal_side))
-            })
-            .flatten();
         // Determine shader and recolour needs up front so static world/prop
         // diffuses that do not need CPU pixel compositing can upload directly
         // as GPU-compressed BC1/BC3 mip chains with zero CPU decompression.
@@ -1698,7 +1716,16 @@ impl Library {
             );
         let vegetation_high_quality = material.is(&["VegetationHighQuality"]);
         // A waterfall reads its packed rotation map in the shader.
-        let normal = normal.filter(|_| shader != ShaderKind::Waterfall);
+        let normal_path = rotation
+            .filter(|_| all && shader != ShaderKind::Waterfall)
+            .map(mat::full_path);
+        let (normal, normal_gpu) = match normal_path.as_deref() {
+            Some(path) => match self.normal_gpu(files, path, normal_side(max_side)) {
+                Some(map) => (None, Some(map)),
+                None => (self.normal(files, path, normal_side(max_side)), None),
+            },
+            None => (None, None),
+        };
         let use_gpu_rotation = self.prefer_gpu_textures && shader == ShaderKind::Eye;
         let raw_rotation_gpu = if all && use_gpu_rotation {
             rotation.and_then(|packed| self.raw_gpu(files, &mat::full_path(packed), Some(max_side)))
@@ -2226,6 +2253,8 @@ impl Library {
             gloss_gpu,
             skin_raw_gloss,
             normal,
+            normal_gpu,
+            normal_path,
             raw_rotation,
             raw_rotation_gpu,
             palette_mask,
@@ -2584,6 +2613,47 @@ impl Library {
         made
     }
 
+    /// A packed rotation map as a compressed normal map, made from the blocks
+    /// of its file ([`dds::normal_blocks`]). `None` when the library decodes
+    /// its normal maps, or when the file has to be decoded.
+    fn normal_gpu(
+        &mut self,
+        files: &dyn Files,
+        path: &str,
+        max_side: u32,
+    ) -> Option<Arc<dds::GpuTexture>> {
+        if !self.normals_on_gpu {
+            return None;
+        }
+        let key = GpuTexKey {
+            max_side: Some(max_side),
+            path: path.to_string(),
+            normal: true,
+        };
+        if let Some(cached) = self.gpu_textures.get(&key) {
+            return cached.clone();
+        }
+        let bytes = files.read(path)?.ok()?;
+        let made = dds::read_gpu(&bytes, Some(max_side))
+            .ok()
+            .and_then(|packed| dds::normal_blocks(&packed))
+            .map(|map| {
+                self.textures_read += 1;
+                Arc::new(map)
+            });
+        self.gpu_textures.insert(key, made.clone());
+        made
+    }
+
+    /// The pixels of `made`'s normal map, which are decoded now when the map
+    /// was left compressed. A scar is worked into them.
+    pub fn decoded_normal(&mut self, files: &dyn Files, made: &Resolved) -> Option<Arc<Decoded>> {
+        made.normal.clone().or_else(|| {
+            let path = made.normal_path.as_deref()?;
+            self.normal(files, path, normal_side(made.cap))
+        })
+    }
+
     /// The diffuse with its material's palette applied, or `None` when one
     /// of the palette's maps is not in the install: a recolouring that
     /// cannot be done is named, never approximated from a missing map.
@@ -2795,6 +2865,7 @@ impl Library {
         let key = GpuTexKey {
             max_side,
             path: path.to_string(),
+            normal: false,
         };
         if let Some(cached) = self.gpu_textures.get(&key) {
             return cached.clone();
@@ -5228,6 +5299,8 @@ mod tests {
             world: WorldSurface::default(),
             skin_raw_gloss: None,
             normal: None,
+            normal_gpu: None,
+            normal_path: None,
             raw_rotation: None,
             raw_rotation_gpu: None,
             palette_mask: None,
@@ -5616,6 +5689,66 @@ mod tests {
                 <input><semantic>palette1</semantic><type>vector4</type><value>0.35,0.6,0.2,1.0</value></input>
             </Material>"#
         )
+    }
+
+    /// A rotation map goes to the GPU as it is compressed, for the painted
+    /// form of a skin too. Its pixels are there for whoever asks for them.
+    #[test]
+    fn a_normal_map_stays_compressed_for_the_gpu() {
+        let path = "resources/art/test_mat.mat";
+        let material = |derived: &str| {
+            palette_material(derived).replace(
+                "</Material>",
+                r"<input><semantic>RotationMap1</semantic><type>texture</type><value>\art\char_n</value></input></Material>",
+            )
+        };
+        let files = |derived: &str, rotation: Vec<u8>| {
+            Map::new()
+                .file(path, material(derived).as_bytes())
+                .file("resources/art/char_d.dds", red_bc3())
+                .file("resources/art/char_s.dds", red_bc3())
+                .file("resources/art/char_h.dds", red_bc3())
+                .file("resources/art/char_m.dds", red_bc3())
+                .file("resources/art/char_n.dds", rotation)
+        };
+        for derived in ["Uber", "Garment", "HairC", "SkinB", "Creature"] {
+            let compressed = files(derived, red_bc3());
+            let mut library = Library::default();
+            library.set_prefer_gpu_textures(true);
+            let made = library.at(&compressed, path).unwrap();
+            let painted = library
+                .cpu_maps_dyed_hair(&compressed, path, HEAD_MAX_SIDE, Maps::All, None, None)
+                .unwrap();
+            for made in [&made, &painted] {
+                assert!(made.normal.is_none(), "{derived}");
+                let map = made.normal_gpu.as_ref().expect(derived);
+                assert_eq!(map.format, dds::GpuFormat::Bc5);
+                assert!(
+                    made.gpu_maps()
+                        .any(|(m, linear)| linear && Arc::ptr_eq(m, map))
+                );
+            }
+
+            let in_pixels = Library::default().at(&compressed, path).unwrap();
+            assert!(in_pixels.normal_gpu.is_none());
+            let pixels = library.decoded_normal(&compressed, &made).unwrap();
+            assert_eq!(pixels.rgba, in_pixels.normal.as_ref().unwrap().rgba);
+
+            // A file that is not compressed is unpacked pixel by pixel.
+            let raw = files(derived, dds(4, 4, [0, 128, 0, 255]));
+            let mut library = Library::default();
+            library.set_prefer_gpu_textures(true);
+            let made = library.at(&raw, path).unwrap();
+            assert!(made.normal_gpu.is_none());
+            let normal = made.normal.as_ref().expect(derived);
+            assert_eq!(normal.rgba[..4], [255, 127, 128, 255]);
+        }
+        // A waterfall reads the packed map itself.
+        let files = files("Waterfall", red_bc3());
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        let made = library.named(&files, r"\art\test_mat").unwrap();
+        assert!(made.normal.is_none() && made.normal_gpu.is_none());
     }
 
     #[test]

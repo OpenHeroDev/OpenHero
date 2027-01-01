@@ -875,6 +875,77 @@ pub fn unpacked_normal(packed: &Decoded) -> Decoded {
     }
 }
 
+/// A packed SWTOR normal map as the normal map a graphics chip samples, made
+/// from the compressed blocks of its file. The BC5 result has the x and y of
+/// [`unpacked_normal`], and the shader works z out from them.
+///
+/// The game's x is the alpha of a BC3 block. It is stored the way BC5 stores
+/// each of its channels, so its bytes are copied. The game's y is the green of
+/// the block's four colours, and [`flipped_green`] writes those four values
+/// into the other channel. No pixel is decoded, so this takes about a
+/// twentieth of the time of decoding the map and compressing it again.
+///
+/// `None` for a map that is not BC3, and for a file without smaller mip
+/// levels, which have to be made from the pixels.
+pub fn normal_blocks(packed: &GpuTexture) -> Option<GpuTexture> {
+    let has_mips = packed.mip_count > 1 || (packed.width <= 4 && packed.height <= 4);
+    if packed.format != GpuFormat::Bc3 || !has_mips {
+        return None;
+    }
+    let mut data = Vec::with_capacity(packed.data.len());
+    for block in packed.data.as_chunks::<16>().0 {
+        let (alpha, colours) = block.split_at(8);
+        data.extend_from_slice(alpha);
+        data.extend_from_slice(&flipped_green(colours));
+    }
+    Some(GpuTexture {
+        format: GpuFormat::Bc5,
+        data,
+        ..*packed
+    })
+}
+
+/// 255 minus the green of a BC3 block's colours, as a BC4 block.
+///
+/// The colours have four values of green at equal distances. BC4 has seven
+/// steps between its two ends. When the ends are seven sixths as far apart as
+/// the outer two values, every second step is one of the four.
+fn flipped_green(colours: &[u8]) -> [u8; 8] {
+    let green = |at: usize| expand565(u16::from_le_bytes([colours[at], colours[at + 1]]))[1];
+    let (first, second) = (255 - green(0), 255 - green(2));
+    if first == second {
+        return [first, first, 0, 0, 0, 0, 0, 0];
+    }
+    let (high, low) = (first.max(second), first.min(second));
+    let apart = (u16::from(high - low) * 7 + 3) / 6;
+    // The codes of the four values, from the highest to the lowest.
+    let (ends, codes) = if let Some(end) = u16::from(high).checked_sub(apart) {
+        ([high, end as u8], [0, 3, 5, 7])
+    } else if u16::from(low) + apart <= 255 {
+        ([low + apart as u8, low], [2, 4, 6, 1])
+    } else {
+        // The values take nearly the whole range. Each of the middle two is a
+        // twentieth of their distance from the nearest step.
+        ([high, low], [0, 3, 6, 1])
+    };
+    // A colour block lists its two ends first, then the value a third of the
+    // way from the first end, then the one a third of the way from the second.
+    let [a, b, c, d]: [u64; 4] = codes;
+    let listed = if first > second {
+        [a, d, b, c]
+    } else {
+        [d, a, c, b]
+    };
+    let from = u32::from_le_bytes([colours[4], colours[5], colours[6], colours[7]]);
+    let to = (0..16).fold(0u64, |to, i| {
+        to | listed[(from >> (i * 2)) as usize & 3] << (i * 3)
+    });
+    let mut out = [0u8; 8];
+    out[..2].copy_from_slice(&ends);
+    out[2..].copy_from_slice(&to.to_le_bytes()[..6]);
+    out
+}
+
 /// `diffuse` with its alpha taken from `opacity`'s red channel, which is how
 /// a tested or blended SWTOR material reads it: red 0 is opaque and red 255
 /// fully see-through. The other channels are the diffuse's own.
@@ -1508,6 +1579,102 @@ mod tests {
         assert!(wide_out.rgba[7] < 255 && wide_out.rgba[7] > 128);
         assert!(wide_out.rgba[11] > 0 && wide_out.rgba[11] < 128);
         assert_eq!(wide_out.rgba[15], 0, "right edge sees through");
+    }
+
+    /// Every block of a made-up rotation map, whose ends and codes take every
+    /// kind of value, against the same map decoded and unpacked.
+    #[test]
+    fn a_normal_map_made_from_blocks_has_the_pixels_of_the_decoded_one() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as u32
+        };
+        // 64, 32, 16, 8, 4, 2 and 1 texels a side.
+        let blocks = 256 + 64 + 16 + 4 + 1 + 1 + 1;
+        let mut file = header(64, 64, b"DXT5", 0, [0; 4]);
+        file[28..32].copy_from_slice(&7u32.to_le_bytes());
+        for i in 0..blocks {
+            // Gentle slopes, flat blocks, and ends anywhere in the range.
+            let (near, far) = match i % 4 {
+                0 => (32, 32),
+                1 => (28 + random() % 8, 28 + random() % 8),
+                2 => (random() % 64, random() % 64),
+                _ => (
+                    [0, 63][random() as usize % 2],
+                    [0, 63][random() as usize % 2],
+                ),
+            };
+            file.extend_from_slice(&random().to_le_bytes());
+            file.extend_from_slice(&random().to_le_bytes());
+            for green in [near, far] {
+                let colour = (random() & 0xf81f) as u16 | (green as u16) << 5;
+                file.extend_from_slice(&colour.to_le_bytes());
+            }
+            file.extend_from_slice(&random().to_le_bytes());
+        }
+
+        let packed = read_gpu(&file, None).unwrap();
+        let made = normal_blocks(&packed).unwrap();
+        assert_eq!(made.format, GpuFormat::Bc5);
+        assert_eq!((made.width, made.height, made.mip_count), (64, 64, 7));
+        let mut bc5 = header(64, 64, b"ATI2", 0, [0; 4]);
+        bc5[28..32].copy_from_slice(&7u32.to_le_bytes());
+        bc5.extend_from_slice(&made.data);
+
+        let pixels = |map: &Decoded| map.mip_chain_bytes().0;
+        let was = pixels(&unpacked_normal(&read(&file).unwrap()));
+        let now = pixels(&read(&bc5).unwrap());
+        assert_eq!(was.len(), now.len());
+        for (was, now) in was.chunks_exact(4).zip(now.chunks_exact(4)) {
+            assert_eq!(was[0], now[0], "x is copied");
+        }
+        // The pixels are in rows, so the blocks of the top level are put
+        // together again to know how far apart the ends of each one are.
+        for block in 0..256 {
+            let (left, top) = (block % 16 * 4, block / 16 * 4);
+            let y = |map: &[u8]| -> Vec<i32> {
+                (0..16)
+                    .map(|i| ((top + i / 4) * 64 + left + i % 4) * 4 + 1)
+                    .map(|at| i32::from(map[at]))
+                    .collect()
+            };
+            let colours = &packed.data[block * 16 + 8..];
+            let green = |at: usize| {
+                i32::from(expand565(u16::from_le_bytes([colours[at], colours[at + 1]]))[1])
+            };
+            let (near, far) = (green(0), green(2));
+            let apart = (near - far).abs();
+            // Only ends that are nearly the whole range apart lose accuracy.
+            let (high, low) = (near.max(far), near.min(far));
+            let room = 255 - low > apart * 7 / 6 || high > apart * 7 / 6;
+            let most = if room { 1 } else { 1 + apart / 20 };
+            for (was, now) in y(&was).into_iter().zip(y(&now)) {
+                assert!(
+                    (was - now).abs() <= most,
+                    "{was} became {now}, {near} to {far}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_normal_map_that_needs_its_pixels_is_not_made_from_blocks() {
+        let map = |format: GpuFormat, side: u32, mip_count: u32| GpuTexture {
+            width: side,
+            height: side,
+            mip_count,
+            format,
+            data: vec![0; 64],
+        };
+        assert!(normal_blocks(&map(GpuFormat::Bc3, 8, 4)).is_some());
+        assert!(normal_blocks(&map(GpuFormat::Bc3, 4, 1)).is_some());
+        // Its smaller levels have to be made.
+        assert!(normal_blocks(&map(GpuFormat::Bc3, 8, 1)).is_none());
+        // It has no x where the game keeps it.
+        assert!(normal_blocks(&map(GpuFormat::Bc1, 8, 4)).is_none());
     }
 
     #[test]

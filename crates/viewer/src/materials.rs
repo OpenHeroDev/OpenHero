@@ -1220,57 +1220,57 @@ impl Library {
                     out.reflectance = (out.reflectance * resolved.reflection_spec).clamp(0.1, 1.0);
                 }
             }
-            if let Some(normal) = &resolved.normal {
+            let normal_key = (resolved.normal.as_ref().map(decoded_key))
+                .or_else(|| resolved.normal_gpu.as_ref().map(gpu_texture_key));
+            if let Some(normal_key) = normal_key {
                 // A scar's bumps are added to a face's own normal map.
                 let scar_path = face
                     .filter(|_| has_skin_choice && !is_hair && !is_eye)
                     .and_then(|face| face.scar.as_deref());
-                let n1 = match scar_path {
+                out.normal_map_texture = match scar_path {
                     Some(path) => {
-                        let key = (decoded_key(normal), path.to_ascii_lowercase());
+                        let key = (normal_key, path.to_ascii_lowercase());
                         match self.scarred.get(&key) {
-                            Some(cached) => cached.clone(),
+                            Some(cached) => Some(cached.clone()),
                             None if prepared.as_ref().is_some_and(|p| p.scarred.is_some()) => {
                                 let scarred = prepared.as_mut().and_then(|p| p.scarred.take()).unwrap();
                                 let handle = add_image(scarred, images, None);
                                 self.scarred.insert(key, handle.clone());
-                                handle
+                                Some(handle)
                             }
                             None => {
                                 let n_at = std::time::Instant::now();
-                                let handle = match self.inner.texture(install, path, max_side) {
-                                    Some(scar) => into_image_with_usages(
-                                        swtor_world::materials::scarred_normal(normal, &scar),
+                                let scar = self.inner.texture(install, path, max_side);
+                                let normal = scar
+                                    .is_some()
+                                    .then(|| self.inner.decoded_normal(install, &resolved))
+                                    .flatten();
+                                let handle = match scar.zip(normal) {
+                                    Some((scar, normal)) => Some(into_image_with_usages(
+                                        swtor_world::materials::scarred_normal(&normal, &scar),
                                         images,
                                         true,
                                         MipPolicy::Normal,
                                         None,
                                         RenderAssetUsages::RENDER_WORLD,
-                                    ),
-                                    None => self.image_with_policy(
-                                        normal,
-                                        images,
-                                        true,
-                                        MipPolicy::Normal,
-                                        None,
-                                    ),
+                                    )),
+                                    None => self.normal_image(&resolved, images),
                                 };
                                 if std::env::var_os("OPENHERO_LOOK_TIMING").is_some() {
                                     eprintln!(
-                                        "head timing: scar {}x{} {:.0} ms",
-                                        normal.width,
-                                        normal.height,
+                                        "head timing: scar {:.0} ms",
                                         n_at.elapsed().as_secs_f64() * 1000.0
                                     );
                                 }
-                                self.scarred.insert(key, handle.clone());
+                                if let Some(handle) = &handle {
+                                    self.scarred.insert(key, handle.clone());
+                                }
                                 handle
                             }
                         }
                     }
-                    None => self.image_with_policy(normal, images, true, MipPolicy::Normal, None),
+                    None => self.normal_image(&resolved, images),
                 };
-                out.normal_map_texture = Some(n1);
             }
             let emissive_color = material_emissive_color();
             if let Some(emissive_gpu) = &resolved.emissive_gpu {
@@ -2002,6 +2002,32 @@ impl Library {
         linear: bool,
         sampler: Option<SamplerSpec>,
     ) -> Handle<Image> {
+        self.gpu_image_aniso(tex, images, linear, sampler, 16)
+    }
+
+    /// The image of `made`'s own normal map, in the form `made` has it.
+    fn normal_image(
+        &mut self,
+        made: &swtor_world::materials::Resolved,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        let policy = MipPolicy::Normal;
+        if let Some(map) = &made.normal_gpu {
+            let aniso = policy.max_anisotropy();
+            return Some(self.gpu_image_aniso(map, images, true, None, aniso));
+        }
+        let map = made.normal.as_ref()?;
+        Some(self.image_with_policy(map, images, true, policy, None))
+    }
+
+    fn gpu_image_aniso(
+        &mut self,
+        tex: &Arc<fmt_swtor::dds::GpuTexture>,
+        images: &mut Assets<Image>,
+        linear: bool,
+        sampler: Option<SamplerSpec>,
+        max_aniso: u16,
+    ) -> Handle<Image> {
         let key = (gpu_texture_key(tex), linear);
         if let Some(cached) = self.gpu_images.get(&key) {
             return cached.clone();
@@ -2010,7 +2036,8 @@ impl Library {
             .prebuilt_gpu
             .remove(&key)
             .unwrap_or_else(|| crate::dds::compressed_image(tex, linear));
-        let made = add_image(built, images, sampler);
+        let max_aniso = crate::capped_anisotropy(max_aniso);
+        let made = add_image_aniso(built, images, sampler, max_aniso);
         self.gpu_images.insert(key, made.clone());
         made
     }
@@ -2619,12 +2646,14 @@ pub fn prepare_skin(
             None => tinted,
         }
     });
-    let scarred = match (&resolved.normal, face.and_then(|f| f.scar.as_deref())) {
-        (Some(normal), Some(scar)) if !is_hair && !is_eye => inner
-            .texture(install, scar, max_side)
-            .map(|scar| swtor_world::materials::scarred_normal(normal, &scar)),
-        _ => None,
-    };
+    let scarred = face
+        .and_then(|f| f.scar.as_deref())
+        .filter(|_| !is_hair && !is_eye)
+        .and_then(|scar| {
+            let normal = inner.decoded_normal(install, &resolved)?;
+            let scar = inner.texture(install, scar, max_side)?;
+            Some(swtor_world::materials::scarred_normal(&normal, &scar))
+        });
     let gloss = dress
         .skin_palette
         .filter(|_| is_skin)
@@ -3774,6 +3803,72 @@ mod tests {
         assert!(prebuild_images_on(&[], 4).is_empty());
     }
 
+    /// A head's normal map goes to the GPU as its file has it. Only a scar
+    /// needs its pixels, and the worker that paints the scar decodes them.
+    #[test]
+    fn a_compressed_normal_map_is_only_decoded_for_a_scar() {
+        let mut files = character_files("SkinB", true);
+        let mat = files.0.get_mut("resources/art/t.mat").unwrap();
+        let text = String::from_utf8(mat.clone()).unwrap();
+        *mat = text
+            .replace(
+                "</Material>",
+                "<input><semantic>RotationMap1</semantic><type>texture</type>\
+                 <value>\\art\\c_n</value></input></Material>",
+            )
+            .into_bytes();
+        for name in ["c_n", "scar"] {
+            files
+                .0
+                .insert(format!("resources/art/{name}.dds"), red_dds(true));
+        }
+        let path = "resources/art/t.mat";
+        let mut worker = swtor_world::materials::Library::default();
+        worker.set_prefer_gpu_textures(true);
+        let made = worker.at(&files, path).expect("the material");
+        let map = made.normal_gpu.as_ref().expect("its normal map");
+        assert!(made.normal.is_none());
+        let built = prebuild_gpu_images([&worker]);
+        let key = (gpu_texture_key(map), true);
+        let (_, ahead) = built.iter().find(|(had, _)| *had == key).unwrap();
+        assert_eq!(ahead.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+
+        let mut images = Assets::<Image>::default();
+        let mut library = Library::default();
+        let drawn = library.normal_image(&made, &mut images).unwrap();
+        let drawn = images.get(&drawn).unwrap();
+        assert_eq!(drawn.data, ahead.data);
+        let ImageSampler::Descriptor(sampler) = &drawn.sampler else {
+            panic!("the map has a sampler of its own");
+        };
+        let most = crate::capped_anisotropy(MipPolicy::Normal.max_anisotropy());
+        assert_eq!(sampler.anisotropy_clamp, most);
+
+        let paint = |worker: &mut _, scar: Option<&str>| {
+            let face = FaceLayers {
+                complexion: Some("resources/art/c_d.dds".into()),
+                scar: scar.map(str::to_string),
+                ..Default::default()
+            };
+            let dress = Dress {
+                skin: Some([63, 106, 109]),
+                face: Some(&face),
+                ..PLAIN_DRESS
+            };
+            prepare_skin(worker, &files, path, dress).expect("a painted skin")
+        };
+        assert!(paint(&mut worker, None).scarred.is_none());
+        let scarred = paint(&mut worker, Some("resources/art/scar.dds")).scarred;
+        let plain = worker.decoded_normal(&files, &made).unwrap();
+        let scar = worker.texture(&files, "resources/art/scar.dds", HEAD_MAX_SIDE);
+        let expected = build_image_with_policy(
+            &swtor_world::materials::scarred_normal(&plain, &scar.unwrap()),
+            true,
+            MipPolicy::Normal,
+        );
+        assert_eq!(scarred.expect("its scarred normal map").data, expected.data);
+    }
+
     #[test]
     fn a_normal_map_built_ahead_is_the_one_the_main_thread_builds() {
         for derived in ["Garment", "HairC", "SkinB", "Eye", "Creature"] {
@@ -3787,9 +3882,10 @@ mod tests {
                      <value>\\art\\c_n</value></input></Material>",
                 )
                 .into_bytes();
+            // A compressed map would stay as it is, so this one is not.
             files
                 .0
-                .insert("resources/art/c_n.dds".to_string(), red_dds(true));
+                .insert("resources/art/c_n.dds".to_string(), red_dds(false));
             let mut worker = swtor_world::materials::Library::default();
             worker.set_prefer_gpu_textures(true);
             let made = worker.named(&files, r"\art\t").expect("the material");
