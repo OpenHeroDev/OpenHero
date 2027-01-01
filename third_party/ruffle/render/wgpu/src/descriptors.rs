@@ -158,8 +158,14 @@ pub struct Quad {
     pub indices_quad: Range<u32>,
     pub indices_line: Range<u32>,
     pub indices_line_rect: Range<u32>,
+    /// OpenHero patch: `MOST_QUADS` squares with vertices of their own, one
+    /// after the other.
+    pub indices_quads: Range<u32>,
     pub full_index_range: Range<wgpu::BufferAddress>,
 }
+
+/// OpenHero patch: how many squares one draw call can hold.
+const MOST_QUADS: u32 = 4096;
 
 impl Quad {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -247,14 +253,17 @@ impl Quad {
             wgpu::BufferUsages::VERTEX,
         );
 
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Quad indices"),
-            contents: bytemuck::cast_slice(&[0, 1, 2, 0, 2, 3, 0, 1, 2, 3, 0]),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let mut indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3, 0, 1, 2, 3, 0];
         let indices_quad = 0..6;
         let indices_line = 0..2;
         let indices_line_rect = 6..11;
+        indices.extend((0..MOST_QUADS).flat_map(|quad| [0, 1, 2, 0, 2, 3].map(|at| quad * 4 + at)));
+        let indices_quads = 11..indices.len() as u32;
+        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Quad indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
         let full_index_range = 0..index_buffer.size();
 
         Self {
@@ -267,6 +276,7 @@ impl Quad {
             indices_quad,
             indices_line,
             indices_line_rect,
+            indices_quads,
             full_index_range,
         }
     }

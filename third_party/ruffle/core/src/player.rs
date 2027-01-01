@@ -2283,6 +2283,11 @@ impl Player {
             };
 
             stage.render_viewport(&mut render_context);
+            // The letters drawn for the first time. (OpenHero patch.)
+            render_context
+                .library
+                .small_text()
+                .upload(render_context.renderer);
 
             #[cfg(feature = "egui")]
             {

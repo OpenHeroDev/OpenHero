@@ -467,6 +467,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_REQUIRE_TRAINER` | `1` makes the player learn abilities from a class trainer, in place of the Require Class Trainer setting in Preferences. By default the character learns them when they gain a level. |
 | `OPENHERO_SIM_POP` | How many simulated players an area has: `low`, `medium` or `high`, or `0` for none. |
 | `OPENHERO_PERF_OVERLAY` | `1` shows the performance overlay and `0` hides it. |
+| `OPENHERO_HUD_TEXT_SHAPES` | `1` draws the small text of SWTOR's own windows from its outlines, to compare. Without it, small letters are drawn from pictures that are sharp at every quality. |
 | `OPENHERO_MOD_DEV` | Set it to `1` and changed mod menus load again while the program runs. |
 | `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
 | `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |
