@@ -1616,8 +1616,9 @@ pub struct GhostLook {
 
 impl GhostLook {
     /// The look a `Change Hologram Mode` action asks for. `None` is the
-    /// projector's look, which every other argument brings back.
-    fn of(action: &TimelineAction) -> Option<Self> {
+    /// projector's look, which every other argument brings back. `previous` is
+    /// the ghost look the scene asked for last.
+    fn of(action: &TimelineAction, previous: Option<Self>) -> Option<Self> {
         let light = Self {
             hue: [0.3294, 0.5, 1.0],
             blend: 0.35,
@@ -1655,6 +1656,7 @@ impl GhostLook {
                     samples: number("KernelSample", light.samples as f32).clamp(1.0, 31.0) as u32,
                 })
             }
+            "FORCE GHOST(PREVIOUS)" => Some(previous.unwrap_or(light)),
             _ => None,
         }
     }
@@ -1989,6 +1991,9 @@ pub struct Director {
     pub force_ghosts: Vec<ActorTarget>,
     /// How the scene draws its holograms now. `None` is the projector's look.
     pub ghost_look: Option<GhostLook>,
+    /// The last ghost look of the scene, which `Force Ghost(Previous)` takes
+    /// up again.
+    last_ghost_look: Option<GhostLook>,
     /// The record each stage group's NPC ids name (`npc.…`), so a group's
     /// default marks reach every actor it lists, not only the speaker.
     pub group_npcs: HashMap<u64, String>,
@@ -2517,6 +2522,7 @@ impl Director {
             holograms: Vec::new(),
             force_ghosts: Vec::new(),
             ghost_look: None,
+            last_ghost_look: None,
             group_npcs: HashMap::new(),
             speaker_names: HashMap::new(),
             unnamed_lead: None,
@@ -3834,7 +3840,8 @@ impl Director {
             }
             "Change Hologram Mode" => {
                 // The action names an actor, but the game ignores it.
-                self.ghost_look = GhostLook::of(action);
+                self.ghost_look = GhostLook::of(action, self.last_ghost_look);
+                self.last_ghost_look = self.ghost_look.or(self.last_ghost_look);
                 Some(CutsceneEvent::HologramLook {
                     ghost: self.ghost_look,
                     actors: self.holograms.clone(),
@@ -5742,13 +5749,18 @@ mod tests {
 
     #[test]
     fn a_hologram_mode_without_a_ghost_brings_the_projector_look_back() {
-        let look = |arg: &str| GhostLook::of(&act("Change Hologram Mode", arg, 0, "Red=0;"));
+        let look = |arg: &str| GhostLook::of(&act("Change Hologram Mode", arg, 0, "Red=0;"), None);
         assert_eq!(look("Force Ghost(Dark)").unwrap().transparency, 0.75);
         // Only the manual look reads the parameters.
         assert_eq!(look("Force Ghost(Light)").unwrap().hue[0], 0.3294);
         assert_eq!(look("Force Ghost(Manual)").unwrap().hue[0], 0.0);
         assert_eq!(look("Hologram"), None);
         assert_eq!(look(""), None);
+        // This one takes up the look from before, or the light one.
+        let again = act("Change Hologram Mode", "Force Ghost(Previous)", 0, "");
+        let dark = look("Force Ghost(Dark)");
+        assert_eq!(GhostLook::of(&again, dark), dark);
+        assert_eq!(GhostLook::of(&again, None), look("Force Ghost(Light)"));
     }
 
     fn act(kind: &str, arg: &str, actor: i64, params: &str) -> TimelineAction {
