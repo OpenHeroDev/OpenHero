@@ -2046,8 +2046,8 @@ pub(crate) fn act(
             sliders_dirty = true;
         }
         if screen.shot.is_none() {
-            game.facing = (screen.yaw + std::f32::consts::PI + TURN.load_f32())
-                .rem_euclid(std::f32::consts::TAU);
+            game.facing =
+                creator::turned_facing(screen.yaw + std::f32::consts::PI, TURN.load_f32());
         }
         if sliders_dirty || p.sliders.is_empty() {
             let now_sliders = match faces.as_ref() {
@@ -2397,8 +2397,7 @@ pub(crate) fn film(
             shot.fov_degrees,
         ));
         if let Some(facing) = g.to.facing {
-            game.facing =
-                (facing_angle(facing) + style_turn(&p) + *turned).rem_euclid(std::f32::consts::TAU);
+            game.facing = creator::turned_facing(facing_angle(facing) + style_turn(&p), *turned);
             if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() && *logged_facing != Some(p.style) {
                 *logged_facing = Some(p.style);
                 let to_camera = g.to.stand.map(|at| Vec3::from(g.to.shot.eye) - at);
@@ -2452,7 +2451,9 @@ fn turn_sign() -> f32 {
 /// Whether Customize is zoomed in (the movie's zoom button and wheel).
 static ZOOM: AtomicBool = AtomicBool::new(false);
 
-/// How far the movie's rotate buttons have turned the character, radians.
+/// How far the player has turned the character, in radians. A positive turn
+/// takes the side that faces the player to the right
+/// ([`creator::turned_facing`]).
 struct TurnCell(std::sync::atomic::AtomicU32);
 impl TurnCell {
     fn load_f32(&self) -> f32 {

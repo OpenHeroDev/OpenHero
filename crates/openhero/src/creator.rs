@@ -623,6 +623,14 @@ fn moves(controls: &Controls) -> Vec<Move> {
     out
 }
 
+/// The way a character faces after a turn by `by` radians in front of the
+/// creator's camera. A positive turn takes the side that faces the player to
+/// the right, as the hand does that drags it. A facing angle grows the other
+/// way round.
+pub(crate) fn turned_facing(facing: f32, by: f32) -> f32 {
+    (facing - by).rem_euclid(std::f32::consts::TAU)
+}
+
 /// Turns the character (left mouse drag, Q and E, the right stick) and
 /// zooms the camera (the mouse wheel, the triggers).
 fn turn_and_zoom(g: &mut Game, screen: &mut CreatorScreen, controls: &Controls, dt: f32) {
@@ -643,7 +651,7 @@ fn turn_and_zoom(g: &mut Game, screen: &mut CreatorScreen, controls: &Controls, 
         let inward = pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0);
         zoom += (out - inward) * dt;
     }
-    g.facing = (g.facing + turn).rem_euclid(std::f32::consts::TAU);
+    g.facing = turned_facing(g.facing, turn);
     screen.zoom = (screen.zoom + zoom).clamp(0.5, 2.5);
 }
 
@@ -870,6 +878,25 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
     use openhero_state::MenuPadGate;
+
+    #[test]
+    fn a_character_turns_the_way_the_player_pushes() {
+        // How the game places a body that faces this way (`combat_input`).
+        let body = |facing: f32| Quat::from_rotation_y(-facing + std::f32::consts::PI);
+        for facing in [0.0, 1.2, 4.0] {
+            // The camera in front of them, and where the side that faced it
+            // is in the picture after a turn, to the right of the middle.
+            let front = body(facing) * Vec3::Z;
+            let view = Transform::from_translation(front * 3.0).looking_at(Vec3::ZERO, Vec3::Y);
+            let side = |by| {
+                let now = body(turned_facing(facing, by)) * Vec3::Z;
+                (view.rotation.inverse() * now).x
+            };
+            assert!(side(0.0).abs() < 1e-5);
+            assert!(side(0.3) > 0.2, "to the right");
+            assert!(side(-0.3) < -0.2, "to the left");
+        }
+    }
 
     #[test]
     fn a_press_that_a_menu_had_does_nothing_here() {
