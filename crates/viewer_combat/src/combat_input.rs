@@ -3543,7 +3543,7 @@ fn quick_keys_use_wheel(g: &Game) -> bool {
 
 /// The place on the wheel that a quick key uses. In the action style the two
 /// bumpers together are quick key 6, as they are on its quickbar.
-fn wheel_place(g: &Game, bar: u8, slot: u8, eso_dual_bar: bool) -> usize {
+fn wheel_place(g: &mut Game, bar: u8, slot: u8, eso_dual_bar: bool) -> usize {
     if eso_dual_bar && bar == 0 && bumpers_are_six(g, slot) {
         5
     } else {
@@ -3587,12 +3587,20 @@ fn place_on_bar(g: &Game, place: usize, eso_dual_bar: bool) -> Option<u8> {
 
 /// Whether both bumpers are quick keys 4 and 5 and held together. On ESO's
 /// gamepad that is the sixth slot. Two other buttons on these slots stay what
-/// they are.
-fn bumpers_are_six(g: &Game, slot: u8) -> bool {
+/// they are. A bumper that waits for a tap or a hold counts too, and it does
+/// nothing by itself after this.
+fn bumpers_are_six(g: &mut Game, slot: u8) -> bool {
     let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
-    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper]
-        .map(|bumper| g.mapper.action_of(&Source::Pad(bumper)));
-    matches!(slot, 3 | 4) && (bumpers == chord || bumpers == [chord[1], chord[0]])
+    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper].map(Source::Pad);
+    let does = |b: &Source| g.mapper.action_of(b).or_else(|| g.mapper.tap_of(b));
+    let does = [does(&bumpers[0]), does(&bumpers[1])];
+    let six = matches!(slot, 3 | 4) && (does == chord || does == [chord[1], chord[0]]);
+    if six {
+        for bumper in &bumpers {
+            g.mapper.use_up(bumper);
+        }
+    }
+    six
 }
 
 /// A frame's actions, as intents and camera changes.
@@ -10745,25 +10753,46 @@ mod action_control_tests {
     #[test]
     fn only_the_two_bumpers_together_are_slot_6() {
         use input::PadButton::{LeftBumper as L1, LeftTrigger as L2, RightBumper as R1};
-        // Each button goes down while the ones before it are held.
-        let places = |buttons: [(input::PadButton, u8); 2]| {
+        // Each button goes down while the ones before it are held. L1 can also
+        // have a hold, and waits for that.
+        let places = |buttons: [(input::PadButton, u8); 2], hold: bool| {
             let mut g = two_bars(6);
             let mut pad = input::Profile::gamepad_action();
             pad.binds.retain(|_, a| *a != Action::AbilityWheel);
+            pad.binds.retain(|_, a| hold || *a != Action::WindowRing);
             for (button, number) in buttons {
                 pad.bind(input::Source::Pad(button), Modifiers::NONE, slot(number));
             }
             g.mapper = input::Mapper::new(vec![pad]);
-            buttons.map(|(button, _)| {
+            let used = buttons.map(|(button, _)| {
                 g.mapper.press(input::Source::Pad(button));
                 let f = g.mapper.finish(0.016);
                 place_used(&mut g, &f)
-            })
+            });
+            // What comes of the two when they are let go.
+            for (button, _) in buttons {
+                g.mapper.release(input::Source::Pad(button));
+            }
+            let f = g.mapper.finish(0.016);
+            (used, place_used(&mut g, &f))
         };
-        assert_eq!(places([(L1, 4), (L2, 5)]), [Some(4), Some(5)]);
-        assert_eq!(places([(L2, 5), (L1, 4)]), [Some(5), Some(4)]);
-        assert_eq!(places([(L1, 4), (R1, 5)]), [Some(4), Some(6)]);
-        assert_eq!(places([(R1, 4), (L1, 5)]), [Some(4), Some(6)]);
+        let at_once = [
+            ([(L1, 4), (L2, 5)], [Some(4), Some(5)]),
+            ([(L2, 5), (L1, 4)], [Some(5), Some(4)]),
+            ([(L1, 4), (R1, 5)], [Some(4), Some(6)]),
+            ([(R1, 4), (L1, 5)], [Some(4), Some(6)]),
+        ];
+        for (buttons, used) in at_once {
+            assert_eq!(places(buttons, false), (used, None));
+        }
+        let waits = [
+            ([(L1, 4), (L2, 5)], ([None, Some(5)], Some(4))),
+            ([(L1, 4), (R1, 5)], ([None, Some(6)], None)),
+            ([(R1, 4), (L1, 5)], ([Some(4), Some(6)], None)),
+        ];
+        for (buttons, used) in waits {
+            assert_eq!(places(buttons, true), used);
+        }
     }
 
     #[test]
@@ -11014,6 +11043,9 @@ mod action_control_tests {
     fn a_tap_of_start_opens_the_menu_and_a_hold_the_window_ring() {
         let start = [GamepadButton::Start];
         let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        let button = input::Source::Pad(input::PadButton::Start);
+        let pad = &mut g.mapper.profiles[input::options::PAD];
+        pad.rebind(Action::WindowRing, button, input::Modifiers::NONE);
         g.flash_hud = true;
         g.escape = false;
         let mut app = input_app(g);

@@ -1,8 +1,8 @@
 //! The ring of windows. Holding its button opens it, and it opens one of eight
 //! windows. It is the ability wheel's drawing with names in place of icons.
 //!
-//! The button is Start, unless the player chose another one on the Key Bindings
-//! page ([`input::Profile::ring_buttons`]).
+//! The button is the left bumper, unless the player chose another one on the Key
+//! Bindings page ([`input::Profile::ring_buttons`]).
 //!
 //! # Choosing
 //!
@@ -28,8 +28,8 @@
 //!
 //! The left stick moves the character and never chooses. The ability wheel has
 //! the same rule, and the gamepad's left stick stays with the game while any
-//! window is open. The D-pad is under the same thumb, so a player can hold
-//! Start with one hand and choose with the other.
+//! window is open. The D-pad is under the same thumb, so a player who holds the
+//! bumper chooses with either thumb.
 //!
 //! # The order in a frame
 //!

@@ -2134,12 +2134,12 @@ fn build_gamepad_menus_page(
         );
     });
     section_card(parent, ctx, "RING OF WINDOWS", |card| {
-        let [start, accept] = [Role::Start, Role::Accept].map(symbols::role_name);
+        let [bumper, accept] = [Role::Tab(-1), Role::Accept].map(symbols::role_name);
         described(
             card,
             ctx,
             &format!(
-                "Hold the {start} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
+                "Hold the {bumper} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
             ),
             |cell| {
                 draw_dropdown(

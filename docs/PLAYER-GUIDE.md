@@ -362,12 +362,14 @@ symbols of the gamepad you use.
 | LT and RT | Go to the previous or next page. |
 | Right stick | Scrolls a list, turns a character, or moves and zooms a map. |
 | Right stick click | Turns a free pointer on or off. The right stick then moves it like a mouse. |
-| Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
-| Start (hold) | Opens a ring with eight windows. Point at one with the D-pad or the right stick, and let go of Start to open it. |
+| Start | Closes all windows. If no window is open, it opens the Escape menu. |
 
 - **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
   through the tabs at the bottom.
-- **Ring of windows.** The Window Ring option on the Gamepad Menus page has two
+- **Ring of windows.** Hold LB while no window is open, and a ring with eight windows
+  opens. Point at one with the D-pad or the right stick, and let go of LB to open it. A
+  short press of LB still does what LB is set to. If you press another button with LB,
+  the ring does not open. The Window Ring option on the Gamepad Menus page has two
   settings. With Stay Open, the ring stays on the screen if you let go of the button
   without pointing at a window. You then press A to open one, or B to close the ring.
   With Hold and Release, the ring always closes when you let go of the button. It

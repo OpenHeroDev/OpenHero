@@ -2532,7 +2532,7 @@ mod tests {
         };
         let (_, default) = opts::defaults(CombatStyle::Action);
         let mut pad = default.clone();
-        assert_eq!(shown(&pad, ring), ["HOLD MENU", ""]);
+        assert_eq!(shown(&pad, ring), ["HOLD LB", ""]);
 
         // The camera stays on Select, so nothing was unbound.
         let select = on(GamepadButton::Select);
