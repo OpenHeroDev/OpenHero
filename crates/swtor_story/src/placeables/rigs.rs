@@ -16,7 +16,8 @@
 //! The clips leave the skeleton's root unturned, while its rest pose turns the
 //! root by half a turn. A posed rig is therefore half a turn round from the way
 //! its mesh is stored. The collision models that some ships carry beside their
-//! rig agree: they fit it only that way round.
+//! rig agree: they fit it only that way round. The networks call the track of
+//! the root `GOD`, while the skeletons call the bone `Bip01`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -568,12 +569,12 @@ impl Rig {
             clip.name_bones(&bones);
         }
         let pose = clip.skeleton_pose_at(if at_end { clip.length } else { 0.0 });
-        let keys: HashMap<&str, (Quat, V3)> = clip
-            .bones
-            .iter()
-            .zip(pose)
-            .filter_map(|(bone, key)| Some((bone.name.as_deref()?, key)))
-            .collect();
+        let keys = bone_keys(
+            clip.bones
+                .iter()
+                .zip(pose)
+                .filter_map(|(bone, key)| Some((bone.name.as_deref()?, key))),
+        );
         if keys.is_empty() {
             return Err(format!("the clip {name} names no bones"));
         }
@@ -581,6 +582,25 @@ impl Rig {
             keys.get(bone).copied()
         }))
     }
+}
+
+/// The keys of a clip's `tracks` by the names the skeleton gives its bones.
+/// The networks call the root's track `GOD`, and the skeleton's bone is
+/// `Bip01`. Without its key the root would keep the half turn of its rest
+/// pose, and the rig would stand back to front.
+fn bone_keys<'a>(
+    tracks: impl Iterator<Item = (&'a str, (Quat, V3))>,
+) -> HashMap<&'a str, (Quat, V3)> {
+    tracks
+        .map(|(name, key)| {
+            let bone = if name == jba::FILE_ROOT {
+                jba::ROOT
+            } else {
+                name
+            };
+            (bone, key)
+        })
+        .collect()
 }
 
 #[cfg(test)]

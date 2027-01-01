@@ -295,6 +295,21 @@ fn a_rig_at_rest_is_half_a_turn_from_its_stored_mesh() {
     assert!(near(rest.meshes[0].vertices[2].position, [1.0, 0.0, 3.0]));
 }
 
+#[test]
+fn the_networks_name_for_the_root_turns_the_rig() {
+    let (model, skeleton) = turned_rig();
+    let still = (Quat::IDENTITY, V3::ZERO);
+    let keys = bone_keys([("Master", still), (jba::FILE_ROOT, still), ("Root", still)].into_iter());
+    assert!(keys.contains_key(jba::ROOT));
+    assert!(!keys.contains_key(jba::FILE_ROOT));
+    let out = posed(&model, Some(&skeleton), &|bone| keys.get(bone).copied());
+    let tip = out.meshes[0].vertices[2].position;
+    assert!(
+        (tip[0] + 1.0).abs() < 1e-5 && (tip[2] + 3.0).abs() < 1e-5,
+        "{tip:?}"
+    );
+}
+
 /// Rigs of the game's data, each read and posed as an area does it.
 #[test]
 fn real_rigs_rest_in_the_poses_their_records_ask_for() {
@@ -346,4 +361,19 @@ fn real_rigs_rest_in_the_poses_their_records_ask_for() {
     assert!(!model.materials.is_empty());
     let size = [0, 1, 2].map(|i| model.bounds.max[i] - model.bounds.min[i]);
     assert!(size.iter().all(|s| s.is_finite() && *s > 0.0), "{size:?}");
+    // Its long bow points away from the spawner's front, so the hull passes
+    // the whole window of the bridge.
+    assert!(model.bounds.min[2] < -20.0, "{:?}", model.bounds);
+    assert!(model.bounds.max[2] < 10.0, "{:?}", model.bounds);
+
+    // The closed leaves of the Esseles's lifts curve out of the cabin. They are
+    // stored on the other side of the spawner.
+    let (_, door) = pieces_of("plc.generic.door.repship_elevatordoor_basic");
+    let (_, closed) = door
+        .iter()
+        .find(|(piece, _)| piece.pose.as_deref() == Some(CLOSED))
+        .expect("the door has a closed pose");
+    let (_, model) = closed.as_ref().expect("the door is in sight");
+    assert!(model.bounds.min[2] > -0.05, "{:?}", model.bounds);
+    assert!(model.bounds.max[2] > 0.1, "{:?}", model.bounds);
 }
