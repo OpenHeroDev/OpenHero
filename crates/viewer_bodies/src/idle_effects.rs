@@ -785,21 +785,22 @@ mod tests {
             catalog: &catalog,
             install: &install,
         };
-        for (npc, look) in [
+        let holo = "epp.world_design.generic.npc_fx.holo_npc";
+        for (npc, own) in [
             (
                 "npc.location.coruscant.class.jedi_knight.race_to_the_ruins.lord_praven_holo",
-                "epp.world_design.generic.npc_fx.holo_npc",
+                vec![holo],
             ),
-            // Its look is in a package of its own.
+            // It has a look of its own besides.
             (
                 "npc.exp.seasons.02.ep_06.extras.vaylin_holostatue",
-                "epp.world_design.generic.npc_fx.holo_npc",
+                vec!["epp.exp.seasons.02.ep_06.utility.vaylin_holostatue", holo],
             ),
         ] {
             let record = catalog.fields_by_name(&install, npc).expect("the record");
             let looks = swtor_combat_data::loadout::standing_looks(&source, &record);
-            assert_eq!(looks, [look], "{npc}");
-            let script = read_script(&install, &catalog, look).expect("its effect");
+            assert_eq!(looks, own, "{npc}");
+            let script = read_script(&install, &catalog, holo).expect("its effect");
             let light = script.effects[0].as_ref().expect("the light");
             assert!(light.is_looping);
             assert!(!light.projectors.is_empty());

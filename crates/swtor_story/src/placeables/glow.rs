@@ -283,7 +283,8 @@ mod tests {
         let (mailbox, _) = read("plc.location.tython.mailbox.mailbox");
         assert!(!mailbox.pulses(MISSION));
         let (_, lit) = read("plc.location.tython.world.early_lessons.flesh_raider_supplies");
-        assert_eq!(lit, 0);
+        // Of its ten models only one heap of junk glows.
+        assert_eq!(lit, 1);
         let (beacon, _) = read("plc.location.tython.world.early_lessons.signal_beacon");
         assert!(beacon.pieces.is_none() && beacon.pulses(MISSION));
     }
