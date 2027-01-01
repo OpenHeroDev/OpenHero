@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Ruffle is its own small workspace; see third_party/ruffle/README.md.
-# bevy_pbr, cpal and wgpu-core are patched copies of the published crates.
+# bevy_ecs, bevy_pbr, cpal and wgpu-core are patched copies of the published crates.
 exclude = ["third_party"]
 
 [workspace.package]
@@ -107,7 +107,10 @@ memmap2 = "0.9"
 # Bevy 0.19.1 never frees the first half of a changed material, so the frame
 # rate falls while the game runs. Bevy 0.20 has the fix; see the folder's README.
 # wgpu-core looks at every texture of a scene many times in each frame.
+# bevy_ecs hands every small system to another thread, which takes longer than
+# most of them do.
 [patch.crates-io]
+bevy_ecs = { path = "third_party/bevy_ecs" }
 bevy_pbr = { path = "third_party/bevy_pbr" }
 cpal = { path = "third_party/cpal" }
 wgpu-core = { path = "third_party/wgpu-core" }

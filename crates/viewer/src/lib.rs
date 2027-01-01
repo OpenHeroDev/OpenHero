@@ -39,6 +39,8 @@ pub mod options;
 pub mod piece_ready;
 pub mod piece_watch;
 pub mod run_env;
+#[cfg(test)]
+mod schedule_tests;
 pub mod setup;
 pub mod shader_threads;
 pub mod skin;
