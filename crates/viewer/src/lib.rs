@@ -150,6 +150,18 @@ pub fn camera_pose(rig: &Rig, feet: Vec3) -> (Vec3, Vec3) {
     (metres_to_bevy(eye), metres_to_bevy(look))
 }
 
+/// How a rig that is on its way into the character's head, or there already,
+/// moves its camera to the character's eyes ([`Rig::eyes`]).
+fn to_the_eyes(rig: &Rig) -> Vec3 {
+    first_person_frame(rig.yaw) * Vec3::from(rig.eyes)
+}
+
+/// Turns metres to the left, up and ahead of a camera with this yaw into Bevy's
+/// space. A character's model has the same axes, as it faces +Z.
+pub fn first_person_frame(yaw: f32) -> Quat {
+    Quat::from_rotation_y(std::f32::consts::PI - yaw)
+}
+
 /// How much room the camera keeps from walls, in metres.
 pub const CAMERA_RADIUS: f32 = 0.25;
 
@@ -185,8 +197,10 @@ pub fn compressed_shoulder(shoulder: f32, boom_dist: f32, start: f32, end: f32) 
 /// stay centered. With no room left it becomes a first-person view from the
 /// head. Uncollided (at `distance >= 2.0` m), this is exactly `camera_pose`.
 /// The player can also choose the first person view ([`Rig::go_into_head`]).
+/// The camera stands at the character's eyes then ([`Rig::eyes`]).
 pub fn camera_view(rig: &Rig, feet: Vec3, collision: &collision::Collision) -> (Vec3, Vec3, bool) {
     let rig = &rig.drawn();
+    let feet = feet + to_the_eyes(rig);
     let (eye, look) = camera_pose(rig, feet);
     let forward = (look - eye).normalize_or_zero();
     // `orbit`'s own answer with the boom pulled all the way in is the line it
@@ -243,6 +257,7 @@ pub fn camera_view_smoothed(
     dt: f32,
 ) -> (Vec3, Vec3, bool) {
     let rig = &rig.drawn();
+    let feet = feet + to_the_eyes(rig);
     let smooth_y = height.update(feet.y, dt);
     let smooth_feet = Vec3::new(feet.x, smooth_y, feet.z);
     let (eye, look) = camera_pose(rig, smooth_feet);
@@ -592,8 +607,18 @@ mod tests {
         assert!(head);
         assert!((eye - Vec3::new(1.0, EYE_HEIGHT, 0.0)).length() < 1e-5);
         assert!((look - eye - dir_to_bevy(rig.forward())).length() < 1e-5);
+        // The character's eyes are to the left of the feet, higher and ahead.
+        rig.eyes = [0.05, 0.1, 0.15];
+        let (eye, ..) = camera_view(&rig, Vec3::X, &open);
+        assert!((eye - Vec3::new(0.95, EYE_HEIGHT + 0.1, -0.15)).length() < 1e-5);
+        rig.yaw = std::f32::consts::FRAC_PI_2;
+        let (eye, ..) = camera_view(&rig, Vec3::X, &open);
+        assert!((eye - Vec3::new(1.15, EYE_HEIGHT + 0.1, -0.05)).length() < 1e-5);
+        rig.yaw = 0.0;
         rig.go_into_head(false, 1.0);
-        assert!(!camera_view(&rig, Vec3::X, &open).2);
+        let (outside, _, head) = camera_view(&rig, Vec3::X, &open);
+        rig.eyes = [0.0; 3];
+        assert!(!head && outside == camera_view(&rig, Vec3::X, &open).0);
     }
 
     #[test]

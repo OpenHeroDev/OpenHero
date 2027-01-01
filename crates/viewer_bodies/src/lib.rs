@@ -20,6 +20,7 @@ pub mod fx;
 pub mod held_hits;
 pub mod idle_effects;
 pub mod jolt;
+pub mod own_body;
 pub mod placed_idle;
 pub mod swing_ways;
 
@@ -89,6 +90,7 @@ impl Plugin for BodiesPlugin {
                         .before(animate_skinned_bodies),
                     animate_skinned_bodies,
                     update_character_lods.after(animate_skinned_bodies),
+                    own_body::cut_head.after(animate_skinned_bodies),
                     (
                         keep_scene_weapons,
                         saber_blades,
@@ -2559,6 +2561,7 @@ fn attach_outfit_inner(
     let mut melee_pieces = Vec::new();
     let mut ranged_pieces = Vec::new();
     let mut head_pieces = Vec::new();
+    let mut head_parts = Vec::new();
     let mut helmet_pieces = Vec::new();
     let mut lod_pieces = Vec::new();
     // The pieces whose material has wrinkle maps.
@@ -2759,6 +2762,9 @@ fn attach_outfit_inner(
             if is_head {
                 head_pieces.push(drawn);
             }
+            if is_head_part(&part.slot) {
+                head_parts.push(drawn);
+            }
             if let Some((level, coarsest)) = piece_lod {
                 lod_pieces.push((drawn, level, coarsest));
                 lod_groups.push(level_set.unwrap_or(0));
@@ -2824,6 +2830,9 @@ fn attach_outfit_inner(
             shown: [Vec4::ZERO; 2],
         });
     }
+    commands
+        .entity(root)
+        .insert(own_body::HeadParts(head_parts));
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
         joints,
@@ -7611,7 +7620,8 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
 /// when `strafe_body_turn` is disabled so the spine counter-twists forward.
 /// While the player aims by hand in Action mode, the camera goes before any
-/// target. In the character creator the character faces the way it is turned:
+/// target. In the first person view the chest follows the camera in every style.
+/// In the character creator the character faces the way it is turned:
 /// the camera there is not the game's, whose yaw is from before.
 pub fn aim_twist(g: &Game) -> f32 {
     aim_twist_toward(g, chosen_target(g))
@@ -7645,7 +7655,7 @@ fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
     let target = chosen.filter(|_| !by_hand);
     let want = match target.and_then(|t| g.world.unit(t)) {
         Some(u) => targeting::face_yaw(me.position.map(|v| v as f32), u.position.map(|v| v as f32)),
-        None if g.rig.mode == Mode::Action => g.rig.yaw,
+        None if g.rig.mode == Mode::Action || g.rig.in_head() => g.rig.yaw,
         None if viewer::tune::Movement::current().strafe_body_turn <= 0.5 => g.facing,
         None => return 0.0,
     };
@@ -13193,6 +13203,13 @@ mod m1_tests {
         g.rig.mode = play::camera::Mode::Action;
         g.rig.yaw = g.facing;
         assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+        // In the first person view the other styles do the same.
+        g.rig.mode = play::camera::Mode::Classic;
+        assert_eq!(aim_twist(&g), 0.0);
+        g.rig.into_head = 1.0;
+        assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+        g.rig.into_head = 0.0;
+        g.rig.mode = play::camera::Mode::Action;
         // An enemy who is only near the crosshair changes nothing.
         set_target(&mut g, EntityId(10));
         g.soft.current = Some(EntityId(10));

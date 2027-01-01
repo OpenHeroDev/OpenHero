@@ -660,6 +660,7 @@ impl PreferencesDraft {
                 gp.action_free_orbit_ooc = def.action_free_orbit_ooc;
                 gp.first_person = def.first_person;
                 gp.first_person_fov = def.first_person_fov;
+                gp.first_person_bob = def.first_person_bob;
             }
             FeatureCategory::TacticalStyle => {
                 gp.tactical_auto_attack = def.tactical_auto_attack;

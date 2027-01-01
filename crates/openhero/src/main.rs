@@ -339,7 +339,6 @@ fn register_openhero_hooks() {
         },
         complete_mission_reward: story::complete_mission_reward,
         grant_for_kill: experience::grant_for_kill,
-        set_player_first_person: portrait::set_player_first_person,
         charselect_lens: || {
             #[cfg(feature = "flash_hud")]
             {

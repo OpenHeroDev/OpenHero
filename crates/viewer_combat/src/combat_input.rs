@@ -1,6 +1,7 @@
 //! Player input, menu/picker actions, target picking, missions, combat step, and sync.
 
 use super::*;
+use crate::own_eyes::{OwnEyes, OwnPose};
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
 use play::repeat::Asked;
@@ -8,6 +9,7 @@ use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
 use viewer_area::hydra_runner::owners;
+use viewer_bodies::own_body::{self, OwnBody};
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -4373,7 +4375,10 @@ pub fn update_body_yaw(g: &mut Game, dt: f32) {
         let rel = wrap(way - g.facing);
         let is_fwd = !play::steer::bearing_is_backpedal(rel.to_degrees());
         let raw_bearing = if is_fwd { rel } else { wrap(rel + PI) };
-        let full_turn = g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5;
+        // In the first person view a body that turned all the way would have its
+        // shoulder in front of the camera.
+        let full_turn =
+            g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5 && !g.rig.in_head();
         if full_turn {
             raw_bearing
         } else {
@@ -8945,6 +8950,8 @@ pub fn sync(
         ),
     >,
     mut unseen: crate::unseen::UnseenCheck,
+    mut own_eyes: Local<OwnEyes>,
+    joints: Query<&Transform, (Without<Body>, Without<MainCamera>, Without<TargetMarker>)>,
 ) {
     let g = &mut *game;
     let dt = time.delta_secs();
@@ -9024,14 +9031,36 @@ pub fn sync(
     let plays = !filming && lens <= 1.0 && g.world.unit(PLAYER).is_some_and(|u| u.alive());
     g.rig
         .go_into_head(g.menu.gameplay.first_person && plays, dt);
+    // The bodies get their new pose after this, so the eyes are where they were
+    // in the picture before.
+    let joint = |joint: Option<Entity>| joints.get(joint?).ok();
+    let own_pose = bodies
+        .iter()
+        .filter(|body| g.rig.into_head > 0.0 && body.1.0 == PLAYER)
+        .find_map(|(_, _, _, at, _, _, body, _)| {
+            let body = body?;
+            Some(OwnPose {
+                head: joint(viewer_bodies::head_joint(body))?.translation,
+                eyes: own_body::eyes_from_head(body),
+                upright: own_body::upright(body, joint(own_body::neck_joint(body))?),
+                size: at.scale,
+            })
+        });
+    let bob = g.menu.gameplay.first_person_bob;
+    let own_shift = own_eyes.step(&mut g.rig, own_pose.as_ref(), g.body_yaw, bob, dt);
     // Restored to unsmoothed `camera_view` (vertical height smoothing lagged
     // during jumping and climbing stairs; see docs/CAMERA-AND-INTERACTION-SPEC.md
     // to re-enable `viewer::camera_view_smoothed`).
     let (eye, look, head) = camera_view(&g.rig, feet, &walk.collision);
     let first_person = head && !filming;
-    // In first person the world's camera no longer draws the player, but
+    // In first person the world's camera no longer draws the player's head, but
     // the character sheet's preview and the portrait still do.
-    (openhero_state::hooks().set_player_first_person)(first_person);
+    let shown = if first_person {
+        own_eyes.shown(&g.rig, own_pose.as_ref())
+    } else {
+        OwnBody::Whole
+    };
+    own_body::show(shown);
     // Where the picture has a unit that is not the player.
     let seen = |u: &sim::Unit| {
         let walks = walk.seen_foe(u.id);
@@ -9067,6 +9096,9 @@ pub fn sync(
         };
         t.translation = at + Vec3::Y * lift;
         if u.id == PLAYER {
+            if !filming {
+                t.translation += own_shift;
+            }
             if let Some(pose) = cutscene.player_pose {
                 t.rotation = Quat::from_rotation_y(pose.model_yaw());
             } else {
@@ -9196,6 +9228,8 @@ pub fn sync(
     }
     if let Ok(mut p) = projection.single_mut() {
         set_fov(&mut p, fov);
+        let own_arms = shown == OwnBody::NoHead;
+        set_near(&mut p, if own_arms { NEAR_AT_EYES } else { NEAR });
     }
     let target = g
         .world
@@ -9271,6 +9305,19 @@ pub fn set_fov(projection: &mut Projection, degrees: f32) {
         && (p.fov - want).abs() > 1e-4
     {
         p.fov = want;
+    }
+}
+
+/// How close to the camera things are still drawn, in metres. In the first person
+/// view the character's own arms and weapon can be very close.
+const NEAR: f32 = 0.1;
+const NEAR_AT_EYES: f32 = 0.04;
+
+fn set_near(projection: &mut Projection, metres: f32) {
+    if let Projection::Perspective(p) = projection
+        && p.near != metres
+    {
+        p.near = metres;
     }
 }
 
@@ -10272,6 +10319,13 @@ mod respawn_tests {
         let limit = viewer::tune::Animation::current()
             .aim_limit_degrees
             .to_radians();
+        assert!((g.loco_bearing - limit).abs() < 1e-5);
+        // So does the first person view in the other styles.
+        g.rig.mode = Mode::Classic;
+        update_body_yaw(&mut g, 0.5);
+        assert!(g.loco_bearing > limit + 0.1);
+        g.rig.into_head = 1.0;
+        update_body_yaw(&mut g, 0.5);
         assert!((g.loco_bearing - limit).abs() < 1e-5);
     }
 
