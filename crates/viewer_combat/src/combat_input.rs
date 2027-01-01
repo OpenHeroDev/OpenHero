@@ -6833,7 +6833,7 @@ pub fn step(
                     .filter(|script| script.event_named("On Loot").is_some())
                 {
                     viewer_area::hydra_runner::enqueue_custom(
-                        &script_fqn,
+                        &script.name,
                         "On Loot",
                         area_id,
                         false,
