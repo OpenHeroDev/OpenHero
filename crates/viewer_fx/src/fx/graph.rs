@@ -499,8 +499,9 @@ fn make_lower<'a>(buf: &'a mut String, s: &str) -> &'a str {
 /// avoid per-frame temporary `Vec` and lowercase key `String` allocations.
 #[derive(Default)]
 pub struct FxStepScratch {
-    /// The ids of this frame's sky markers, which the budget leaves alone.
-    sky_casters: HashSet<EntityId>,
+    /// The ids of this frame's markers of skies and of effects that stand in a
+    /// room, which the budget leaves alone.
+    free_casters: HashSet<EntityId>,
     events: Vec<FxEvent>,
     due: Vec<ActionKind>,
     fired_groups: Vec<(String, Option<u32>)>,
@@ -1293,14 +1294,19 @@ pub fn step_fx_instances(
     // are thousands of metres away, so the budget would refuse them all, and
     // they must not use up what it allows a fight. The same goes for the
     // effects that stand in a room, which have a limit of their own. They are
-    // the ones that take their caster's scale.
-    scratch.sky_casters.clear();
-    scratch.sky_casters.extend(skies.iter().map(|id| id.0));
+    // the ones that take their caster's scale. The effects their particles
+    // start have the same caster and are left out with them.
+    scratch.free_casters.clear();
+    scratch.free_casters.extend(skies.iter().map(|id| id.0));
+    let in_rooms = instances
+        .iter()
+        .filter(|(_, inst, _)| inst.overrides.takes_caster_scale);
+    scratch
+        .free_casters
+        .extend(in_rooms.map(|(_, inst, _)| inst.caster));
     let active_fx_count = instances
         .iter()
-        .filter(|(_, inst, _)| {
-            !scratch.sky_casters.contains(&inst.caster) && !inst.overrides.takes_caster_scale
-        })
+        .filter(|(_, inst, _)| !scratch.free_casters.contains(&inst.caster))
         .count();
     if let Some(g) = game.as_ref()
         && g.is_changed()
@@ -2349,8 +2355,7 @@ pub fn step_fx_instances(
                 || spec.master_critical
                 // A refused blade would stay out until the weapon is drawn again.
                 || inst.target_entity.is_some()
-                || scratch.sky_casters.contains(&inst.caster)
-                || inst.overrides.takes_caster_scale;
+                || scratch.free_casters.contains(&inst.caster);
             for action in scratch.due.drain(..) {
                 if !settled
                     && let Some(needed) = action.needs(&spec)
@@ -2413,51 +2418,51 @@ pub fn step_fx_instances(
                         let model_pos =
                             super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if exempt || m.critical || budget.passes(model_pos, est_radius) {
-                            let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
-                                vfx: anim_vfx_mats.as_deref_mut(),
-                                uv: anim_uv_mats.as_deref_mut(),
-                                flipbook: anim_fb_mats.as_deref_mut(),
-                            };
-                            spawn_model_node(
-                                &mut commands,
-                                &mut inst,
-                                m,
-                                install.as_deref(),
-                                &mut cache,
-                                &mut meshes,
-                                &mut materials,
-                                &mut custom_shaders,
-                                &mut distortion_materials,
-                                &mut images,
-                                &bodies,
-                                &places,
-                            );
-                        }
+                        let drawn = exempt || m.critical || budget.passes(model_pos, est_radius);
+                        let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
+                            vfx: anim_vfx_mats.as_deref_mut(),
+                            uv: anim_uv_mats.as_deref_mut(),
+                            flipbook: anim_fb_mats.as_deref_mut(),
+                        };
+                        spawn_model_node(
+                            &mut commands,
+                            &mut inst,
+                            m,
+                            drawn,
+                            install.as_deref(),
+                            &mut cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut custom_shaders,
+                            &mut distortion_materials,
+                            &mut images,
+                            &bodies,
+                            &places,
+                        );
                     }
                     ActionKind::StartEmitter(i) => {
                         let e = &spec.emitters[i];
                         let emitter_pos =
                             super::place::rough_position(&inst, &e.place, &bodies, &places);
                         let est_radius = e.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if exempt || budget.passes(emitter_pos, est_radius) {
-                            let life_ovr = inst.overrides.emitter_lifespan(i);
-                            spawn_emitter_node(
-                                &mut commands,
-                                &mut inst,
-                                inst_entity,
-                                e,
-                                life_ovr,
-                                install.as_deref(),
-                                &mut cache,
-                                &mut meshes,
-                                &mut materials,
-                                &mut soft_materials,
-                                &mut images,
-                                &bodies,
-                                &places,
-                            );
-                        }
+                        let drawn = exempt || budget.passes(emitter_pos, est_radius);
+                        let life_ovr = inst.overrides.emitter_lifespan(i);
+                        spawn_emitter_node(
+                            &mut commands,
+                            &mut inst,
+                            inst_entity,
+                            e,
+                            drawn,
+                            life_ovr,
+                            install.as_deref(),
+                            &mut cache,
+                            &mut meshes,
+                            &mut materials,
+                            &mut soft_materials,
+                            &mut images,
+                            &bodies,
+                            &places,
+                        );
                         // An effect that runs until it is stopped (an NPC's
                         // mission marker, a scene's) keeps its emitters
                         // emitting at their own interval while it lives. The
@@ -4768,5 +4773,108 @@ mod timer_tests {
             budget.last_active_count, 31,
             "a sky's effect must not count against the budget"
         );
+    }
+
+    #[test]
+    fn busy_fight_leaves_room_effects_and_what_they_start_out_of_the_budget() {
+        let (mut world, mut schedule, _) = busy_fight();
+        let far_pos = Vec3::new(4000.0, 0.0, 0.0);
+        let room_caster = play::EntityId(600);
+        let light_fx = light_fx();
+        // The second one stands for an effect that a particle of the first
+        // starts. It has the same caster, but not the mark of a room effect.
+        let [room, nested] = [(); 2].map(|()| {
+            spawn_fx_instance(
+                &mut world.commands(),
+                light_fx.clone(),
+                room_caster,
+                None,
+                play::AbilityId(2),
+                far_pos,
+                2.0,
+            )
+        });
+        world.flush();
+        world
+            .get_mut::<FxInstance>(room)
+            .unwrap()
+            .overrides
+            .takes_caster_scale = true;
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        for (effect, what) in [(room, "a room's effect"), (nested, "what it starts")] {
+            assert!(
+                !world.get::<FxInstance>(effect).unwrap().owned.is_empty(),
+                "{what} must play even when over budget"
+            );
+        }
+        let budget = world.resource::<crate::fx_budget::FxRelevanceBudget>();
+        assert_eq!(
+            budget.last_active_count, 30,
+            "neither counts against the budget"
+        );
+    }
+
+    /// The guns of the cruiser outside the Esseles fired from the middle of the
+    /// area, because the budget had refused the node their bolts start at.
+    #[test]
+    fn a_refused_emitter_still_gives_other_nodes_their_place() {
+        use swtor_combat_data::fx::Placement;
+
+        let (mut world, mut schedule, _) = busy_fight();
+        let gun_pos = Vec3::new(4000.0, 300.0, 0.0);
+        let mut spec =
+            swtor_combat_data::fx::resolve_projectile_fallback("unknown", "", "", 1.0, 0.0);
+        let gun = &mut spec.emitters[0];
+        gun.name = "gun".into();
+        gun.place = Placement {
+            attach: NodeRef::Caster,
+            ..Placement::default()
+        };
+        gun.start_fx_name = spec.master_name.clone();
+        gun.when_to_stop = FxTrigger::Never;
+        let bolt = &mut spec.dummies[0];
+        bolt.name = "bolt".into();
+        bolt.place = Placement {
+            start: NodeRef::Node("gun".into()),
+            ..Placement::default()
+        };
+        bolt.start_fx_name = "gun".into();
+        bolt.when_to_stop = FxTrigger::Never;
+        let mut lost = bolt.clone();
+        lost.name = "lost".into();
+        lost.place.start = NodeRef::Node("absent".into());
+        spec.dummies.push(lost);
+
+        let effect = spawn_fx_instance(
+            &mut world.commands(),
+            Arc::new(spec),
+            play::EntityId(99),
+            None,
+            play::AbilityId(2),
+            gun_pos,
+            5.0,
+        );
+        world.flush();
+        for _ in 0..3 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+
+        let culled = world
+            .resource::<crate::fx_budget::FxRelevanceBudget>()
+            .threshold;
+        assert!(culled > 0.01, "the budget refuses what is so far away");
+        for name in ["gun", "bolt", "lost"] {
+            let node = world.get::<FxInstance>(effect).unwrap().nodes.get(name);
+            let node = *node.unwrap_or_else(|| panic!("{name} has a node"));
+            let at = world.get::<Transform>(node).unwrap().translation;
+            assert!(at.distance(gun_pos) < 0.01, "{name} is at {at}");
+        }
     }
 }

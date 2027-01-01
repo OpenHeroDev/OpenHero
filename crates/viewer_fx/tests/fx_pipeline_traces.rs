@@ -5514,3 +5514,63 @@ fn trace_24_room_effects_stand_in_their_place_and_go() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Trace 25: The guns of the cruiser outside the Esseles
+// ---------------------------------------------------------------------------
+/// The cruiser's guns are about 4.5 km from the bridge, and each bolt is an
+/// effect of its own that a particle starts. The bridge door is the middle of
+/// the area, where the bolts stood while the budget refused their guns.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_25_bolts_of_a_far_ship_stay_at_its_guns() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let name = "environments/all/env_all_red_blasterbolt_large.fxspec";
+    let fx = swtor_combat_data::fx::resolve(&env.install, name, false)
+        .unwrap_or_else(|| panic!("{name} resolves"));
+    let fx = Arc::new(fx);
+    let first_gun = Vec3::new(-3806.0, 366.0, -2338.0);
+    for in_room in [true, false] {
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, Vec3::new(0.0, 3.0, 25.0));
+        let mut commands = app.world_mut().commands();
+        for gun in 0..16 {
+            let at = first_gun + Vec3::X * (gun as f32 * 10.0);
+            let marker = commands
+                .spawn((Transform::from_translation(at), Visibility::default()))
+                .id();
+            let caster = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+            commands.spawn(viewer_bodies::fx::PendingFxSpawn {
+                spec: fx.clone(),
+                caster,
+                target: None,
+                ability: AbilityId(0),
+                ground_pos: None,
+                anchor_override: None,
+                target_entity: None,
+                takes_caster_scale: in_room,
+                is_weapon: false,
+            });
+        }
+        app.world_mut().flush();
+
+        let (mut drawn, mut nearest, mut farthest) = (0, f32::MAX, 0.0f32);
+        for _ in 0..240 {
+            step_app(&mut app, 0.05);
+            for point in drawn_fx(app.world_mut()).into_iter().flat_map(|d| d.points) {
+                drawn += 1;
+                nearest = nearest.min(point.length());
+                farthest = farthest.max(point.distance(first_gun));
+            }
+        }
+        println!(
+            "in a room {in_room}: {drawn} points, {nearest:.0} m from the bridge door at the nearest, up to {farthest:.0} m from the first gun"
+        );
+        assert!(nearest > 1000.0, "no bolt is drawn near the bridge");
+        if in_room {
+            assert!(drawn > 0, "the bolts of a room's effect are drawn");
+            assert!(farthest < 2000.0, "the bolts stay near their guns");
+        }
+    }
+}

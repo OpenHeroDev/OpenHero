@@ -308,6 +308,18 @@ fn body_scale_of(
     }
 }
 
+/// The effect's own spot: its caster, or the point a world effect plays at.
+fn own_spot(
+    inst: &FxInstance,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Option<Vec3> {
+    Some(match end(inst, false, bodies)? {
+        End::Object(e) => world_of(inst, e, places).translation(),
+        End::Point(p) => p,
+    })
+}
+
 /// The place a free node starts at: its expired position, or its start
 /// object's bone plus `_fxStartLocOffset` (world space, not turned, scaled by
 /// body type when requested and by `effect_scale`).
@@ -326,11 +338,7 @@ fn start_point_scaled(
             // The client starts from the origin here. OpenHero starts from
             // the effect's own spot instead: its caster, or the point a world
             // effect plays at (inferred; see the placement spec).
-            match end(inst, false, bodies) {
-                Some(End::Object(e)) => world_of(inst, e, places).translation(),
-                Some(End::Point(p)) => p,
-                None => Vec3::ZERO,
-            }
+            own_spot(inst, bodies, places).unwrap_or(Vec3::ZERO)
         }
         r @ (NodeRef::Caster | NodeRef::Target) => {
             let target = matches!(r, NodeRef::Target);
@@ -347,6 +355,9 @@ fn start_point_scaled(
             .nodes
             .get(&n.to_ascii_lowercase())
             .map(|&e| world_of(inst, e, places).translation())
+            // A start node that is not there gives the effect's own spot too
+            // (inferred), not the middle of the area.
+            .or_else(|| own_spot(inst, bodies, places))
             .unwrap_or(Vec3::ZERO),
     };
     let start_body_scale = if use_body_type_scale {
