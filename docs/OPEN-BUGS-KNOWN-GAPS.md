@@ -384,6 +384,17 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 These are the gaps that remain after the fixes of 1 January 2027 for the sixth bug list. Nobody has checked the fixes in the game yet.
 
+### Requests made after the first test
+
+Faces, shields, melee swings, interface presets and landing sounds were added later on 1 January 2027. Nobody has checked them in the game yet.
+
+- **One-piece characters** such as Arcann and Valkorion now keep their full texture size. OpenHero's shader for them still differs from SWTOR's in these points: how far light wraps around skin, how shadows are lifted, when a highlight is cut off, where the skin factor applies, the order of the highlight and the rim light, the strength of flushed skin, and the color ramp of hair.
+- **Shields of the Knights of Zakuul** sit on a mirrored bone. How SWTOR reads that bone was inferred.
+- **One Melee Swing per Click** uses three chosen numbers. A later click counts for 1.5 seconds, a target may move 2 metres beyond the range, and the off-hand weapon strikes with the last swing.
+- **Directional Melee Swings** uses swings that were sorted by measuring the average male body only. The double-bladed lightsaber's swing that rises to the right, and the one with two lightsabers that rises to the left, are other cuts played backwards. Vibroblades and other weapons are not covered.
+- **Landing sounds of bodies and of parts cut off them** always use SWTOR's sound of a body on stone, because OpenHero does not know what a floor is made of. The speed of 1.2 metres per second from which a fall is heard, the pause of 0.3 seconds between sounds and the loudness of small parts were chosen. Weapons that fall out of a hand make no new sound.
+- **Interface presets for each combat style** share the sizes of windows and the setup of the menu bar. Changes to a layout that were never saved are lost when the style changes to another preset.
+
 ### Scripts of characters and enemies
 
 The script that a spawner gives its character now runs. `RUN_SCRIPTS` in `crates/viewer_area/src/hydra/owners.rs` switches this on. A condition that OpenHero cannot work out no longer stops a script. The user decided this, because a block from a script that runs is preferred to one from a script that does not run. The log writes a line that starts with `scripts:` for each action that shows, hides or moves somebody, changes their side or changes a mission.
