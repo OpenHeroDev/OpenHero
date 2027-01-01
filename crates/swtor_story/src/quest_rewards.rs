@@ -280,11 +280,12 @@ pub fn item_looks(
     lang: &str,
 ) -> HashMap<u64, ItemLook> {
     use fmt_swtor::stb;
-    let records: Vec<(u64, fmt_swtor::gom::known::ItemRecord)> = items
+    let records: Vec<(u64, String, fmt_swtor::gom::known::ItemRecord)> = items
         .iter()
         .filter_map(|&id| {
-            let (_, fields) = catalog.fields_and_name_by_id(install, id).ok()?;
-            Some((id, fmt_swtor::gom::known::ItemRecord::from_fields(&fields)))
+            let (fqn, fields) = catalog.fields_and_name_by_id(install, id).ok()?;
+            let record = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            Some((id, fqn, record))
         })
         .collect();
     let bytes = install.read(&stb::path(lang, "itm")).and_then(Result::ok);
@@ -294,7 +295,7 @@ pub fn item_looks(
         .unwrap_or_default();
     records
         .into_iter()
-        .map(|(id, record)| {
+        .map(|(id, fqn, record)| {
             let name = record
                 .name_encoded
                 .as_deref()
@@ -304,6 +305,7 @@ pub fn item_looks(
                         .first()
                         .map(|e| e.text.to_string())
                 })
+                .or_else(|| swtor_world::new_items::display_name(install, &fqn))
                 .unwrap_or_default();
             let look = ItemLook {
                 name,
