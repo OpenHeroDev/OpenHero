@@ -9,6 +9,8 @@
 //! their alpha scaled so the share of texels at or above the cut stays the
 //! top level's (the usual coverage-preserving mip fix).
 
+use fmt_swtor::dds::nearest_byte;
+
 /// The alpha cut a cut-out's coverage is kept at, out of 1.
 const CUT: f32 = 0.5;
 
@@ -120,33 +122,34 @@ fn half_normal(level: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8
         let r0 = &level[(2 * y).min(h - 1) * row..][..row];
         let r1 = &level[(2 * y + 1).min(h - 1) * row..][..row];
         let out = &mut next[y * nw * 4..][..nw * 4];
-        for (x, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let x0 = (2 * x).min(w - 1) * 4;
-            let x1 = (2 * x + 1).min(w - 1) * 4;
-            let samples = [
-                &r0[x0..x0 + 3],
-                &r0[x1..x1 + 3],
-                &r1[x0..x0 + 3],
-                &r1[x1..x1 + 3],
-            ];
-            let mut sx = 0.0f32;
-            let mut sy = 0.0f32;
-            let mut sz = 0.0f32;
-            for s in samples {
-                sx += f32::from(s[0]) / 127.5 - 1.0;
-                sy += f32::from(s[1]) / 127.5 - 1.0;
-                sz += f32::from(s[2]) / 127.5 - 1.0;
-            }
-            let len = (sx * sx + sy * sy + sz * sz).sqrt();
-            let (nx, ny, nz) = if len > 1e-6 {
-                (sx / len, sy / len, sz / len)
-            } else {
-                (0.0, 0.0, 1.0)
+        // The mean of four texels, in the order left to right and top to bottom.
+        let mean = |four: [[u8; 4]; 4]| {
+            let sum = |channel: u32| {
+                four.iter().fold(0.0f32, |sum, texel| {
+                    let byte = (u32::from_le_bytes(*texel) >> (8 * channel)) & 255;
+                    sum + (byte as i32 as f32 / 127.5 - 1.0)
+                })
             };
-            o[0] = ((nx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-            o[1] = ((ny * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-            o[2] = ((nz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-            o[3] = 255;
+            let (sx, sy, sz) = (sum(0), sum(1), sum(2));
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            let byte = |sum: f32, flat: f32| {
+                let unit = if len > 1e-6 { sum / len } else { flat };
+                u32::from(nearest_byte((unit * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0))
+            };
+            (byte(sx, 0.0) | byte(sy, 0.0) << 8 | byte(sz, 1.0) << 16 | 255 << 24).to_le_bytes()
+        };
+        let (r0, r1) = (r0.as_chunks::<4>().0, r1.as_chunks::<4>().0);
+        let out = out.as_chunks_mut::<4>().0;
+        if w >= 2 && w.is_multiple_of(2) {
+            let pairs = r0.as_chunks::<2>().0.iter().zip(r1.as_chunks::<2>().0);
+            for (o, (a, b)) in out.iter_mut().zip(pairs) {
+                *o = mean([a[0], a[1], b[0], b[1]]);
+            }
+        } else {
+            for (x, o) in out.iter_mut().enumerate() {
+                let (x0, x1) = ((2 * x).min(w - 1), (2 * x + 1).min(w - 1));
+                *o = mean([r0[x0], r0[x1], r1[x0], r1[x1]]);
+            }
         }
     }
     next
@@ -281,6 +284,65 @@ mod tests {
         assert_eq!(coverage(&level2(&plain), 1.0), 0.0);
         let (kept, _) = chain(w, h, &rgba, true);
         assert!(coverage(&level2(&kept), 1.0) > 0.0);
+    }
+
+    /// Random normal maps, and maps of bytes around the middle, where four
+    /// texels often cancel each other out.
+    #[test]
+    fn a_smaller_normal_is_the_mean_of_four_at_unit_length() {
+        let mut seed = 9u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for (w, h) in [
+            (64, 64),
+            (16, 2),
+            (2, 16),
+            (7, 5),
+            (5, 8),
+            (1, 6),
+            (6, 1),
+            (1, 1),
+        ] {
+            for middle in [false, true] {
+                let level: Vec<u8> = (0..w * h * 4)
+                    .map(|_| {
+                        if middle {
+                            127 + (random() >> 9 & 1) as u8
+                        } else {
+                            random() as u8
+                        }
+                    })
+                    .collect();
+                let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+                let made = half_normal(&level, w, h, nw, nh);
+                assert_eq!(made.len(), nw * nh * 4);
+                for (i, texel) in made.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = (i % nw, i / nw);
+                    let mut sum = [0.0f32; 3];
+                    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)]
+                        .map(|(dx, dy)| ((2 * x + dx).min(w - 1), (2 * y + dy).min(h - 1)))
+                    {
+                        for (sum, byte) in sum.iter_mut().zip(&level[(y * w + x) * 4..]) {
+                            *sum += f32::from(*byte) / 127.5 - 1.0;
+                        }
+                    }
+                    let [sx, sy, sz] = sum;
+                    let length = (sx * sx + sy * sy + sz * sz).sqrt();
+                    let unit = if length > 1e-6 {
+                        sum.map(|sum| sum / length)
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    let [r, g, b] =
+                        unit.map(|unit| ((unit * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8);
+                    assert_eq!(*texel, [r, g, b, 255], "texel {x}, {y} under {w} x {h}");
+                }
+            }
+        }
     }
 
     #[test]

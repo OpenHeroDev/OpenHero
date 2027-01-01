@@ -43,7 +43,7 @@
 //! four numbers zero reads as that same set, because zeros would paint it
 //! black.
 
-use fmt_swtor::dds::Decoded;
+use fmt_swtor::dds::{Decoded, nearest_byte};
 use fmt_swtor::mat::SurfacePalette;
 
 /// How the palette map's green channel stores the hue: the hue is
@@ -100,6 +100,63 @@ fn paint_rows(rgba: &mut [u8], width: u32, paint: impl Fn(u32, &mut [u8]) + Sync
     });
 }
 
+/// How many texels [`paint_blocks`] hands over at once. The processor then works
+/// on several of them with each instruction.
+pub(crate) const BLOCK: usize = 16;
+
+/// A number for each texel of a block.
+pub(crate) type Numbers = [f32; BLOCK];
+
+/// What `number` gives for each texel of a block.
+#[inline(always)]
+pub(crate) fn each(number: impl Fn(usize) -> f32) -> Numbers {
+    std::array::from_fn(number)
+}
+
+/// The four channels of a block of texels, with each byte divided by `most`.
+#[inline(always)]
+pub(crate) fn numbers_of(texels: &[[u8; 4]; BLOCK], most: f32) -> [Numbers; 4] {
+    let words: [u32; BLOCK] = std::array::from_fn(|x| u32::from_le_bytes(texels[x]));
+    std::array::from_fn(|channel| {
+        std::array::from_fn(|x| ((words[x] >> (8 * channel)) & 255) as i32 as f32 / most)
+    })
+}
+
+/// A block of texels from its four channels. Numbers below 0 become 0, numbers
+/// above 1 become 255, and the ones between are rounded to the nearest byte.
+#[inline(always)]
+pub(crate) fn texels_of(numbers: &[Numbers; 4]) -> [[u8; 4]; BLOCK] {
+    let byte = |channel: usize, x: usize| {
+        let number = numbers[channel][x].clamp(0.0, 1.0) * 255.0;
+        u32::from(nearest_byte(number)) << (8 * channel)
+    };
+    std::array::from_fn(|x| (byte(0, x) | byte(1, x) | byte(2, x) | byte(3, x)).to_le_bytes())
+}
+
+/// [`paint_rows`] in blocks of [`BLOCK`] texels. `start` makes what a row needs.
+/// `paint` gets it, the block's first column and the block's texels. The last
+/// block of a row is filled up with texels that are not kept.
+pub(crate) fn paint_blocks<R>(
+    rgba: &mut [u8],
+    width: u32,
+    start: impl Fn(u32) -> R + Sync,
+    paint: impl Fn(&R, usize, &mut [[u8; 4]; BLOCK]) + Sync,
+) {
+    paint_rows(rgba, width, |y, row| {
+        let made = start(y);
+        for (at, texels) in row.as_chunks_mut::<4>().0.chunks_mut(BLOCK).enumerate() {
+            if let Some(whole) = texels.as_mut_array::<BLOCK>() {
+                paint(&made, at * BLOCK, whole);
+            } else {
+                let mut block = [[0; 4]; BLOCK];
+                block[..texels.len()].copy_from_slice(texels);
+                paint(&made, at * BLOCK, &mut block);
+                texels.copy_from_slice(&block[..texels.len()]);
+            }
+        }
+    });
+}
+
 /// `diffuse` with its paletted pixels recoloured. Pixels the mask leaves at
 /// zero keep their colour, and so does everything when there is no palette
 /// map to take a colour from.
@@ -152,24 +209,57 @@ pub fn recolour_skin(diffuse: &Decoded, recolour: &Recolour) -> Decoded {
             })
         })
     });
-    paint_rows(&mut out.rgba[..texels * 4], width, |y, row| {
-        let (mask, map) = (mask.row(y), map.row(y));
-        for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let Some((amount, palette)) = weights_f32(mask.at(x)) else {
-                continue;
-            };
-            let at = map.at(x);
-            let numbers = &recolour.palettes[palette];
-            let l = match &lightness {
-                Some(table) => table[palette][usize::from(map.top[x * 4 + 3])],
-                None => skin_lightness(at[3], numbers),
-            };
-            let target = skin_colour_at(at, numbers, l);
-            for (channel, target) in texel.iter_mut().zip(target) {
-                *channel = blended(*channel, target, amount);
+    let numbers = recolour.palettes.each_ref().map(neutral);
+    let hues_are_near = numbers.iter().all(|(hue, ..)| (-0.5..1.5).contains(hue));
+    paint_blocks(
+        &mut out.rgba[..texels * 4],
+        width,
+        |y| (mask.row(y), map.row(y)),
+        |(mask, map), first, block| {
+            let [red, green, ..] = mask.block(first);
+            let amount = each(|x| (red[x] + green[x]).clamp(0.0, 1.0));
+            if amount.iter().all(|amount| *amount <= 0.0) {
+                return;
             }
-        }
-    });
+            let second: [bool; BLOCK] = std::array::from_fn(|x| red[x] < green[x]);
+            let pick = |of: [f32; 2]| each(|x| if second[x] { of[1] } else { of[0] });
+            let [occlusion, green, blue, alpha] = map.block(first);
+            let lightness = each(|x| {
+                let palette = usize::from(second[x]);
+                match &lightness {
+                    Some(table) => {
+                        let alpha = map.top.get((first + x) * 4 + 3);
+                        table[palette][usize::from(alpha.copied().unwrap_or(0))]
+                    }
+                    None => skin_lightness(alpha[x], &recolour.palettes[palette]),
+                }
+            });
+            let hue = pick(numbers.map(|(hue, ..)| hue));
+            let turns = each(|x| green[x] + hue[x] - 0.5);
+            let hue = if hues_are_near {
+                each(|x| part_of_near_turn(turns[x]))
+            } else {
+                each(|x| turns[x].rem_euclid(1.0))
+            };
+            let saturation = pick(numbers.map(|(_, saturation, ..)| saturation));
+            let saturation = each(|x| (blue[x] - saturation[x] + 0.5).clamp(0.0, 1.0));
+            let mut target = [[0.0; BLOCK]; 3];
+            for x in 0..BLOCK {
+                let colour = hsl_to_rgb(hue[x], saturation[x], lightness[x]);
+                target[0][x] = colour[0] * occlusion[x];
+                target[1][x] = colour[1] * occlusion[x];
+                target[2][x] = colour[2] * occlusion[x];
+            }
+            let mut colour = numbers_of(block, 255.0);
+            for (colour, target) in colour.iter_mut().zip(&target) {
+                for x in 0..BLOCK {
+                    let moved = colour[x] + (target[x] - colour[x]) * amount[x];
+                    colour[x] = if amount[x] > 0.0 { moved } else { colour[x] };
+                }
+            }
+            *block = texels_of(&colour);
+        },
+    );
     out
 }
 
@@ -190,81 +280,78 @@ pub fn recolour_gloss(gloss: &Decoded, recolour: &Recolour, garment_bands: bool)
     // Discard source DDS mip levels so lower mips match the tinted gloss map.
     out.mips.clear();
     let mask = Sampler::new(recolour.mask, width, height);
-    paint_rows(&mut out.rgba[..texels * 4], width, |y, row| {
-        let mask = mask.row(y);
-        for (x, texel) in row.chunks_exact_mut(4).enumerate() {
-            let mask = mask.at(x);
-            let sum = mask[0] + mask[1];
-            let amount = sum.clamp(0.0, 1.0);
-            if amount <= 0.0 {
-                continue;
-            }
-            let t = mask[1] / (sum + 0.0001);
-            let [p1, p2] = &recolour.palettes;
-            let spec = lerp3(p1.specular, p2.specular, t);
-            let metal_spec = lerp3(p1.metallic_specular, p2.metallic_specular, t);
-
-            let orig = [
-                f32::from(texel[0]) / 255.0,
-                f32::from(texel[1]) / 255.0,
-                f32::from(texel[2]) / 255.0,
-                f32::from(texel[3]) / 255.0,
-            ];
-            let gloss_r = orig[0];
-
-            let (new_rgb, new_a) = if garment_bands {
-                let metal_adj = lerp4(p1.metallic_adjust, p2.metallic_adjust, t);
-                let env_z = lerp1(p1.env_map_adjust[2], p2.env_map_adjust[2], t);
-                let env_w = lerp1(p1.env_map_adjust[3], p2.env_map_adjust[3], t);
-                let m_raw = (env_w * mask[2] + env_z).clamp(0.0, 1.0);
-
-                let b1 = (m_raw * 3.0).clamp(0.0, 1.0);
-                let b2 = ((m_raw - 0.33333) * 3.0).clamp(0.0, 1.0);
-                let b3 = ((m_raw - 0.66666) * 3.0).clamp(0.0, 1.0);
-
-                let s1 = (b1 * 2.0).clamp(0.0, 1.0);
-                let s2 = ((b1 - 0.5) * 2.0).max(0.0);
-                let base_tint = lerp3([1.0; 3], spec, s1);
-                let final_tint = lerp3(base_tint, metal_spec, s2);
-                let tinted = [
-                    final_tint[0] * gloss_r,
-                    final_tint[1] * gloss_r,
-                    final_tint[2] * gloss_r,
-                ];
-
-                let adj = lerp4([0.0, 1.0, 0.0, 1.0], metal_adj, b2);
-                let g_rgb = [
-                    lerp1(tinted[0], (adj[1] * tinted[0] + adj[0]).clamp(0.0, 2.0), b2),
-                    lerp1(tinted[1], (adj[1] * tinted[1] + adj[0]).clamp(0.0, 2.0), b2),
-                    lerp1(tinted[2], (adj[1] * tinted[2] + adj[0]).clamp(0.0, 2.0), b2),
-                ];
-                let g_a = (adj[3] * orig[3] + adj[2]).clamp(0.0, 1.0);
-
-                let b3_rgb = lerp3(g_rgb, [2.0; 3], b3);
-                let b3_a = lerp1(g_a, 2.0, b3);
-                (
-                    lerp3([orig[0], orig[1], orig[2]], b3_rgb, amount),
-                    lerp1(orig[3], b3_a, amount),
-                )
+    let [p1, p2] = &recolour.palettes;
+    paint_blocks(
+        &mut out.rgba[..texels * 4],
+        width,
+        |y| mask.row(y),
+        |mask, first, block| {
+            let [red, green, metallic, _] = mask.block(first);
+            let orig = numbers_of(block, 255.0);
+            let amount = each(|x| (red[x] + green[x]).clamp(0.0, 1.0));
+            let t = each(|x| green[x] / (red[x] + green[x] + 0.0001));
+            // A garment's metallic mask has three bands. Anything else has the
+            // first one only, which is the mask itself.
+            let (b1, upper) = if garment_bands {
+                let m_raw = each(|x| {
+                    let env_z = lerp1(p1.env_map_adjust[2], p2.env_map_adjust[2], t[x]);
+                    let env_w = lerp1(p1.env_map_adjust[3], p2.env_map_adjust[3], t[x]);
+                    (env_w * metallic[x] + env_z).clamp(0.0, 1.0)
+                });
+                let b1 = each(|x| (m_raw[x] * 3.0).clamp(0.0, 1.0));
+                let b2 = each(|x| ((m_raw[x] - 0.33333) * 3.0).clamp(0.0, 1.0));
+                let b3 = each(|x| ((m_raw[x] - 0.66666) * 3.0).clamp(0.0, 1.0));
+                (b1, Some((b2, b3)))
             } else {
-                let s1 = (mask[2] * 2.0).clamp(0.0, 1.0);
-                let base_tint = lerp3([1.0; 3], spec, s1);
-                let s2 = ((mask[2] - 0.5) * 2.0).clamp(0.0, 1.0);
-                let final_tint = lerp3(base_tint, metal_spec, s2);
-                let tinted = [
-                    final_tint[0] * gloss_r,
-                    final_tint[1] * gloss_r,
-                    final_tint[2] * gloss_r,
-                ];
-                (lerp3([orig[0], orig[1], orig[2]], tinted, amount), orig[3])
+                (metallic, None)
             };
-
-            texel[0] = (new_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-            texel[1] = (new_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-            texel[2] = (new_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-            texel[3] = (new_a.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    });
+            // `paletteMetallicAdjust` at a texel, from what it is without it.
+            let adjust = |at: usize, without: f32, b2: &Numbers| {
+                each(|x| {
+                    let adjust = lerp1(p1.metallic_adjust[at], p2.metallic_adjust[at], t[x]);
+                    lerp1(without, adjust, b2[x])
+                })
+            };
+            let s1 = each(|x| (b1[x] * 2.0).clamp(0.0, 1.0));
+            let s2 = each(|x| ((b1[x] - 0.5) * 2.0).max(0.0));
+            let blend = |from: &Numbers, to: &Numbers| {
+                each(|x| {
+                    let blended = lerp1(from[x], to[x], amount[x]);
+                    if amount[x] > 0.0 { blended } else { from[x] }
+                })
+            };
+            let mut made = orig;
+            for channel in 0..3 {
+                let mut tinted = each(|x| {
+                    let spec = lerp1(p1.specular[channel], p2.specular[channel], t[x]);
+                    let metal_spec = lerp1(
+                        p1.metallic_specular[channel],
+                        p2.metallic_specular[channel],
+                        t[x],
+                    );
+                    let base_tint = lerp1(1.0, spec, s1[x]);
+                    lerp1(base_tint, metal_spec, s2[x]) * orig[0][x]
+                });
+                if let Some((b2, b3)) = &upper {
+                    let (add, scale) = (adjust(0, 0.0, b2), adjust(1, 1.0, b2));
+                    tinted = each(|x| {
+                        let adjusted = (scale[x] * tinted[x] + add[x]).clamp(0.0, 2.0);
+                        lerp1(lerp1(tinted[x], adjusted, b2[x]), 2.0, b3[x])
+                    });
+                }
+                made[channel] = blend(&orig[channel], &tinted);
+            }
+            if let Some((b2, b3)) = &upper {
+                let (add, scale) = (adjust(2, 0.0, b2), adjust(3, 1.0, b2));
+                let alpha = each(|x| {
+                    let adjusted = (scale[x] * orig[3][x] + add[x]).clamp(0.0, 1.0);
+                    lerp1(adjusted, 2.0, b3[x])
+                });
+                made[3] = blend(&orig[3], &alpha);
+            }
+            *block = texels_of(&made);
+        },
+    );
     out
 }
 
@@ -439,7 +526,7 @@ fn weights_f32(mask: [f32; 4]) -> Option<(f32, usize)> {
 fn blended(pixel: u8, target: f32, amount: f32) -> u8 {
     let from = f32::from(pixel) / 255.0;
     let mixed = from + (target - from) * amount;
-    (mixed.clamp(0.0, 1.0) * 255.0).round() as u8
+    nearest_byte(mixed.clamp(0.0, 1.0) * 255.0)
 }
 
 /// Bilinearly samples `image` at normalised UV `(along, across)`, returning
@@ -467,9 +554,11 @@ pub fn sample_bilinear(image: &Decoded, along: f32, across: f32) -> [f32; 4] {
 /// [`sample_bilinear`] at every texel centre of a `width` x `height` picture,
 /// with what a column or a row shares worked out once. It gives the same
 /// numbers to the last bit.
-struct Sampler<'a> {
+pub(crate) struct Sampler<'a> {
     image: &'a Decoded,
     height: u32,
+    /// What each byte is divided by.
+    most: f32,
     /// Each picture column's two image columns, as byte offsets into a row,
     /// and how far it lies between them. Empty for an image without texels.
     columns: Vec<(usize, usize, f32)>,
@@ -479,16 +568,17 @@ struct Sampler<'a> {
 }
 
 /// One row of a [`Sampler`].
-struct SampledRow<'a> {
+pub(crate) struct SampledRow<'a> {
     top: &'a [u8],
     bottom: &'a [u8],
+    most: f32,
     down: f32,
     columns: &'a [(usize, usize, f32)],
     direct: bool,
 }
 
 impl<'a> Sampler<'a> {
-    fn new(image: &'a Decoded, width: u32, height: u32) -> Self {
+    pub(crate) fn new(image: &'a Decoded, width: u32, height: u32) -> Self {
         let (w, h) = (image.width as usize, image.height as usize);
         let empty = w == 0 || h == 0 || image.rgba.len() < w * h * 4;
         let direct = !empty
@@ -508,12 +598,18 @@ impl<'a> Sampler<'a> {
         Self {
             image,
             height,
+            most: 255.0,
             columns,
             direct,
         }
     }
 
-    fn row(&self, y: u32) -> SampledRow<'_> {
+    /// The same sampler, which gives the bytes themselves from 0 to 255.
+    pub(crate) fn in_bytes(self) -> Self {
+        Self { most: 1.0, ..self }
+    }
+
+    pub(crate) fn row(&self, y: u32) -> SampledRow<'_> {
         let (top, bottom, down) = if self.columns.is_empty() {
             (&[][..], &[][..], 0.0)
         } else {
@@ -525,6 +621,7 @@ impl<'a> Sampler<'a> {
         SampledRow {
             top,
             bottom,
+            most: self.most,
             down,
             columns: &self.columns,
             direct: self.direct,
@@ -533,11 +630,58 @@ impl<'a> Sampler<'a> {
 }
 
 impl SampledRow<'_> {
+    /// [`at`](Self::at) for the texels of the block that begins at column
+    /// `first`, as one row of numbers for each channel. It gives zeros past the
+    /// end of the row.
+    #[inline(always)]
+    pub(crate) fn block(&self, first: usize) -> [Numbers; 4] {
+        if self.direct
+            && let Some(texels) = self.top[first * 4..].as_chunks::<4>().0.first_chunk()
+        {
+            return numbers_of(texels, self.most);
+        }
+        self.block_between(first)
+    }
+
+    /// [`block`](Self::block) for an image of another size. Each sample is mixed
+    /// from the four texels around it.
+    #[inline(never)]
+    fn block_between(&self, first: usize) -> [Numbers; 4] {
+        if self.top.is_empty() {
+            return [[0.0; BLOCK]; 4];
+        }
+        let columns = self.columns.get(first..).unwrap_or_default();
+        let columns: [_; BLOCK] =
+            std::array::from_fn(|x| columns.get(x).copied().unwrap_or_default());
+        let corner = |row: &[u8], at: fn(&(usize, usize, f32)) -> usize| {
+            let texels = std::array::from_fn(|x| {
+                let at = at(&columns[x]);
+                [row[at], row[at + 1], row[at + 2], row[at + 3]]
+            });
+            numbers_of(&texels, self.most)
+        };
+        let corners = [
+            corner(self.top, |column| column.0),
+            corner(self.top, |column| column.1),
+            corner(self.bottom, |column| column.0),
+            corner(self.bottom, |column| column.1),
+        ];
+        std::array::from_fn(|channel| {
+            let [a, b, c, d] = corners.each_ref().map(|corner| &corner[channel]);
+            std::array::from_fn(|x| {
+                let (_, _, tx) = columns[x];
+                let top = a[x] * (1.0 - tx) + b[x] * tx;
+                let bottom = c[x] * (1.0 - tx) + d[x] * tx;
+                top * (1.0 - self.down) + bottom * self.down
+            })
+        })
+    }
+
     #[inline]
     fn at(&self, x: usize) -> [f32; 4] {
         let texel = |row: &[u8], at: usize| {
             let t = &row[at..at + 4];
-            [t[0], t[1], t[2], t[3]].map(|c| f32::from(c) / 255.0)
+            [t[0], t[1], t[2], t[3]].map(|c| f32::from(c) / self.most)
         };
         if self.direct {
             return texel(self.top, x * 4);
@@ -738,10 +882,23 @@ pub fn numbers_for_skin(base: [f32; 4], target: [u8; 3]) -> (f32, f32, f32, f32)
     (hue, saturation, brightness, contrast)
 }
 
-fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
-    if saturation <= 0.0 {
-        return [lightness; 3];
+/// `turns.rem_euclid(1.0)` for a hue from -1 to 2. Adding or taking away one turn
+/// gives the same number, and the processor can do it for several texels at once.
+#[inline(always)]
+fn part_of_near_turn(turns: f32) -> f32 {
+    if turns < 0.0 {
+        turns + 1.0
+    } else if turns >= 1.0 {
+        turns - 1.0
+    } else {
+        turns
     }
+}
+
+/// The colour of a hue from 0 to 1. Every part of the formula is worked out and
+/// then one is picked, so that the processor can do several texels at once.
+#[inline(always)]
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
     let q = if lightness < 0.5 {
         lightness * (1.0 + saturation)
     } else {
@@ -749,16 +906,13 @@ fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
     };
     let p = 2.0 * lightness - q;
     let channel = |t: f32| {
-        let t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        }
+        let t = part_of_near_turn(t);
+        let rising = p + (q - p) * 6.0 * t;
+        let falling = p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+        let low = if t < 1.0 / 6.0 { rising } else { q };
+        let high = if t < 2.0 / 3.0 { falling } else { p };
+        let colour = if t < 0.5 { low } else { high };
+        if saturation <= 0.0 { lightness } else { colour }
     };
     [
         channel(hue + 1.0 / 3.0),
@@ -1063,6 +1217,19 @@ pub fn doubts(
         doubts.push(Doubt::NoShift);
     }
     doubts
+}
+
+/// A picture of random bytes for the tests. About a quarter of them are zero, so
+/// a mask of it also has texels that it leaves black.
+#[cfg(test)]
+pub(crate) fn noise(width: u32, height: u32, mut seed: u32) -> Decoded {
+    let rgba = (0..width * height * 4).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        if seed & 0x300 == 0 { 0 } else { seed as u8 }
+    });
+    Decoded::new(width, height, rgba.collect())
 }
 
 #[cfg(test)]
@@ -1735,20 +1902,6 @@ mod tests {
 
     #[test]
     fn skin_paints_as_sampling_each_texel_does() {
-        let noise = |width: u32, height: u32, mut seed: u32| Decoded {
-            width,
-            height,
-            rgba: (0..width * height * 4)
-                .map(|_| {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 17;
-                    seed ^= seed << 5;
-                    // Zeros too, so some of the mask is black.
-                    if seed & 0x300 == 0 { 0 } else { seed as u8 }
-                })
-                .collect(),
-            mips: Vec::new(),
-        };
         let first = SurfacePalette {
             hue: 0.03,
             saturation: 0.45,
@@ -1762,6 +1915,8 @@ mod tests {
             contrast: 0.7,
             ..SurfacePalette::default()
         };
+        // More turns than a hue has, which a mod's material can ask for.
+        let far = [hue(1.7), hue(-3.2)];
         // Same size, a map a mip below, both smaller, larger, odd sizes, and
         // one large enough to be painted on several threads.
         for (size, map_size, mask_size) in [
@@ -1776,35 +1931,181 @@ mod tests {
         ] {
             let diffuse = noise(size.0, size.1, 1);
             let map = noise(map_size.0, map_size.1, 2);
-            let mask = noise(mask_size.0, mask_size.1, 3);
-            let recolour = Recolour {
-                palettes: [first, second],
-                palette_map: Some(&map),
-                mask: &mask,
-            };
-            let mut expected = diffuse.rgba.clone();
-            for (i, texel) in expected.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = (i as u32 % size.0, i as u32 / size.0);
-                let along = (x as f32 + 0.5) / size.0 as f32;
-                let across = (y as f32 + 0.5) / size.1 as f32;
-                let weights = sample_bilinear(&mask, along, across);
-                let sampled = Sampler::new(&mask, size.0, size.1).row(y).at(x as usize);
-                assert_eq!(sampled, weights, "mask at {x}, {y} of {size:?}");
-                if let Some((amount, palette)) = weights_f32(weights) {
-                    let target = hue_pixel_skin(
-                        sample_bilinear(&map, along, across),
-                        &recolour.palettes[palette],
-                    );
-                    for c in 0..3 {
-                        texel[c] = blended(texel[c], target[c], amount);
+            let mask = half_black(noise(mask_size.0, mask_size.1, 3));
+            let sampler = Sampler::new(&mask, size.0, size.1);
+            for palettes in [[first, second], far] {
+                let recolour = Recolour {
+                    palettes,
+                    palette_map: Some(&map),
+                    mask: &mask,
+                };
+                let mut expected = diffuse.rgba.clone();
+                for (i, texel) in expected.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (i as u32 % size.0, i as u32 / size.0);
+                    let along = (x as f32 + 0.5) / size.0 as f32;
+                    let across = (y as f32 + 0.5) / size.1 as f32;
+                    let weights = sample_bilinear(&mask, along, across);
+                    let sampled = sampler.row(y).at(x as usize);
+                    assert_eq!(sampled, weights, "mask at {x}, {y} of {size:?}");
+                    if let Some((amount, palette)) = weights_f32(weights) {
+                        let target = hue_pixel_skin(
+                            sample_bilinear(&map, along, across),
+                            &recolour.palettes[palette],
+                        );
+                        for c in 0..3 {
+                            texel[c] = blended(texel[c], target[c], amount);
+                        }
                     }
                 }
+                let painted = recolour_skin(&diffuse, &recolour);
+                assert!(
+                    painted.rgba == expected,
+                    "{size:?} {map_size:?} {mask_size:?} {:?}",
+                    palettes.map(|palette| palette.hue)
+                );
             }
-            let painted = recolour_skin(&diffuse, &recolour);
-            assert!(
-                painted.rgba == expected,
-                "{size:?} {map_size:?} {mask_size:?}"
-            );
+        }
+    }
+
+    /// `mask` with its upper half black, so that whole blocks keep their colour.
+    fn half_black(mut mask: Decoded) -> Decoded {
+        let half = mask.rgba.len() / 2;
+        mask.rgba[..half].fill(0);
+        mask
+    }
+
+    /// The formula of [`recolour_gloss`] for one texel and its mask, as the
+    /// game's shader has it.
+    fn gloss_texel(
+        texel: [u8; 4],
+        mask: [f32; 4],
+        [p1, p2]: &[SurfacePalette; 2],
+        garment_bands: bool,
+    ) -> [u8; 4] {
+        let amount = (mask[0] + mask[1]).clamp(0.0, 1.0);
+        if amount <= 0.0 {
+            return texel;
+        }
+        let t = mask[1] / (mask[0] + mask[1] + 0.0001);
+        let spec = lerp3(p1.specular, p2.specular, t);
+        let metal_spec = lerp3(p1.metallic_specular, p2.metallic_specular, t);
+        let orig = texel.map(|byte| f32::from(byte) / 255.0);
+        let tinted = |metallic: f32| {
+            let s1 = (metallic * 2.0).clamp(0.0, 1.0);
+            let s2 = ((metallic - 0.5) * 2.0).max(0.0);
+            lerp3(lerp3([1.0; 3], spec, s1), metal_spec, s2).map(|tint| tint * orig[0])
+        };
+        let (rgb, alpha) = if garment_bands {
+            let env = lerp4(p1.env_map_adjust, p2.env_map_adjust, t);
+            let band = (env[3] * mask[2] + env[2]).clamp(0.0, 1.0);
+            let b1 = (band * 3.0).clamp(0.0, 1.0);
+            let b2 = ((band - 0.33333) * 3.0).clamp(0.0, 1.0);
+            let b3 = ((band - 0.66666) * 3.0).clamp(0.0, 1.0);
+            let adjust = lerp4(p1.metallic_adjust, p2.metallic_adjust, t);
+            let adjust = lerp4([0.0, 1.0, 0.0, 1.0], adjust, b2);
+            let rgb = tinted(b1).map(|tint| {
+                let adjusted = (adjust[1] * tint + adjust[0]).clamp(0.0, 2.0);
+                lerp1(lerp1(tint, adjusted, b2), 2.0, b3)
+            });
+            let alpha = (adjust[3] * orig[3] + adjust[2]).clamp(0.0, 1.0);
+            (rgb, lerp1(orig[3], lerp1(alpha, 2.0, b3), amount))
+        } else {
+            (tinted(mask[2]), orig[3])
+        };
+        let [red, green, blue] = lerp3([orig[0], orig[1], orig[2]], rgb, amount);
+        [red, green, blue, alpha].map(|number| (number.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    #[test]
+    fn gloss_paints_as_the_formula_for_each_texel_says() {
+        let first = SurfacePalette {
+            specular: [0.9, 0.5, 0.4],
+            metallic_specular: [0.2, 0.7, 1.3],
+            metallic_adjust: [0.1, 1.4, -0.2, 0.8],
+            env_map_adjust: [0.0, 0.0, 0.1, 0.9],
+            ..SurfacePalette::default()
+        };
+        let second = SurfacePalette {
+            specular: [0.1, 0.6, 1.2],
+            metallic_specular: [1.0, 0.3, 0.0],
+            metallic_adjust: [-0.1, 2.5, 0.3, 1.1],
+            env_map_adjust: [0.0, 0.0, -0.1, 1.3],
+            ..SurfacePalette::default()
+        };
+        let palettes = [first, second];
+        for (size, mask_size) in [
+            ((64, 64), (64, 64)),
+            ((64, 32), (32, 16)),
+            ((16, 16), (32, 32)),
+            ((61, 47), (30, 23)),
+            ((3, 5), (3, 5)),
+            ((300, 300), (300, 300)),
+            ((8, 8), (0, 0)),
+        ] {
+            let gloss = noise(size.0, size.1, 4);
+            let mask = half_black(noise(mask_size.0, mask_size.1, 5));
+            let recolour = Recolour {
+                palettes,
+                palette_map: None,
+                mask: &mask,
+            };
+            for garment_bands in [false, true] {
+                let painted = recolour_gloss(&gloss, &recolour, garment_bands);
+                let texels = gloss.rgba.as_chunks::<4>().0.iter().enumerate();
+                for ((i, texel), painted) in texels.zip(painted.rgba.as_chunks::<4>().0) {
+                    let (x, y) = (i as u32 % size.0, i as u32 / size.0);
+                    let along = (x as f32 + 0.5) / size.0 as f32;
+                    let across = (y as f32 + 0.5) / size.1 as f32;
+                    let mask = sample_bilinear(&mask, along, across);
+                    assert_eq!(
+                        *painted,
+                        gloss_texel(*texel, mask, &palettes, garment_bands),
+                        "texel {x}, {y} of {size:?}, {mask_size:?}, bands {garment_bands}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The colour of a hue as the formula is usually written, with one branch for
+    /// each part of the circle.
+    fn colour_of_hue(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
+        if saturation <= 0.0 {
+            return [lightness; 3];
+        }
+        let q = if lightness < 0.5 {
+            lightness * (1.0 + saturation)
+        } else {
+            lightness + saturation - lightness * saturation
+        };
+        let p = 2.0 * lightness - q;
+        [hue + 1.0 / 3.0, hue, hue - 1.0 / 3.0].map(|t| {
+            let t = t.rem_euclid(1.0);
+            if t < 1.0 / 6.0 {
+                p + (q - p) * 6.0 * t
+            } else if t < 0.5 {
+                q
+            } else if t < 2.0 / 3.0 {
+                p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            } else {
+                p
+            }
+        })
+    }
+
+    #[test]
+    fn a_hue_gives_the_same_colour_without_branches() {
+        for step in 0..=6000 {
+            let hue = step as f32 / 6000.0;
+            for saturation in [-0.1, 0.0, 0.2, 0.7, 1.0] {
+                for lightness in [-0.3, 0.0, 0.2, 0.5, 0.8, 1.2] {
+                    assert_eq!(
+                        hsl_to_rgb(hue, saturation, lightness),
+                        colour_of_hue(hue, saturation, lightness),
+                        "{hue}, {saturation}, {lightness}"
+                    );
+                }
+            }
         }
     }
 

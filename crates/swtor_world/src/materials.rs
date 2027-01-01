@@ -18,7 +18,7 @@ use std::sync::Arc;
 use fmt_swtor::dds::{self, Decoded};
 use fmt_swtor::mat::{self, Material, SurfacePalette, SurfaceRecolour};
 
-use crate::palette::{self, Recolour};
+use crate::palette::{self, BLOCK, Recolour, Sampler, numbers_of, texels_of};
 use crate::sampler::{self, SamplerSpec};
 
 /// One resolved second-layer environment blend (`.emt`) for an area. A
@@ -406,35 +406,47 @@ pub fn painted_face(
 ) -> Decoded {
     let (width, height) = (skin.width, skin.height);
     let texels = (width as usize) * (height as usize);
-    let mut rgba = skin.rgba.clone();
-    if texels == 0 || rgba.len() < texels * 4 {
+    if texels == 0 || skin.rgba.len() < texels * 4 {
         return skin.clone();
     }
-    let row_bytes = width as usize * 4;
-    let workers = tor_vfs::priority::workers().clamp(1, 16);
-    let rows_each = (height as usize).div_ceil(workers).max(1);
-    let prio = tor_vfs::priority::Inherit::here();
-    std::thread::scope(|scope| {
-        for (part, block) in rgba.chunks_mut(rows_each * row_bytes).enumerate() {
-            scope.spawn(move || {
-                tor_vfs::priority::inherit(prio);
-                let first = part * rows_each;
-                for (r, row) in block.chunks_mut(row_bytes).enumerate() {
-                    paint_row(
-                        row,
-                        (first + r) as u32,
-                        width,
-                        height,
-                        complexion,
-                        cosmetics,
-                        scar,
-                        facepaint,
-                        flush_tone,
-                    );
-                }
-            });
-        }
+    let mut rgba = skin.rgba.clone();
+    let layers = [complexion, scar, cosmetics, facepaint].map(|layer| {
+        let layer = layer.filter(|layer| has_texels(layer))?;
+        Some(Sampler::new(layer, width, height))
     });
+    palette::paint_blocks(
+        &mut rgba[..texels * 4],
+        width,
+        |y| layers.each_ref().map(|layer| Some(layer.as_ref()?.row(y))),
+        |[complexion, scar, cosmetics, facepaint], first, block| {
+            let mut colour = numbers_of(block, 255.0);
+            if let Some(layer) = complexion {
+                let layer = layer.block(first);
+                for (colour, layer) in colour.iter_mut().zip(&layer).take(3) {
+                    for x in 0..BLOCK {
+                        colour[x] *= layer[x];
+                    }
+                }
+            }
+            if let Some(layer) = scar {
+                let [_, _, age, _] = layer.block(first);
+                for (colour, tone) in colour.iter_mut().zip(flush_tone) {
+                    for x in 0..BLOCK {
+                        colour[x] *= tone + (1.0 - tone) * age[x];
+                    }
+                }
+            }
+            for layer in [cosmetics, facepaint].into_iter().flatten() {
+                let layer = layer.block(first);
+                for (colour, paint) in colour.iter_mut().zip(&layer).take(3) {
+                    for x in 0..BLOCK {
+                        colour[x] += (paint[x] - colour[x]) * layer[3][x];
+                    }
+                }
+            }
+            *block = texels_of(&colour);
+        },
+    );
     Decoded {
         width,
         height,
@@ -443,57 +455,10 @@ pub fn painted_face(
     }
 }
 
-/// One row of [`painted_face`] in gamma space.
-#[allow(clippy::too_many_arguments)]
-fn paint_row(
-    row: &mut [u8],
-    y: u32,
-    width: u32,
-    height: u32,
-    complexion: Option<&Decoded>,
-    cosmetics: Option<&Decoded>,
-    scar: Option<&Decoded>,
-    facepaint: Option<&Decoded>,
-    flush_tone: [f32; 3],
-) {
-    let v = (y as f32 + 0.5) / height as f32;
-    for x in 0..width {
-        let u = (x as f32 + 0.5) / width as f32;
-        let at = (x * 4) as usize;
-        let mut colour = [
-            f32::from(row[at]) / 255.0,
-            f32::from(row[at + 1]) / 255.0,
-            f32::from(row[at + 2]) / 255.0,
-        ];
-        if let Some(map) = complexion {
-            let c = bilinear_gamma(map, u, v);
-            for axis in 0..3 {
-                colour[axis] *= c[axis];
-            }
-        }
-        if let Some(map) = scar {
-            let age_b = bilinear_gamma(map, u, v)[2];
-            for axis in 0..3 {
-                let flush_mod = flush_tone[axis] + (1.0 - flush_tone[axis]) * age_b;
-                colour[axis] *= flush_mod;
-            }
-        }
-        if let Some(map) = cosmetics {
-            let c = bilinear_gamma(map, u, v);
-            for axis in 0..3 {
-                colour[axis] += (c[axis] - colour[axis]) * c[3];
-            }
-        }
-        if let Some(map) = facepaint {
-            let f = bilinear_gamma(map, u, v);
-            for axis in 0..3 {
-                colour[axis] += (f[axis] - colour[axis]) * f[3];
-            }
-        }
-        for axis in 0..3 {
-            row[at + axis] = (colour[axis].clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    }
+/// Whether a map has all the texels that its size asks for, and at least one.
+fn has_texels(map: &Decoded) -> bool {
+    let texels = (map.width as usize) * (map.height as usize);
+    texels > 0 && map.rgba.len() >= texels * 4
 }
 
 /// A head's normal map with a scar's bumps added in tangent space, matching
@@ -505,55 +470,43 @@ fn paint_row(
 /// identical to summing in D3D9 tangent space and flipping Y afterwards.
 pub fn scarred_normal(normal: &Decoded, scar: &Decoded) -> Decoded {
     let (width, height) = (normal.width, normal.height);
-    let texels = (width as usize) * (height as usize);
-    let mut rgba = normal.rgba.clone();
-    if texels == 0 || rgba.len() < texels * 4 {
+    if !has_texels(normal) || !has_texels(scar) {
         return normal.clone();
     }
-    let row_bytes = width as usize * 4;
-    let workers = tor_vfs::priority::workers().clamp(1, 16);
-    let rows_each = (height as usize).div_ceil(workers).max(1);
-    let prio = tor_vfs::priority::Inherit::here();
-    std::thread::scope(|scope| {
-        for (part, block) in rgba.chunks_mut(rows_each * row_bytes).enumerate() {
-            scope.spawn(move || {
-                tor_vfs::priority::inherit(prio);
-                let first = part * rows_each;
-                for (r, row) in block.chunks_mut(row_bytes).enumerate() {
-                    scar_row(row, (first + r) as u32, width, height, scar);
+    let texels = (width as usize) * (height as usize);
+    let mut rgba = normal.rgba.clone();
+    let scar = Sampler::new(scar, width, height).in_bytes();
+    palette::paint_blocks(
+        &mut rgba[..texels * 4],
+        width,
+        |y| scar.row(y),
+        |scar, first, block| {
+            let unit = |byte: f32| byte / 127.5 - 1.0;
+            let scar = scar.block(first);
+            let bytes = numbers_of(block, 1.0);
+            let mut made = numbers_of(block, 255.0);
+            for x in 0..BLOCK {
+                let nx = unit(bytes[0][x]) + unit(scar[3][x]);
+                let ny = unit(bytes[1][x]) + -unit(scar[1][x]);
+                let nz = unit(bytes[2][x]);
+                let length = (nx * nx + ny * ny + nz * nz).sqrt();
+                let scarred = [nx, ny, nz].map(|value| value / length * 0.5 + 0.5);
+                for (made, scarred) in made.iter_mut().zip(scarred) {
+                    made[x] = if length > f32::EPSILON {
+                        scarred
+                    } else {
+                        made[x]
+                    };
                 }
-            });
-        }
-    });
+            }
+            *block = texels_of(&made);
+        },
+    );
     Decoded {
         width,
         height,
         rgba,
         mips: Vec::new(),
-    }
-}
-
-/// One row of [`scarred_normal`].
-fn scar_row(row: &mut [u8], y: u32, width: u32, height: u32, scar: &Decoded) {
-    let unit = |byte: f32| byte / 127.5 - 1.0;
-    let v = (y as f32 + 0.5) / height as f32;
-    for x in 0..width {
-        let u = (x as f32 + 0.5) / width as f32;
-        let at = (x * 4) as usize;
-        let s = bilinear_raw(scar, u, v);
-        let sx = unit(s[3]);
-        let sy = -unit(s[1]);
-        let bx = unit(f32::from(row[at]));
-        let by = unit(f32::from(row[at + 1]));
-        let bz = unit(f32::from(row[at + 2]));
-        let (nx, ny, nz) = (bx + sx, by + sy, bz);
-        let length = (nx * nx + ny * ny + nz * nz).sqrt();
-        if length <= f32::EPSILON {
-            continue;
-        }
-        for (axis, value) in [nx, ny, nz].into_iter().enumerate() {
-            row[at + axis] = ((value / length * 0.5 + 0.5) * 255.0).round() as u8;
-        }
     }
 }
 
@@ -619,53 +572,6 @@ fn held_by(resolved: &Option<Arc<Resolved>>) -> impl Iterator<Item = Arc<Decoded
         .into_iter()
         .map(|(map, _)| map)
         .chain(paint.collect::<Vec<_>>())
-}
-
-/// A map's four channels at `u`/`v` (0 to 1) as raw byte values, blended
-/// from the four nearest texels. This is for maps that hold numbers, such as
-/// a normal map, which must not be turned into linear light. A map with no
-/// texels reads as a flat packed normal.
-fn bilinear_raw(map: &Decoded, u: f32, v: f32) -> [f32; 4] {
-    let (w, h) = (map.width as usize, map.height as usize);
-    if w == 0 || h == 0 || map.rgba.len() < w * h * 4 {
-        return [0.0, 127.5, 255.0, 127.5];
-    }
-    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let texel = |x: usize, y: usize, c: usize| f32::from(map.rgba[(y * w + x) * 4 + c]);
-    let mut out = [0.0; 4];
-    for (c, value) in out.iter_mut().enumerate() {
-        let top = texel(x0, y0, c) * (1.0 - tx) + texel(x1, y0, c) * tx;
-        let bottom = texel(x0, y1, c) * (1.0 - tx) + texel(x1, y1, c) * tx;
-        *value = top * (1.0 - ty) + bottom * ty;
-    }
-    out
-}
-
-/// A map's four channels at `u`/`v` (0 to 1) in gamma-encoded `0.0..=1.0`,
-/// blended from the four nearest texels. A map with no texels reads as white
-/// with zero alpha, which changes nothing.
-fn bilinear_gamma(map: &Decoded, u: f32, v: f32) -> [f32; 4] {
-    let (w, h) = (map.width as usize, map.height as usize);
-    if w == 0 || h == 0 || map.rgba.len() < w * h * 4 {
-        return [1.0, 1.0, 1.0, 0.0];
-    }
-    let fx = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
-    let fy = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-    let texel = |x: usize, y: usize, c: usize| f32::from(map.rgba[(y * w + x) * 4 + c]) / 255.0;
-    let mut out = [0.0; 4];
-    for (c, slot) in out.iter_mut().enumerate() {
-        let top = texel(x0, y0, c) * (1.0 - tx) + texel(x1, y0, c) * tx;
-        let bottom = texel(x0, y1, c) * (1.0 - tx) + texel(x1, y1, c) * tx;
-        *slot = top * (1.0 - ty) + bottom * ty;
-    }
-    out
 }
 
 /// The largest side a prop's texture is decoded at. The game's art goes up
@@ -3864,6 +3770,121 @@ mod tests {
             painted_face(&skin, None, None, Some(&clear), None, flush).rgba,
             skin.rgba
         );
+    }
+
+    /// `map` at the centre of texel `x`, `y` of a picture of another size, mixed
+    /// from the four texels around it, with each byte divided by `most`.
+    fn mixed(map: &Decoded, size: [u32; 2], x: u32, y: u32, most: f32) -> [f32; 4] {
+        let (w, h) = (map.width as usize, map.height as usize);
+        let along = (x as f32 + 0.5) / size[0] as f32 * w as f32 - 0.5;
+        let down = (y as f32 + 0.5) / size[1] as f32 * h as f32 - 0.5;
+        let along = along.clamp(0.0, (w - 1) as f32);
+        let down = down.clamp(0.0, (h - 1) as f32);
+        let (x0, y0) = (along.floor() as usize, down.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (tx, ty) = (along - x0 as f32, down - y0 as f32);
+        std::array::from_fn(|c| {
+            let texel = |x: usize, y: usize| f32::from(map.rgba[(y * w + x) * 4 + c]) / most;
+            let top = texel(x0, y0) * (1.0 - tx) + texel(x1, y0) * tx;
+            let bottom = texel(x0, y1) * (1.0 - tx) + texel(x1, y1) * tx;
+            top * (1.0 - ty) + bottom * ty
+        })
+    }
+
+    /// The sizes of a face and of its layers that the two tests below go through.
+    /// Two faces are large enough to be painted on several threads.
+    const FACES: [([u32; 2], [u32; 2]); 7] = [
+        ([64, 64], [64, 64]),
+        ([64, 32], [32, 16]),
+        ([16, 16], [64, 64]),
+        ([61, 47], [30, 23]),
+        ([3, 5], [1, 1]),
+        ([300, 300], [300, 300]),
+        ([300, 300], [128, 256]),
+    ];
+
+    #[test]
+    fn a_face_is_painted_as_the_formula_for_each_texel_says() {
+        let noise = |[width, height]: [u32; 2], seed| palette::noise(width, height, seed);
+        let flush = [0.85, 0.35, 0.25];
+        for (size, layer_size) in FACES {
+            let skin = noise(size, 1);
+            let layers: [Decoded; 4] = std::array::from_fn(|i| noise(layer_size, 2 + i as u32));
+            // Each layer alone, and then all of them together.
+            for which in [1, 2, 4, 8, 15] {
+                let [complexion, cosmetics, scar, facepaint] =
+                    std::array::from_fn(|i| (which & 1 << i != 0).then(|| &layers[i]));
+                let painted = painted_face(&skin, complexion, cosmetics, scar, facepaint, flush);
+                let texels = skin.rgba.as_chunks::<4>().0.iter().enumerate();
+                for ((i, texel), painted) in texels.zip(painted.rgba.as_chunks::<4>().0) {
+                    let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
+                    let at = |map: &Decoded| mixed(map, size, x, y, 255.0);
+                    let mut colour = [0, 1, 2].map(|c| f32::from(texel[c]) / 255.0);
+                    if let Some(layer) = complexion.map(at) {
+                        for c in 0..3 {
+                            colour[c] *= layer[c];
+                        }
+                    }
+                    if let Some(layer) = scar.map(at) {
+                        for c in 0..3 {
+                            colour[c] *= flush[c] + (1.0 - flush[c]) * layer[2];
+                        }
+                    }
+                    for layer in [cosmetics, facepaint].into_iter().flatten().map(at) {
+                        for c in 0..3 {
+                            colour[c] += (layer[c] - colour[c]) * layer[3];
+                        }
+                    }
+                    let [r, g, b] = colour.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+                    assert_eq!(
+                        *painted,
+                        [r, g, b, texel[3]],
+                        "texel {x}, {y} of {size:?}, layers {which} of {layer_size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scar_bends_each_normal_as_the_formula_says() {
+        let noise = |[width, height]: [u32; 2], seed| palette::noise(width, height, seed);
+        for (size, scar_size) in FACES {
+            let (normal, scar) = (noise(size, 6), noise(scar_size, 7));
+            let scarred = scarred_normal(&normal, &scar);
+            let texels = normal.rgba.as_chunks::<4>().0.iter().enumerate();
+            for ((i, texel), scarred) in texels.zip(scarred.rgba.as_chunks::<4>().0) {
+                let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
+                let unit = |byte: f32| byte / 127.5 - 1.0;
+                let scar = mixed(&scar, size, x, y, 1.0);
+                let nx = unit(f32::from(texel[0])) + unit(scar[3]);
+                let ny = unit(f32::from(texel[1])) - unit(scar[1]);
+                let nz = unit(f32::from(texel[2]));
+                let length = (nx * nx + ny * ny + nz * nz).sqrt();
+                let byte = |value: f32| ((value / length * 0.5 + 0.5) * 255.0).round() as u8;
+                let bent = [byte(nx), byte(ny), byte(nz), texel[3]];
+                let expected = if length > f32::EPSILON { bent } else { *texel };
+                assert_eq!(
+                    *scarred, expected,
+                    "texel {x}, {y} of {size:?}, {scar_size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_layer_without_texels_changes_nothing() {
+        let skin = palette::noise(8, 8, 1);
+        for empty in [
+            Decoded::new(0, 0, Vec::new()),
+            Decoded::new(8, 8, vec![9; 8]),
+        ] {
+            let layer = Some(&empty);
+            let painted = painted_face(&skin, layer, layer, layer, layer, [0.5; 3]);
+            assert_eq!(painted.rgba, skin.rgba);
+            assert_eq!(scarred_normal(&skin, &empty).rgba, skin.rgba);
+            assert_eq!(scarred_normal(&empty, &skin).rgba, empty.rgba);
+        }
     }
 
     #[test]

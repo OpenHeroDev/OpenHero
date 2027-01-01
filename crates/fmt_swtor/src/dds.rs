@@ -844,6 +844,23 @@ pub fn emissive_from_mask(diffuse: &Decoded, rotation: &Decoded) -> Option<Decod
     })
 }
 
+/// The byte nearest to `value`, which must be from 0 to 255. A half is rounded
+/// up. This gives the same byte as `value.round() as u8`, but it only adds and
+/// compares, so the processor can round several numbers with one instruction.
+#[inline(always)]
+pub fn nearest_byte(value: f32) -> u8 {
+    // From this number on an `f32` has no fraction, so the sum is rounded. A half
+    // goes to the even number there, which is one too low every other time.
+    const NO_FRACTION: f32 = 8_388_608.0;
+    let even = value + NO_FRACTION - NO_FRACTION;
+    let nearest = if value - even >= 0.5 {
+        even + 1.0
+    } else {
+        even
+    };
+    (nearest + NO_FRACTION).to_bits() as u8
+}
+
 /// A packed SWTOR normal map (the `RotationMap`) as the tangent-space RGB
 /// normal map a renderer samples. The game packs x in alpha and y in green,
 /// with blue for the glow and red for opacity, so x and y are unpacked,
@@ -853,17 +870,15 @@ pub fn emissive_from_mask(diffuse: &Decoded, rotation: &Decoded) -> Option<Decod
 /// notes on KJK's packed layout.
 pub fn unpacked_normal(packed: &Decoded) -> Decoded {
     let unpack = |src: &[u8]| {
-        let mut rgba = Vec::with_capacity(src.len());
-        for pixel in src.as_chunks::<4>().0 {
-            let x = f32::from(pixel[3]) / 127.5 - 1.0;
-            let y = -(f32::from(pixel[1]) / 127.5 - 1.0);
+        let texels = src.as_chunks::<4>().0;
+        let mut rgba = vec![0; texels.len() * 4];
+        for (made, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(texels) {
+            let channel = |at: u32| (u32::from_le_bytes(*texel) >> (8 * at) & 255) as i32 as f32;
+            let x = channel(3) / 127.5 - 1.0;
+            let y = -(channel(1) / 127.5 - 1.0);
             let z = (1.0 - x * x - y * y).max(0.0).sqrt();
-            rgba.extend_from_slice(&[
-                ((x * 0.5 + 0.5) * 255.0).round() as u8,
-                ((y * 0.5 + 0.5) * 255.0).round() as u8,
-                ((z * 0.5 + 0.5) * 255.0).round() as u8,
-                255,
-            ]);
+            let byte = |value: f32| u32::from(nearest_byte((value * 0.5 + 0.5) * 255.0));
+            *made = (byte(x) | byte(y) << 8 | byte(z) << 16 | 255 << 24).to_le_bytes();
         }
         rgba
     };
@@ -1094,8 +1109,8 @@ fn compressed(kind: Kind, data: &[u8], width: u32, height: u32) -> Result<Vec<u8
                 Kind::Dxt5 => {
                     let alphas = alpha_block(&data[at..at + 8]);
                     colour_block(&data[at + 8..at + 16], false, &mut pixels);
-                    for i in 0..16 {
-                        pixels[i * 4 + 3] = alphas[i];
+                    for (texel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
+                        texel[3] = alpha;
                     }
                 }
                 Kind::Bc4Unorm => {
@@ -1131,15 +1146,14 @@ fn compressed(kind: Kind, data: &[u8], width: u32, height: u32) -> Result<Vec<u8
                     dds_bc7::decode_block(blk, &mut pixels);
                 }
             }
-            for y in 0..4 {
-                for x in 0..4 {
-                    let (px, py) = (bx * 4 + x, by * 4 + y);
-                    if px >= w || py >= h {
-                        continue;
-                    }
-                    let i = y * 4 + x;
-                    let o = (py * w + px) * 4;
-                    out[o..o + 4].copy_from_slice(&pixels[i * 4..i * 4 + 4]);
+            // A block at the right or the lower edge can reach past the texture.
+            let across = (w - bx * 4).min(4) * 4;
+            for (y, row) in pixels.as_chunks::<16>().0.iter().enumerate() {
+                let o = ((by * 4 + y) * w + bx * 4) * 4;
+                if across == row.len() && by * 4 + y < h {
+                    out[o..o + 16].copy_from_slice(row);
+                } else if by * 4 + y < h {
+                    out[o..o + across].copy_from_slice(&row[..across]);
                 }
             }
             at += block;
@@ -1165,9 +1179,8 @@ fn colour_block(block: &[u8], punchthrough: bool, out: &mut [u8; 64]) {
         table[3] = [0, 0, 0, 0];
     }
     let bits = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
-    for i in 0..16 {
-        let index = ((bits >> (i * 2)) & 3) as usize;
-        out[i * 4..i * 4 + 4].copy_from_slice(&table[index]);
+    for (i, texel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *texel = table[((bits >> (i * 2)) & 3) as usize];
     }
 }
 
@@ -1390,6 +1403,70 @@ mod tests {
         let out = read(&file).unwrap();
         assert_eq!((out.width, out.height), (4, 4));
         assert_eq!(&out.rgba[0..4], &[255, 0, 0, 255]);
+    }
+
+    /// Random blocks in textures of every size up to 9 x 9. Where a size is no
+    /// multiple of 4, the last blocks reach past the right or the lower edge.
+    #[test]
+    fn every_texel_has_the_colour_its_own_block_gives_it() {
+        let mut seed = 5u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        // The first texel of a texture that has only this block.
+        let first = |format: &[u8; 4], block: &[u8]| {
+            let mut file = header(4, 4, format, 0, [0; 4]);
+            file.extend_from_slice(block);
+            read(&file).unwrap().rgba[..4].to_vec()
+        };
+        let sizes = (1..=9usize).flat_map(|width| (1..=9usize).map(move |height| (width, height)));
+        for (width, height) in sizes {
+            for (format, bytes) in [(b"DXT1", 8), (b"DXT5", 16)] {
+                let (across, down) = (width.div_ceil(4), height.div_ceil(4));
+                let blocks: Vec<u8> = (0..across * down * bytes).map(|_| random()).collect();
+                let mut file = header(width as u32, height as u32, format, 0, [0; 4]);
+                file.extend_from_slice(&blocks);
+                let texture = read(&file).unwrap();
+                for (i, texel) in texture.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = (i % width, i / width);
+                    let block = &blocks[(y / 4 * across + x / 4) * bytes..][..bytes];
+                    let at = y % 4 * 4 + x % 4;
+                    // The same block, but every texel in it picks what this one picks.
+                    let mut same = block.to_vec();
+                    let (rest, colours) = same.split_at_mut(bytes - 4);
+                    colours.fill((colours[at / 4] >> (at % 4 * 2) & 3) * 0b0101_0101);
+                    if let Some(alphas) = rest.first_chunk_mut::<8>() {
+                        let bits = u64::from_le_bytes(*alphas) >> 16;
+                        let pick = bits >> (3 * at) & 7;
+                        let all = (0..16).fold(0, |all, at| all | pick << (3 * at));
+                        alphas[2..].copy_from_slice(&all.to_le_bytes()[..6]);
+                    }
+                    assert_eq!(
+                        *texel,
+                        *first(format, &same),
+                        "texel {x}, {y} of {width} x {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearest_byte_is_the_rounded_number() {
+        let same = |value: f32| assert_eq!(nearest_byte(value), value.round() as u8, "{value}");
+        // Every whole number and every half, and the numbers right beside them.
+        for step in 0..=510 {
+            let value = step as f32 / 2.0;
+            same(value);
+            same(value.next_down().max(0.0));
+            same(value.next_up().min(255.0));
+        }
+        for step in 0..=100_000 {
+            same(step as f32 / 100_000.0 * 255.0);
+        }
     }
 
     #[test]
@@ -1757,6 +1834,21 @@ mod tests {
         // Green 0 is the game's down, flipped to up for the renderer.
         let up = unpacked_normal(&pixel([0, 0, 0, 128]));
         assert_eq!(up.rgba[1], 255);
+    }
+
+    #[test]
+    fn every_packed_normal_unpacks_as_the_formula_says() {
+        let pairs = (0..=255).flat_map(|y| (0..=255).map(move |x| [7, y, 9, x]));
+        let packed = Decoded::new(256, 256, pairs.flatten().collect());
+        let made = unpacked_normal(&packed);
+        let texels = made.rgba.as_chunks::<4>().0.iter();
+        for (texel, [_, green, _, alpha]) in texels.zip(packed.rgba.as_chunks::<4>().0) {
+            let x = f32::from(*alpha) / 127.5 - 1.0;
+            let y = -(f32::from(*green) / 127.5 - 1.0);
+            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+            let byte = |value: f32| ((value * 0.5 + 0.5) * 255.0).round() as u8;
+            assert_eq!(*texel, [byte(x), byte(y), byte(z), 255], "{alpha}, {green}");
+        }
     }
 
     #[test]
