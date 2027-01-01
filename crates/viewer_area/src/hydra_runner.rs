@@ -128,6 +128,8 @@ struct QueuedRun {
     /// and its events are the ones a callback timer calls.
     script: Option<String>,
     payload: QueuedPayload,
+    /// How long a list of actions waits before it starts, in seconds.
+    delay_s: f32,
     area: String,
     hold_player: bool,
     talk_object: Option<String>,
@@ -329,18 +331,37 @@ pub fn enqueue_script_actions(
     talk_object: Option<String>,
     ctx: ActorContext,
 ) {
-    if actions.is_empty() {
+    let blocks = vec![(0.0, actions)];
+    enqueue_blocks(title, script, blocks, area, hold_player, talk_object, ctx);
+}
+
+/// Enqueues the action blocks of a script's group ([`group_action_slices`]).
+/// Each block starts at its own time, in seconds from now.
+pub fn enqueue_blocks(
+    title: &str,
+    script: Option<&str>,
+    blocks: Vec<(f32, Vec<Action>)>,
+    area: &str,
+    hold_player: bool,
+    talk_object: Option<String>,
+    ctx: ActorContext,
+) {
+    let Ok(mut q) = pending().lock() else {
         return;
-    }
-    if let Ok(mut q) = pending().lock() {
+    };
+    for (delay_s, actions) in blocks {
+        if actions.is_empty() {
+            continue;
+        }
         q.push(QueuedRun {
             title: title.to_string(),
             script: script.map(str::to_string),
             payload: QueuedPayload::Actions(actions),
+            delay_s,
             area: area.to_string(),
             hold_player,
-            talk_object,
-            ctx,
+            talk_object: talk_object.clone(),
+            ctx: ctx.clone(),
             depth: 0,
             cause: viewer::cause(),
         });
@@ -381,6 +402,7 @@ pub fn enqueue_event(
                 script: script.to_string(),
                 event: event.to_string(),
             },
+            delay_s: 0.0,
             area: area.to_string(),
             hold_player,
             talk_object: ctx.object_self.clone(),
@@ -932,7 +954,7 @@ pub fn run(world: &mut World) {
                 if kept.is_empty() {
                     Vec::new()
                 } else {
-                    vec![(0.0, kept, q.script.clone())]
+                    vec![(q.delay_s, kept, q.script.clone())]
                 }
             }
             QueuedPayload::ScriptEvent {
