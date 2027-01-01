@@ -270,8 +270,9 @@ setting in Preferences changes the size of those parts.
 
 A gamepad can use every window. When a window opens, a marker appears on one of its
 buttons, and a bar at the bottom of the screen shows what each button does there.
-The table uses the names of an Xbox gamepad. The game shows the symbols of the
-gamepad you use.
+The bar also appears in conversations, in the launcher, and while Preferences waits
+for a new key binding. The table uses the names of an Xbox gamepad. The game shows the
+symbols of the gamepad you use.
 
 | Button | In a window |
 |---|---|
@@ -287,6 +288,8 @@ gamepad you use.
 | Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
 | Start (hold) | Opens a ring with eight windows. Choose one with the D-pad or the right stick. |
 
+- **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
+  through the tabs at the bottom.
 - **Movement.** The left stick keeps moving your character while a window is open.
   The Preferences window stops all movement.
 - **Combat.** When a fight starts, an open window stays open and the gamepad goes back
@@ -296,8 +299,15 @@ gamepad you use.
   text, and B leaves the field. A gamepad cannot write in the chat.
 - **Mouse.** Move the mouse at any time to use it instead. The marker comes back when
   you press a button on the gamepad.
+- **Button symbols.** The symbols change when you press a button on another gamepad.
+  This also works for a gamepad that goes through Steam. A PlayStation gamepad on a
+  Steam Deck shows PlayStation symbols, for example. You can choose the symbols
+  yourself with Button Symbols on the Gamepad Menus page of the Addons tab.
+- **Button names.** The Key Bindings tab, the prompts beside the crosshair and the
+  banner of a tactical pause use the names that are on your gamepad.
 
-The Lightsaber Workbench has its own buttons, which it shows on the screen.
+The Lightsaber Workbench has its own buttons. It shows them on the screen with the
+symbols of your gamepad.
 
 ## Missions and the world
 

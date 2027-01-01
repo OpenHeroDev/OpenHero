@@ -77,6 +77,40 @@ pub fn pad_screen(g: &Game) -> Option<PadScreen> {
     }
 }
 
+/// The buttons that went down or up this frame. All connected gamepads count
+/// as one, so a button that one of them holds cannot go down again on another.
+/// Steam shows the game a gamepad of its own in place of the player's, and
+/// where the player's still reports as well, each press arrives twice.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ButtonChanges {
+    pub down: Vec<GamepadButton>,
+    pub up: Vec<GamepadButton>,
+}
+
+impl ButtonChanges {
+    pub fn read<'a>(pads: impl IntoIterator<Item = &'a Gamepad>) -> Self {
+        let pads: Vec<_> = pads.into_iter().map(Gamepad::digital).collect();
+        let mut out = Self::default();
+        for (n, buttons) in pads.iter().enumerate() {
+            let others = || pads.iter().enumerate().filter(move |(m, _)| *m != n);
+            for b in buttons.get_just_pressed() {
+                let held = |(_, other): (_, &&ButtonInput<GamepadButton>)| {
+                    !other.just_pressed(*b) && (other.pressed(*b) || other.just_released(*b))
+                };
+                if !out.down.contains(b) && !others().any(held) {
+                    out.down.push(*b);
+                }
+            }
+            for b in buttons.get_just_released() {
+                if !out.up.contains(b) && !others().any(|(_, other)| other.pressed(*b)) {
+                    out.up.push(*b);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Decides which gamepad input reaches the game.
 #[derive(Resource, Default)]
 pub struct MenuPadGate {
@@ -132,6 +166,8 @@ impl MenuPadGate {
         let owned = std::mem::replace(&mut self.owned, self.owns_pad);
         self.menus = self.owns_pad || owned;
         let game = game && !self.menus;
+        let pads: Vec<(Entity, &Gamepad)> = pads.into_iter().collect();
+        let presses = ButtonChanges::read(pads.iter().map(|(_, pad)| *pad)).down;
 
         let mut out = PadFrame::default();
         let mut connected = HashSet::new();
@@ -167,7 +203,7 @@ impl MenuPadGate {
                     }
                     if went_down && self.menus {
                         out.menu_used = true;
-                    } else if went_down && !out.screen.contains(&name) {
+                    } else if presses.contains(&button) && !out.screen.contains(&name) {
                         out.screen.push(name);
                     }
                     continue;

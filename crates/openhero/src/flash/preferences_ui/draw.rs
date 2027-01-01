@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
 use input::options::ActionRule;
+use input::{PadButton, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -26,7 +27,7 @@ use super::{
     dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
     sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
-use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
+use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId, symbols};
 
 const FOOTER: &str = "footer";
 
@@ -2372,10 +2373,11 @@ fn build_keybinds_page(
                 }
             });
 
+            let start = symbols::source_name(&Source::Pad(PadButton::Start));
             bar.spawn((
-                Text::new(
-                    "Click Key 1 or Key 2 to bind. Press Escape, or Start on a gamepad, to cancel.",
-                ),
+                Text::new(format!(
+                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel.",
+                )),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
             ));

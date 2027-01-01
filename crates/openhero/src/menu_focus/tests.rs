@@ -629,10 +629,10 @@ fn a_question_keeps_the_gamepad_in_combat() {
 #[test]
 fn the_menus_stand_back_for_other_readers() {
     let mut sim = open_bag(5);
-    sim.context.other_reader = true;
+    sim.context.other_reader = Some(Reader::Screen);
     let out = sim.tap(Role::Back);
     assert!(!out.owns_pad && out.close.is_none());
-    sim.context.other_reader = false;
+    sim.context.other_reader = None;
     sim.windows.open(OpenWindow::new("bench").reads_pad());
     assert!(!sim.idle().owns_pad);
     // The Escape menu above the workbench has the gamepad again.
@@ -641,6 +641,36 @@ fn the_menus_stand_back_for_other_readers() {
     assert!(sim.idle().owns_pad);
     sim.settings.enabled = false;
     assert!(!sim.idle().owns_pad);
+}
+
+/// Steam can show the game a gamepad of its own while the player's gamepad
+/// reports as well. Steam's own then does the same a little later.
+#[test]
+fn a_press_that_two_gamepads_report_acts_once() {
+    let (mut real, mut steams) = (Gamepad::default(), Gamepad::default());
+    let clear = |pad: &mut Gamepad| pad.digital_mut().clear();
+    let read = |real: &Gamepad, steams: &Gamepad| MenuPad::read([real, steams], false);
+
+    real.digital_mut().press(GamepadButton::East);
+    assert_eq!(read(&real, &steams).pressed, [Role::Back]);
+    clear(&mut real);
+    steams.digital_mut().press(GamepadButton::East);
+    let copy = read(&real, &steams);
+    assert!(copy.pressed.is_empty(), "{copy:?}");
+    clear(&mut steams);
+    real.digital_mut().release(GamepadButton::East);
+    let first_up = read(&real, &steams);
+    assert!(first_up.released.is_empty(), "Steam's own still holds it");
+    clear(&mut real);
+    steams.digital_mut().release(GamepadButton::East);
+    assert_eq!(read(&real, &steams).released, [Role::Back]);
+    clear(&mut steams);
+
+    // Both in the same frame.
+    for pad in [&mut real, &mut steams] {
+        pad.digital_mut().press(GamepadButton::RightTrigger);
+    }
+    assert_eq!(read(&real, &steams).pressed, [Role::Tab(1)]);
 }
 
 #[test]

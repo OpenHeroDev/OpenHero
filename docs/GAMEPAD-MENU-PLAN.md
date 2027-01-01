@@ -136,7 +136,7 @@ The Lightsaber Workbench keeps its own button layout. Its B, LB and RB already m
 
 ## Hints and text
 
-**Hint bar.** A bar at the bottom of the screen shows what the buttons do for the current target. For an item in the bag at a vendor it might read "X Sell, Y Options, B Close". Tooltips show the same buttons. The hints appear only after a gamepad was used last.
+**Hint bar.** A bar at the bottom of the screen shows what the buttons do for the current target. For an item in the bag at a vendor it might read "X Sell, Y Options, B Close". Tooltips show the same buttons. The hints appear only after a gamepad was used last. The bar also stands in the launcher, in a conversation, and in Preferences while it waits for a new binding.
 
 **Focus marker.** The focused target gets a bright border and the window's normal hover effect. OpenHero draws its own marker.
 

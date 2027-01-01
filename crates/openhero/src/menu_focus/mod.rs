@@ -120,6 +120,7 @@
 //! - `hints.rs` draws the marker around the target, the hint bar and the
 //!   shared list for [`MenuAct::Options`].
 //! - `symbols.rs` draws the buttons of the gamepad in use.
+//! - `steam_pads.rs` knows the real gamepads behind Steam.
 //! - `ring.rs` is the ring of windows.
 //! - `free_pointer.rs` is the pointer that the right stick moves.
 
@@ -137,6 +138,8 @@ mod nav;
 mod pointer;
 #[cfg(feature = "flash_hud")]
 mod ring;
+#[cfg(feature = "flash_hud")]
+mod steam_pads;
 #[cfg(feature = "flash_hud")]
 pub(crate) mod symbols;
 mod targets;
@@ -161,7 +164,9 @@ pub(crate) use targets::{
     Actions, Axis, Label, LiveTarget, MenuList, MenuTarget, MenuTargets, Name, Neighbour, Reported,
     TargetId, TargetKey, WindowTraits,
 };
-pub(crate) use windows::{Closer, Layer, MenuContext, MenuWindows, OpenWindow, WindowId, ids};
+pub(crate) use windows::{
+    Closer, Layer, MenuContext, MenuWindows, OpenWindow, Reader, WindowId, ids,
+};
 
 /// The player's choices for menus on a gamepad.
 #[derive(Resource, Debug, Clone, PartialEq)]

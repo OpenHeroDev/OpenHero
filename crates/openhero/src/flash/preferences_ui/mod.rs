@@ -32,7 +32,7 @@ use crate::Game;
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest};
 use crate::menu_focus::{
     Layer, MenuAct, MenuFocusSettings, MenuHand, MenuTarget, OpenWindow, Symbols, TargetId,
-    WindowTraits,
+    WindowTraits, symbols,
 };
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
@@ -288,6 +288,14 @@ pub(crate) struct PreferencesState {
     pub drawn: u64,
     pub was_hidden: bool,
     pub last_place_scale: Option<([f32; 4], f32)>,
+}
+
+impl PreferencesState {
+    /// Whether the window waits for a new binding, and if so, whether the
+    /// Start button leaves that.
+    pub(crate) fn waits_for_binding(&self) -> Option<bool> {
+        self.capture.as_ref().map(start_cancels)
+    }
 }
 
 impl Default for PreferencesState {
@@ -1372,6 +1380,8 @@ fn compute_fingerprint(
         c.slot.hash(&mut h);
     }
     state.keybind_warning.hash(&mut h);
+    // The Key Bindings page names the buttons of the gamepad in use.
+    symbols::family_in_words().hash(&mut h);
     if let Some(d) = &state.draft {
         d.dirty.hash(&mut h);
     }

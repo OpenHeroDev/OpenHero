@@ -239,7 +239,7 @@ impl MenuFocus {
         self.fresh = opened.or(self.fresh.take());
         let list = f.windows.list();
         let window_reads = modal_floor(list).is_none() && list.iter().any(|w| w.reads_pad);
-        if f.context.other_reader || window_reads {
+        if f.context.other_reader.is_some() || window_reads {
             self.start.stop();
             self.let_go(pointer);
             return out;

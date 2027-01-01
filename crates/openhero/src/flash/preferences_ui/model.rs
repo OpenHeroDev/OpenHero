@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::menu_focus::symbols::{self, Family};
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
@@ -1117,17 +1118,29 @@ fn format_key_name(raw: &str) -> String {
     parts.join(" + ")
 }
 
-/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill.
+/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill. A button has
+/// the name that is on the gamepad in use.
 pub(crate) fn format_binding(b: &Binding) -> String {
+    format_binding_on(symbols::family_in_words(), b)
+}
+
+fn format_binding_on(family: Family, b: &Binding) -> String {
+    let name = |button| match &*symbols::name(family, button) {
+        // Between two names these would look like the sign that joins them.
+        "+" => "PLUS".to_string(),
+        "-" => "MINUS".to_string(),
+        name => name.to_uppercase(),
+    };
     let mut out = String::new();
-    for (held, name) in [
-        (b.when.lt, "LT + "),
-        (b.when.rt, "RT + "),
-        (b.when.lb, "LB + "),
-        (b.when.rb, "RB + "),
+    for (held, button) in [
+        (b.when.lt, PadButton::LeftTrigger),
+        (b.when.rt, PadButton::RightTrigger),
+        (b.when.lb, PadButton::LeftBumper),
+        (b.when.rb, PadButton::RightBumper),
     ] {
         if held {
-            out.push_str(name);
+            out.push_str(&name(button));
+            out.push_str(" + ");
         }
     }
     let src = match &b.source {
@@ -1138,24 +1151,7 @@ pub(crate) fn format_binding(b: &Binding) -> String {
             2 => "MOUSE 3".to_string(),
             n => format!("MOUSE {}", n + 1),
         },
-        Source::Pad(pad) => match pad {
-            PadButton::South => "A / CROSS".to_string(),
-            PadButton::East => "B / CIRCLE".to_string(),
-            PadButton::West => "X / SQUARE".to_string(),
-            PadButton::North => "Y / TRIANGLE".to_string(),
-            PadButton::LeftBumper => "LB".to_string(),
-            PadButton::RightBumper => "RB".to_string(),
-            PadButton::LeftTrigger => "LT".to_string(),
-            PadButton::RightTrigger => "RT".to_string(),
-            PadButton::Select => "SELECT".to_string(),
-            PadButton::Start => "START".to_string(),
-            PadButton::LeftStick => "L-STICK".to_string(),
-            PadButton::RightStick => "R-STICK".to_string(),
-            PadButton::DPadUp => "D-UP".to_string(),
-            PadButton::DPadDown => "D-DOWN".to_string(),
-            PadButton::DPadLeft => "D-LEFT".to_string(),
-            PadButton::DPadRight => "D-RIGHT".to_string(),
-        },
+        Source::Pad(button) => name(*button),
     };
     out.push_str(&src);
     out
@@ -2096,7 +2092,12 @@ mod tests {
         let caught = capture_pad_chord(&pad, GamepadButton::West, held).unwrap();
         // The left trigger blocks here, so it is no modifier.
         assert_eq!(caught.when, Modifiers::RB);
-        assert_eq!(format_binding(&caught), "RB + X / SQUARE");
+        let on_xbox = |b: &Binding| format_binding_on(Family::Xbox, b);
+        assert_eq!(on_xbox(&caught), "RB + X");
+        assert_eq!(
+            format_binding_on(Family::PlayStation, &caught),
+            "R1 + SQUARE"
+        );
         // A bumper alone waits for the button that goes with it.
         let alone = capture_pad_chord(&pad, GamepadButton::RightTrigger, Modifiers::RB);
         assert_eq!(alone, None);
@@ -2106,9 +2107,12 @@ mod tests {
             ..Modifiers::RB
         };
         let caught = capture_pad_chord(&pad, GamepadButton::RightTrigger, both).unwrap();
-        assert_eq!(format_binding(&caught), "LB + RB");
+        assert_eq!(on_xbox(&caught), "LB + RB");
         let caught = capture_pad_chord(&classic, GamepadButton::RightTrigger, Modifiers::RB);
-        assert_eq!(format_binding(&caught.unwrap()), "RB");
+        assert_eq!(on_xbox(&caught.unwrap()), "RB");
+        let start = capture_pad_chord(&classic, GamepadButton::Start, Modifiers::NONE).unwrap();
+        assert_eq!(on_xbox(&start), "MENU");
+        assert_eq!(format_binding_on(Family::Nintendo, &start), "PLUS");
     }
 
     #[test]

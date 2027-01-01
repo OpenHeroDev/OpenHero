@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 use input::Action;
 use play::camera::Mode;
-use viewer::options::{CombatStyle, KEYBOARD, PAD, bound};
+use viewer::options::{CombatStyle, KEYBOARD, PAD, bound_as};
 use viewer::{Game, InteractTarget, MainCamera, PLAYER};
 
 use crate::combat_input::{Pick, hovered};
@@ -87,14 +87,16 @@ fn shown_target(g: &Game) -> Option<&sim::Unit> {
 
 /// The first key or button of `action` on the device the player used last, or
 /// `None` when it has none.
-fn key_name(g: &Game, action: Action) -> Option<String> {
+pub(crate) fn key_name(g: &Game, action: Action) -> Option<String> {
+    #[cfg(feature = "flash_hud")]
+    use crate::menu_focus::symbols::source_name;
+    #[cfg(not(feature = "flash_hud"))]
+    use input::options::source_name;
     let pad = g.frame.last_device == input::Device::Gamepad;
-    let names = bound(
-        g.mapper.profiles.get(if pad { PAD } else { KEYBOARD })?,
-        action,
-    );
-    let name = names.split(',').next()?.trim().trim_start_matches("Key");
-    (!name.is_empty() && name != "-").then(|| name.to_string())
+    let profile = g.mapper.profiles.get(if pad { PAD } else { KEYBOARD })?;
+    let name = bound_as(profile, action, source_name).into_iter().next()?;
+    let name = name.trim_start_matches("Key");
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The crosshair's size. Each weapon has its own, aiming makes it up to 35%

@@ -204,6 +204,13 @@ character select and the character creator still work with a gamepad. A player
 without a mouse can therefore turn the option on again. Swap A and B takes effect
 as soon as neither of the two buttons is down.
 
+With `automatic`, the button symbols follow the gamepad that was used last. Steam
+puts a gamepad of its own in place of the player's. It writes what the real one is
+into a text file and names that file in the variable `SteamVirtualGamepadInfo`.
+OpenHero reads the file again within three seconds of a change. Valve does not
+document this file. Without it, OpenHero shows Steam Deck symbols on a Steam Deck
+and Xbox symbols everywhere else.
+
 ## OpenHero's own options screen
 
 With the game's interface turned off (`OPENHERO_FLASH_HUD=0`), Esc opens

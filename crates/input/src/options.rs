@@ -4,7 +4,7 @@
 //!
 //! Profiles: index 0 is keyboard and mouse, index 1 the gamepad.
 
-use crate::{Action, Modifiers, Profile, Source};
+use crate::{Action, Binding, Modifiers, Profile, Source};
 
 pub use crate::graphics::*;
 
@@ -3335,32 +3335,42 @@ pub fn source_name(s: &Source) -> String {
 
 /// What an action is bound to in a profile, short.
 pub fn bound(p: &Profile, a: Action) -> String {
-    let mut v: Vec<String> = p
+    let names = bound_as(p, a, source_name);
+    if names.is_empty() {
+        "-".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The keys and buttons of an action, as `name` calls them. Their order is the
+/// one of [`bound`] whatever the names are.
+pub fn bound_as(p: &Profile, a: Action, name: impl Fn(&Source) -> String) -> Vec<String> {
+    let mut binds: Vec<&Binding> = p
         .binds
         .iter()
         .filter(|(_, x)| **x == a)
-        .map(|(b, _)| {
-            let src = source_name(&b.source);
-            let mut name = String::new();
-            for (held, modifier) in [
-                (b.when.lt, "LT+"),
-                (b.when.rt, "RT+"),
-                (b.when.lb, "LB+"),
-                (b.when.rb, "RB+"),
-            ] {
-                if held {
-                    name.push_str(modifier);
-                }
-            }
-            name + &src
-        })
+        .map(|(b, _)| b)
         .collect();
-    v.sort();
-    if v.is_empty() {
-        "-".into()
-    } else {
-        v.join(", ")
+    binds.sort_by_cached_key(|b| binding_name(b, source_name));
+    binds.iter().map(|b| binding_name(b, &name)).collect()
+}
+
+/// A key or button with the ones that have to be held for it, such as `LT+A`.
+fn binding_name(b: &Binding, name: impl Fn(&Source) -> String) -> String {
+    use crate::PadButton as P;
+    let held = [
+        (b.when.lt, P::LeftTrigger),
+        (b.when.rt, P::RightTrigger),
+        (b.when.lb, P::LeftBumper),
+        (b.when.rb, P::RightBumper),
+    ];
+    let mut out = String::new();
+    for (_, button) in held.into_iter().filter(|(held, _)| *held) {
+        out += &name(&Source::Pad(button));
+        out.push('+');
     }
+    out + &name(&b.source)
 }
 
 #[cfg(test)]
@@ -3761,6 +3771,23 @@ mod tests {
             "LT+A",
             "the pad is untouched"
         );
+    }
+
+    #[test]
+    fn a_binding_takes_the_names_of_another_gamepad() {
+        let mut pad = defaults(CombatStyle::Classic).1;
+        let slot = Action::Slot { bar: 1, slot: 0 };
+        let name = |source: &Source| match source {
+            Source::Pad(PadButton::South) => "Cross".into(),
+            Source::Pad(PadButton::LeftTrigger) => "L2".into(),
+            other => source_name(other),
+        };
+        assert_eq!(bound_as(&pad, slot, name), ["L2+Cross"]);
+        // The first one stays the first one.
+        pad.bind(Source::Pad(PadButton::North), Modifiers::NONE, slot);
+        assert_eq!(bound(&pad, slot), "LT+A, Y");
+        assert_eq!(bound_as(&pad, slot, name), ["L2+Cross", "Y"]);
+        assert!(bound_as(&pad, Action::AbilityWheel, name).is_empty());
     }
 
     #[test]

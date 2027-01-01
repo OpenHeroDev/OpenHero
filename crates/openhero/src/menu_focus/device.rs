@@ -3,7 +3,7 @@
 
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
-use openhero_state::START_HOLD_SECONDS;
+use openhero_state::{ButtonChanges, START_HOLD_SECONDS};
 
 use super::nav::Dir;
 
@@ -83,20 +83,18 @@ pub(crate) struct MenuPad {
 
 impl MenuPad {
     pub(super) fn read<'a>(pads: impl IntoIterator<Item = &'a Gamepad>, swap: bool) -> Self {
-        let mut out = Self::default();
+        let pads: Vec<&Gamepad> = pads.into_iter().collect();
+        let role = |b: &GamepadButton| Role::of(*b, swap);
+        let changes = ButtonChanges::read(pads.iter().copied());
+        let mut out = Self {
+            pressed: changes.down.iter().filter_map(role).collect(),
+            released: changes.up.iter().filter_map(role).collect(),
+            ..Self::default()
+        };
         for pad in pads {
             let buttons = pad.digital();
             out.used |= buttons.get_just_pressed().next().is_some();
-            let roles = |list: &mut Vec<Role>, b: &GamepadButton| list.extend(Role::of(*b, swap));
-            for b in buttons.get_just_pressed() {
-                roles(&mut out.pressed, b);
-            }
-            for b in buttons.get_just_released() {
-                roles(&mut out.released, b);
-            }
-            for b in buttons.get_pressed() {
-                roles(&mut out.held, b);
-            }
+            out.held.extend(buttons.get_pressed().filter_map(role));
             let stick = pad.right_stick();
             if stick.length() > STICK_DEAD && stick.length() > out.stick.length() {
                 out.stick = stick;
