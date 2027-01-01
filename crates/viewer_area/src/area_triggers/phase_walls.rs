@@ -35,8 +35,8 @@ pub(super) type PhaseRecords = BTreeMap<String, PhaseRecord>;
 
 /// How far a link's map note may be from the entrance it belongs to.
 const LINK_REACH_M: f32 = 15.0;
-/// How far under its volume a wall reaches. Some volumes hang above the floor:
-/// the one at Tremel's chamber starts 0.9 m over it.
+/// How far under its volume a wall reaches, so that nobody walks under a volume
+/// that hangs a little above the floor.
 const BELOW_M: f32 = 1.0;
 /// How far past a wall's ends still counts as in front of it or behind it.
 const BESIDE_M: f32 = 3.0;
