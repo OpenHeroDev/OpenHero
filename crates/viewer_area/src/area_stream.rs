@@ -1310,6 +1310,34 @@ pub struct PendingAreaNpcs {
     pub arrival: std::collections::HashSet<String>,
 }
 
+impl PendingAreaNpcs {
+    /// A list with nobody on it yet.
+    pub fn new(
+        install: std::sync::Arc<tor_vfs::Install>,
+        catalog: std::sync::Arc<viewer::talk::PrototypeCatalog>,
+        stream_radius: f32,
+    ) -> Self {
+        Self {
+            install,
+            catalog,
+            pending: Vec::new(),
+            stream_radius,
+            looks_enabled: true,
+            sets: Default::default(),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET),
+            mesh_cache: Default::default(),
+            reading: Default::default(),
+            read: Default::default(),
+            prepared: Default::default(),
+            first: Default::default(),
+            arrival: Default::default(),
+        }
+    }
+}
+
 /// How long the arrival's build dresses NPCs in its own frame before
 /// leaving the rest to the streamer (`OPENHERO_ARRIVAL_DRESS_MS`, 15 ms).
 fn arrival_dress_budget() -> std::time::Duration {

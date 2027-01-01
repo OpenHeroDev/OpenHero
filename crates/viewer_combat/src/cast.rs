@@ -53,6 +53,40 @@ pub fn missing_cast(
     out
 }
 
+/// Has the area's own people in `conversation` dressed before everyone else,
+/// and returns the spawner names of those who still wait for it. The area
+/// places them, so [`missing_cast`] leaves them out. Someone who stands too
+/// far from the player to be dressed does not count.
+pub fn placed_cast_first(
+    pending: &mut PendingAreaNpcs,
+    walk: Option<&Walk>,
+    conversation: &fmt_swtor::cnv::Conversation,
+) -> Vec<String> {
+    let Some(walk) = walk else { return vec![] };
+    let feet = viewer::area_to_bevy(walk.motion.feet);
+    let reach = pending.stream_radius * pending.stream_radius;
+    let cast: Vec<String> = conversation
+        .cast
+        .iter()
+        .filter(|(_, fqn)| fqn.starts_with("npc."))
+        .map(|(_, fqn)| norm(fqn.rsplit('.').next().unwrap_or(fqn)))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut waiting: Vec<String> = vec![];
+    for spawner in &pending.pending {
+        let near = Vec3::from(spawner.position).distance_squared(feet) <= reach;
+        if !near || waiting.contains(&spawner.name) {
+            continue;
+        }
+        let name = norm(&spawner.name);
+        if cast.iter().any(|wanted| name.contains(wanted)) {
+            waiting.push(spawner.name.clone());
+        }
+    }
+    pending.first.extend(waiting.iter().cloned());
+    waiting
+}
+
 /// The spawner names of every dressed body.
 pub fn dressed(bodies: &Query<&viewer_bodies::SkinnedBody>) -> Vec<String> {
     bodies.iter().filter_map(|b| b.spawner.clone()).collect()
@@ -95,23 +129,30 @@ pub fn queue(
     queued
 }
 
-/// When a conversation opens, its missing placeables are queued, once per
-/// conversation per run.
+/// When a conversation opens, its missing placeables are queued and the area's
+/// own people in it are dressed next, once per conversation per area load.
 pub fn spawn_conversation_cast(
     mut game: ResMut<Game>,
     walk: Option<Res<Walk>>,
     pending: Option<ResMut<PendingAreaNpcs>>,
     bodies: Query<&viewer_bodies::SkinnedBody>,
-    mut asked: Local<std::collections::HashSet<String>>,
+    area: Option<Res<openhero_state::AreaGeneration>>,
+    mut asked: Local<(u32, std::collections::HashSet<String>)>,
 ) {
     let Some(talk) = game.talk.as_ref() else {
         return;
     };
-    if asked.contains(&talk.name) {
+    // The bodies of an area go when the player leaves it.
+    let area = area.map_or(0, |area| area.0);
+    if asked.0 != area {
+        *asked = (area, Default::default());
+    }
+    if asked.1.contains(&talk.name) {
         return;
     }
     let Some(mut pending) = pending else { return };
-    asked.insert(talk.name.clone());
+    asked.1.insert(talk.name.clone());
+    placed_cast_first(&mut pending, walk.as_deref(), &talk.walk.conversation);
     // NPCs the scene needs are dressed by the conversation player itself
     // (`viewer_talk`, at once, as it opens); placeables are left to this.
     let cast: Vec<(String, String)> =
@@ -283,5 +324,60 @@ pub fn debug_heights(
                 .as_ref()
                 .map_or("-".into(), |(_, w)| format!("{w:.2}")),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawner(name: &str, x: f32) -> viewer::model::Spawner {
+        viewer::model::Spawner {
+            name: name.into(),
+            path: name.into(),
+            fqn: format!("spn.test.{name}"),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [x, 0.0, 0.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        }
+    }
+
+    /// The Inquisitor's intro on Korriban opened before the streamer had made
+    /// Overseer Harkun, and an extra led the scene in his place.
+    #[test]
+    fn the_areas_own_people_in_a_scene_are_dressed_first() {
+        let dir = std::env::temp_dir().join(format!("openhero_placed_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let mut pending = PendingAreaNpcs::new(install, Default::default(), 65.0);
+        pending.pending = vec![
+            spawner("jaxun", 2.0),
+            spawner("arrival_door", 3.0),
+            spawner("overseer_harkun_intro", 4.0),
+            // The same person stands there twice.
+            spawner("overseer_harkun_intro", 5.0),
+            spawner("Kory", 40.0),
+            spawner("kory_in_the_valley", 400.0),
+        ];
+        let conversation = fmt_swtor::cnv::Conversation {
+            cast: vec![
+                (1, "npc.location.korriban.multi.overseer_harkun".into()),
+                (2, "npc.location.korriban.multi.kory".into()),
+                (3, "plc.location.korriban.arrival_door".into()),
+                (4, String::new()),
+            ],
+            ..Default::default()
+        };
+        let none = placed_cast_first(&mut pending, None, &conversation);
+        assert!(none.is_empty() && pending.first.is_empty());
+
+        let walk = Walk::default();
+        let waiting = placed_cast_first(&mut pending, Some(&walk), &conversation);
+        assert_eq!(waiting, ["overseer_harkun_intro", "Kory"]);
+        assert_eq!(pending.first, waiting.into_iter().collect());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
