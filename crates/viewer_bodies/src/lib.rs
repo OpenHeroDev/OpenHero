@@ -9326,6 +9326,23 @@ pub fn animate_skinned_bodies(
                     if let driven::Ask::RollDodge { dir, .. } = ask {
                         d.roll_dir = Some(action_anim::RollDir::from_sim_dir(*dir, my_fwd));
                     }
+                    // A lightsaber that blocks a bolt turns it aside. Any other
+                    // block keeps its own reaction.
+                    if let driven::Ask::BlockReaction { by, ability, .. } = ask
+                        && game.world.rules.block
+                        && game.world.turns_bolt(*who, *ability)
+                        && d.turn_bolt(
+                            *by,
+                            *ability,
+                            bearing_of(*by).unwrap_or(0.0),
+                            &mut bank,
+                            install,
+                            &body.set,
+                        )
+                        .is_some()
+                    {
+                        continue;
+                    }
                     if let driven::Ask::Ability(ability_id) = ask
                         && let Some(def) = game.world.ability(*ability_id)
                     {

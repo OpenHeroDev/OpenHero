@@ -6809,6 +6809,17 @@ impl World {
         }
         Avoided::by(self.unit(t).map_or(Blade::None, |u| u.blade), attack)
     }
+
+    /// Whether the weapon of `who` turns a shot of `ability` aside when `who`
+    /// blocks it. Only a lightsaber does that, and only with a ranged weapon
+    /// attack. It changes how the block looks and sounds, and not what the block
+    /// costs or how much damage it lets through.
+    pub fn turns_bolt(&self, who: EntityId, ability: AbilityId) -> bool {
+        self.unit(who).is_some_and(|u| u.blade == Blade::Lightsaber)
+            && self
+                .ability(ability)
+                .is_some_and(|d| d.attack == Attack::Ranged && d.heal.is_none())
+    }
 }
 
 #[cfg(test)]

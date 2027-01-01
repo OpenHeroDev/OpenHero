@@ -4635,6 +4635,21 @@ fn ranged_attack(w: &World, ability: AbilityId) -> bool {
         .is_some_and(|d| d.attack == sim::resolve::Attack::Ranged && d.heal.is_none())
 }
 
+/// The combat result that the scripts see for a blocked blow. A lightsaber turns a
+/// bolt aside (53), so the scripts send the bolt to the blade, off it again and ask
+/// for the deflection. A shot that another weapon blocks counts as parried (31),
+/// so its bolt leaves no hit on the body. Any other blocked blow counts as a plain
+/// hit (1).
+fn blocked_result(w: &World, on: EntityId, ability: AbilityId) -> i64 {
+    if w.turns_bolt(on, ability) {
+        sim::Avoided::Deflect.eff_result()
+    } else if ranged_attack(w, ability) {
+        sim::Avoided::Parry.eff_result()
+    } else {
+        1
+    }
+}
+
 /// Whether the use of `ability` launches one projectile for all the targets it
 /// has among `events`, as an area attack does. Their landings then stay together
 /// and wait for that projectile.
@@ -6987,7 +7002,12 @@ pub fn step(
                     ));
                 }
             }
-            Event::Blocked { on, perfect, .. } if g.world.rules.block => {
+            Event::Blocked {
+                on,
+                perfect,
+                ability,
+                ..
+            } if g.world.rules.block => {
                 let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 let mut sounds = driven::CombatSoundQueue::default();
                 if perfect {
@@ -7000,6 +7020,17 @@ pub fn step(
                         g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
                         g.action_camera_shake = action_tuned.hitstop_camera_kick_deg;
                         g.action_camera_shake_phase = 0.0;
+                    }
+                } else if g.world.turns_bolt(on, ability) {
+                    // A bolt does not clash with the blade. The attack's script
+                    // mostly has the sound of the deflection itself.
+                    if !viewer_bodies::fx::ability_sounds_deflection(ability) {
+                        use swtor_combat_data::combat_audio as ca;
+                        for sound in [ca::SABER_DEFLECT_1, ca::SABER_DEFLECT_2] {
+                            sounds
+                                .0
+                                .push(driven::CombatSoundEvent::one_shot(sound, pos, 0.70));
+                        }
                     }
                 } else {
                     crate::play_action_cue(
@@ -7229,8 +7260,6 @@ pub fn step(
                 true,
                 Some(if critical { 32 } else { 1 }),
             )),
-            // A blocked shot stops at the blade, so its bolt leaves no hit on the
-            // body. Any other blocked blow counts as a plain hit.
             Event::Blocked {
                 by, on, ability, ..
             } => Some((
@@ -7238,11 +7267,7 @@ pub fn step(
                 Some(on),
                 ability,
                 true,
-                Some(if ranged_attack(&g.world, ability) {
-                    31
-                } else {
-                    1
-                }),
+                Some(blocked_result(&g.world, on, ability)),
             )),
             Event::Defended {
                 by,
@@ -10205,6 +10230,21 @@ mod action_control_tests {
 
     fn down(a: Action) -> Frame {
         frame(&[a], &[], &[a])
+    }
+
+    #[test]
+    fn a_blocked_bolt_shows_as_deflected_only_by_a_lightsaber() {
+        let mut g = game(BLADE);
+        for (blade, ability, result) in [
+            (sim::Blade::Lightsaber, GUN, 53),
+            (sim::Blade::Lightsaber, BLADE, 1),
+            (sim::Blade::Melee, GUN, 31),
+            (sim::Blade::Melee, BLADE, 1),
+        ] {
+            me(&mut g).blade = blade;
+            let shown = blocked_result(&g.world, PLAYER, ability);
+            assert_eq!(shown, result, "{blade:?} {ability:?}");
+        }
     }
 
     #[test]

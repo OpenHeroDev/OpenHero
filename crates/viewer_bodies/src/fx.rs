@@ -769,6 +769,18 @@ fn launches_at(id: AbilityId, start: swtor_combat_data::appearance_script::Start
         .any(|p| p.start == start && p.launches_projectile())
 }
 
+/// Whether a script of `id` plays SWTOR's own sound of a bolt that a lightsaber
+/// turns aside.
+pub fn ability_sounds_deflection(id: AbilityId) -> bool {
+    ability_scripts(id).iter().any(|p| {
+        p.script.effects.iter().any(|e| {
+            e.sound().is_some_and(|s| {
+                s.eq_ignore_ascii_case(swtor_combat_data::combat_audio::SABER_DEFLECT_1)
+            })
+        })
+    })
+}
+
 /// Whether a use of `id` already plays a weapon-fire sound through its
 /// `.epp` appearance scripts (excluding handling foley, powerup, hum, and impact).
 pub fn ability_has_weapon_fire_sound(id: AbilityId) -> bool {

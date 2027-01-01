@@ -30,6 +30,19 @@ pub const BASH_DURATION_SECS: f32 = 0.35;
 /// How long a timed pose that is broken off takes to fade out, in seconds.
 pub const CUT_FADE_SECS: f32 = 0.12;
 
+/// How far into a deflection the blade meets the bolt, in seconds. The scripts of
+/// SWTOR's enemies start the deflection when their bolt is this far from the
+/// blade.
+pub const DEFLECT_CONTACT_SECS: f32 = 0.25;
+
+/// How long after its contact a deflection still covers another bolt, in seconds
+/// (OpenHero's own).
+const DEFLECT_COVERS_SECS: f32 = 0.25;
+
+/// How long a deflection takes to blend in over the guard or over the deflection
+/// before it, and to blend out (OpenHero's own).
+const DEFLECT_BLEND_SECS: f32 = 0.1;
+
 /// How far, in seconds, a cover roll may run ahead of the simulation's leap.
 /// The simulation moves in steps of 25 ms, and the clip runs on between them.
 const COVER_ROLL_AHEAD_SECS: f32 = 0.05;
@@ -155,6 +168,35 @@ impl ActionOverride {
     }
 }
 
+/// One deflection of a bolt: its clip, how far into it the body is and how long
+/// the clip is, in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeflectClip {
+    pub clip: String,
+    pub time: f32,
+    pub length: f32,
+}
+
+/// The deflection that a body which holds its guard plays over that guard. A
+/// later bolt blends from it into the next one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deflection {
+    pub now: DeflectClip,
+    /// Seconds since `now` started to blend in.
+    since: f32,
+    /// The deflection before it and how strongly it showed, until `now` shows
+    /// fully.
+    before: Option<(DeflectClip, f32)>,
+}
+
+impl Deflection {
+    /// How strongly the present clip shows over what lies below it, from 0 to 1.
+    pub fn weight(&self) -> f32 {
+        let left = (self.now.length - self.now.time) / DEFLECT_BLEND_SECS;
+        (self.since / DEFLECT_BLEND_SECS).min(left).clamp(0.0, 1.0)
+    }
+}
+
 /// One body's timed poses, held inside [`crate::driven::Driven`].
 #[derive(Debug, Default, Clone)]
 pub struct ActionAnimState {
@@ -173,9 +215,62 @@ pub struct ActionAnimState {
     /// Seconds into the raised pose's idle clip.
     aim_time: f32,
     pub override_clip: Option<ActionOverride>,
+    /// The bolt deflection that plays over the guard.
+    pub deflection: Option<Deflection>,
 }
 
 impl ActionAnimState {
+    /// Whether the body holds its guard up now.
+    pub fn guards(&self) -> bool {
+        self.rules.block && self.blocking && self.override_clip.is_none()
+    }
+
+    /// Whether the deflection that plays also answers a bolt whose own deflection
+    /// would start `into` seconds into its clip. Bolts that follow each other
+    /// closely then share one movement.
+    pub fn deflection_covers(&self, into: f32) -> bool {
+        self.deflection.as_ref().is_some_and(|d| {
+            let contact = d.now.time + DEFLECT_CONTACT_SECS - into;
+            d.since < DEFLECT_BLEND_SECS || contact <= DEFLECT_CONTACT_SECS + DEFLECT_COVERS_SECS
+        })
+    }
+
+    /// Starts a deflection over the guard, `into` seconds into its clip.
+    pub fn start_deflection(&mut self, clip: String, length: f32, into: f32) {
+        let before = self.deflection.take().map(|d| {
+            let weight = d.weight();
+            (d.now, weight)
+        });
+        self.deflection = Some(Deflection {
+            now: DeflectClip {
+                clip,
+                time: into.clamp(0.0, length),
+                length,
+            },
+            since: 0.0,
+            before,
+        });
+    }
+
+    /// Advances the deflection. It ends with its clip, or when the guard is down.
+    fn step_deflection(&mut self, dt: f32) {
+        let guard_up = self.guards() || self.guard_weight > 1e-3;
+        let Some(d) = self.deflection.as_mut() else {
+            return;
+        };
+        d.now.time += dt;
+        d.since += dt;
+        if let Some((before, _)) = d.before.as_mut() {
+            before.time += dt;
+        }
+        if d.since >= DEFLECT_BLEND_SECS {
+            d.before = None;
+        }
+        if !guard_up || d.now.time >= d.now.length {
+            self.deflection = None;
+        }
+    }
+
     /// The rules in force.
     pub fn rules(&self) -> sim::Rules {
         self.rules
@@ -263,6 +358,8 @@ impl ActionAnimState {
         } else {
             self.guard_weight = (self.guard_weight - guard_rate).max(guard_target);
         }
+
+        self.step_deflection(eff_dt);
 
         let charging = self.rules.light_heavy && self.heavy_charging;
         let charge_target = if charging && self.override_clip.is_none() {
@@ -452,6 +549,18 @@ impl ActionAnimState {
         {
             let _ = bank.clip(install, &set.folder, &set.skeleton, &clip_name);
         }
+        // A deflection starts a quarter of a second before its bolt arrives, so
+        // its clips load while the guard goes up.
+        if self.guard_weight > 1e-3 && self.guard_weight < 1.0 {
+            for clip_name in deflect_clips(&present, weapon) {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, clip_name);
+            }
+        }
+        if let Some(d) = &self.deflection {
+            for play in std::iter::once(&d.now).chain(d.before.as_ref().map(|(b, _)| b)) {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, &play.clip);
+            }
+        }
         if self.charge_weight > 1e-3
             && let Some(clip_name) = find_heavy_charge_clip(&present, sets, weapon)
         {
@@ -535,6 +644,30 @@ impl ActionAnimState {
                 scratch,
             );
             viewer::blend::blend_local_masked(local, scratch, self.guard_weight, upper_mask);
+        }
+
+        // The guard holds its pose at full weight, so a deflection has to lie
+        // over it. It goes down together with the guard.
+        if let Some(d) = &self.deflection {
+            let mut lay = |play: &DeflectClip, weight: f32| {
+                let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, &play.clip) else {
+                    return;
+                };
+                viewer::model::sample_local_into(
+                    &set.compiled,
+                    &loaded.clip,
+                    &loaded.bones,
+                    play.time.min(loaded.clip.length.max(0.0)),
+                    scratch,
+                );
+                let weight = weight * self.guard_weight;
+                viewer::blend::blend_local_masked(local, scratch, weight, upper_mask);
+            };
+            if let Some((before, weight)) = &d.before {
+                let left = (before.length - before.time) / DEFLECT_BLEND_SECS;
+                lay(before, weight.min(left.clamp(0.0, 1.0)));
+            }
+            lay(&d.now, d.weight());
         }
 
         if self.charge_weight > 1e-3
@@ -692,6 +825,16 @@ pub fn find_guard_clip(present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) 
     sets.clip(Stance::Combat(weapon), Role::Parry)
         .or_else(|| sets.clip(Stance::Combat(weapon), Role::Idle))
         .map(str::to_string)
+}
+
+/// The clips that `present` holds for a lightsaber turning a bolt aside. There are
+/// four for a shooter in front and one for each other side.
+fn deflect_clips(present: &BTreeSet<String>, weapon: Weapon) -> impl Iterator<Item = &str> {
+    let start = format!("cb_{}_deflect_", weapon.token());
+    present
+        .range(start.clone()..)
+        .take_while(move |name| name.starts_with(&start))
+        .map(String::as_str)
 }
 
 /// Picks a native SWTOR dive-roll / dodge clip for `weapon` and `dir` from
@@ -972,6 +1115,109 @@ mod tests {
         state.cut_cover();
         state.step(CUT_FADE_SECS);
         assert!(state.override_clip.is_none());
+    }
+
+    fn guarding() -> ActionAnimState {
+        let mut state = all_on();
+        state.blocking = true;
+        for _ in 0..12 {
+            state.step(0.016);
+        }
+        assert_eq!(state.guard_weight, 1.0);
+        state
+    }
+
+    #[test]
+    fn a_deflection_blends_in_over_the_guard_and_ends_with_its_clip() {
+        let mut state = guarding();
+        state.start_deflection("a".into(), 0.93, 0.0);
+        assert_eq!(state.deflection.as_ref().unwrap().weight(), 0.0);
+        state.step(0.05);
+        let half = state.deflection.as_ref().unwrap().weight();
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        state.step(0.3);
+        assert_eq!(state.deflection.as_ref().unwrap().weight(), 1.0);
+        state.step(0.55);
+        assert!(state.deflection.as_ref().unwrap().weight() < 0.5);
+        state.step(0.1);
+        assert!(state.deflection.is_none());
+        assert_eq!(state.guard_weight, 1.0, "the guard stays up");
+    }
+
+    #[test]
+    fn close_bolts_share_a_deflection_and_later_ones_blend_into_the_next() {
+        let mut state = guarding();
+        assert!(!state.deflection_covers(0.0));
+        state.start_deflection("a".into(), 0.93, 0.0);
+        // The bolt itself lands a quarter of a second later, and another one that
+        // is announced until then is covered too.
+        state.step(0.2);
+        assert!(state.deflection_covers(0.0));
+        assert!(state.deflection_covers(DEFLECT_CONTACT_SECS));
+        state.step(0.15);
+        assert!(!state.deflection_covers(0.0));
+        assert!(state.deflection_covers(DEFLECT_CONTACT_SECS));
+        // The next clip starts at no weight over the whole of the one before, so
+        // the pose does not jump.
+        state.start_deflection("b".into(), 0.93, 0.0);
+        let d = state.deflection.clone().unwrap();
+        assert_eq!((d.now.clip.as_str(), d.weight()), ("b", 0.0));
+        let (before, weight) = d.before.unwrap();
+        assert_eq!((before.clip.as_str(), weight), ("a", 1.0));
+        assert!((before.time - 0.35).abs() < 1e-3);
+        // A third one waits until the blend is over.
+        state.step(0.05);
+        assert!(state.deflection_covers(0.0));
+        state.step(0.06);
+        assert!(state.deflection.as_ref().unwrap().before.is_none());
+    }
+
+    #[test]
+    fn a_deflection_goes_down_with_the_guard() {
+        // The button goes up, the guard breaks or the body is stunned.
+        let mut state = guarding();
+        state.start_deflection("a".into(), 0.93, 0.0);
+        state.step(0.2);
+        state.blocking = false;
+        state.step(0.05);
+        assert!(state.deflection.is_some() && state.guard_weight < 1.0);
+        for _ in 0..4 {
+            state.step(0.05);
+        }
+        assert!(state.deflection.is_none() && !state.is_active());
+        // A bash takes the guard's place.
+        let present = BTreeSet::new();
+        let mut state = guarding();
+        state.start_deflection("a".into(), 0.93, 0.0);
+        state.start_bash(
+            &present,
+            &Sets::from_clips(&present, Weapon::Saber),
+            Weapon::Saber,
+        );
+        assert!(!state.guards());
+        for _ in 0..5 {
+            state.step(0.03);
+        }
+        assert!(state.deflection.is_none());
+    }
+
+    #[test]
+    fn each_lightsaber_loads_its_own_deflections() {
+        let present: BTreeSet<String> = [
+            "cb_2saber_deflect_east_right",
+            "cb_2saber_deflect_high_right_1",
+            "cb_pole_deflect_high_right_1",
+            "cb_saber_deflect_high_right_1",
+            "cb_saber_deflect_high_right_2",
+            "cb_saber_idle",
+        ]
+        .map(str::to_string)
+        .into();
+        let count = |weapon| deflect_clips(&present, weapon).count();
+        assert_eq!(count(Weapon::Saber), 2);
+        assert_eq!(count(Weapon::DualSaber), 2);
+        assert_eq!(count(Weapon::Staff), 1);
+        assert_eq!(count(Weapon::Rifle), 0);
     }
 
     #[test]

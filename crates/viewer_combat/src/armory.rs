@@ -6570,6 +6570,94 @@ mod script_selection_tests {
         );
     }
 
+    /// The enemies' common blaster attack against a blocking lightsaber, from the
+    /// install: a deflected shot goes to the blade, asks for `Deflect` just before
+    /// it arrives and then comes back off the blade, and a parried one does not.
+    /// `Deflect` has clips for each kind of lightsaber on every body type. Without
+    /// an install it does nothing.
+    #[test]
+    fn a_blocked_bolt_is_deflected_by_each_kind_of_lightsaber() {
+        use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run};
+        use swtor_world::clipset::Weapon;
+        let Some(plans) = plans("abl.flurry.npc.ranged") else {
+            return;
+        };
+        let plan = find(&plans, "epp.flurry.npc.ranged").expect("the blaster attack");
+        let script = &plan.script;
+        let ctx = Context {
+            target_exists: true,
+            caster_weapons: swtor_combat_data::appearance_script::weapon_slots("Rifle"),
+            ..Default::default()
+        };
+        let shown = |result: EffResult| {
+            let mut run = Run::new(script);
+            run.add_result(result);
+            let mut out = run.start(script, &ctx);
+            out.extend(run.caster_note(script, &ctx, 7));
+            let early = out.len();
+            out.extend(run.projectile_near(script, &ctx, "parryBolt"));
+            let near = out.len();
+            out.extend(run.projectile_collide(script, &ctx, "parryBolt"));
+            let names = |out: &[Output]| -> Vec<String> {
+                out.iter()
+                    .filter_map(|o| match *o {
+                        Output::Effect(i) => script.effects[i].projectile_name.clone(),
+                        Output::Action(i) => Some(script.actions[i].action.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            [
+                names(&out[..early]),
+                names(&out[early..near]),
+                names(&out[near..]),
+            ]
+        };
+        let [fired, near, landed] = shown(EffResult::DEFLECT);
+        assert!(fired.contains(&"parryBolt".to_string()), "{fired:?}");
+        assert!(!fired.contains(&"attackBolt".to_string()), "{fired:?}");
+        assert_eq!(near, ["Deflect"]);
+        assert!(landed.contains(&"reflectBolt".to_string()), "{landed:?}");
+        let [fired, ..] = shown(EffResult::PARRY);
+        assert!(fired.contains(&"attackBolt".to_string()), "{fired:?}");
+
+        let root = tor_vfs::Install::find().unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
+        for body in [
+            "bfanew", "bfbnew", "bfnnew", "bfsnew", "bmanew", "bmfnew", "bmnnew", "bmsnew",
+        ] {
+            let folder = format!("/resources/anim/humanoid/{body}");
+            for weapon in [Weapon::Saber, Weapon::DualSaber, Weapon::Staff] {
+                let tok = weapon.token();
+                for (bearing, side) in [
+                    (0.0, "high_right_1"),
+                    (90.0, "west_right"),
+                    (-90.0, "east_right"),
+                ] {
+                    let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
+                    let clip = swtor_combat_data::actions::resolve_action(
+                        &install,
+                        &folder,
+                        &table,
+                        "Deflect",
+                        &inputs,
+                        &mut |_| 0,
+                    )
+                    .map(|r| r.clip)
+                    .unwrap_or_else(|e| panic!("{body} {weapon:?} {bearing}: {e}"));
+                    assert_eq!(clip, format!("cb_{tok}_deflect_{side}"), "{body}");
+                    let path = format!("{folder}/{clip}.jba");
+                    assert!(install.read(&path).is_some_and(|f| f.is_ok()), "{path}");
+                }
+            }
+        }
+    }
+
     /// Resolves every target action named in the file `REACTION_LIST` (one
     /// per line) for eight weapons and four sides, and prints the actions
     /// whose walk stops at a node it cannot read or at a broken graph. Run by

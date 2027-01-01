@@ -2136,6 +2136,8 @@ pub struct Driven {
     id: u32,
     /// The basic attack variant played last, so the next one differs.
     last_variant: Option<String>,
+    /// The deflection clip played last over the guard, so the next one differs.
+    last_deflection: Option<String>,
     /// The last line `OPENHERO_DRIVER_LOG=1` printed for this body.
     logged: Option<String>,
     /// When the blow of the last ability's clip lands, in seconds from the
@@ -2383,6 +2385,7 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
+            last_deflection: None,
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -2439,6 +2442,7 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
+            last_deflection: None,
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -3155,10 +3159,66 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) -> Option<String> {
+        self.react_from(action, bearing, 0.0, bank, install, set)
+    }
+
+    /// Turns a blocked bolt of `ability` aside as it arrives. Most attack scripts
+    /// have already asked for a `Deflect` just before, and that movement then goes
+    /// on. A script without one, and a bolt of OpenHero's own, get the deflection
+    /// here, from the moment at which the blade meets the bolt. Answers the clip
+    /// that shows, or `None` when the body has none.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_bolt(
+        &mut self,
+        by: EntityId,
+        ability: play::AbilityId,
+        bearing: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        // The player let go of the block while the bolt flew. The script's own
+        // deflection then plays as an overlay.
+        if !self.action.guards()
+            && let Some((clip, ..)) = &self.overlay
+            && clip.contains("_deflect_")
+        {
+            return Some(clip.clone());
+        }
+        let action = TargetAction {
+            who: EntityId(self.id),
+            by,
+            ability,
+            action: "Deflect".into(),
+            overlay: true,
+        };
+        let into = crate::action_anim::DEFLECT_CONTACT_SECS;
+        self.react_from(&action, bearing, into, bank, install, set)
+    }
+
+    /// [`Self::react`], where a deflection over the guard starts `into` seconds
+    /// into its clip.
+    #[allow(clippy::too_many_arguments)]
+    fn react_from(
+        &mut self,
+        action: &TargetAction,
+        bearing: f32,
+        into: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
         if self.driver.dead() {
             return None;
         }
+        // The raised guard lies over the overlay, so a deflection plays on the
+        // guard itself.
+        let on_guard = self.action.guards() && action.action.eq_ignore_ascii_case("Deflect");
+        if on_guard && self.action.deflection_covers(into) {
+            return self.action.deflection.as_ref().map(|d| d.now.clip.clone());
+        }
         if self.id == viewer::PLAYER.0
+            && !on_guard
             && is_defensive_reaction(&action.action)
             && (self.driver.swinging()
                 || self.activating
@@ -3173,15 +3233,18 @@ impl Driven {
         // Into the fight first, with the draw clip's length known.
         self.ask(Ask::Fight, bank, install, set);
         let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
-        let mut pick = weighted_pick(&mut self.seed);
-        let resolved = match swtor_combat_data::actions::resolve_action(
-            install,
-            anim_path,
-            table,
-            &action.action,
-            &inputs,
-            &mut pick,
-        ) {
+        let found = {
+            let mut pick = weighted_pick(&mut self.seed);
+            swtor_combat_data::actions::resolve_action(
+                install,
+                anim_path,
+                table,
+                &action.action,
+                &inputs,
+                &mut pick,
+            )
+        };
+        let resolved = match found {
             Ok(r) => r,
             Err(e) => {
                 if driver_log_enabled() {
@@ -3209,6 +3272,19 @@ impl Driven {
                 resolved.network.as_deref().unwrap_or("table clip"),
                 action.by.0
             );
+        }
+        if on_guard {
+            let present = bank.folder_clips(install, folder);
+            let (clip, length) = vary(
+                resolved.clip,
+                length,
+                &present,
+                &mut |name: &str| bank.length(install, folder, skeleton, name),
+                &mut self.seed,
+                &mut self.last_deflection,
+            );
+            self.action.start_deflection(clip.clone(), length, into);
+            return Some(clip);
         }
         // A reaction the script plays as an overlay, such as a parry or a
         // dodge, plays on top of the body's own swing, so a body that is
