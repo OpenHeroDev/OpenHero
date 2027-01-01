@@ -475,7 +475,9 @@ pub(super) fn spawn_placed_scaled(
     let (tf, world) = match parent {
         Some(p) => {
             let pw = world_of(inst, p, places);
-            let ps = pw.compute_transform().scale;
+            // A body that is not posed yet still has its mirrored joints. The
+            // pose takes the mirror away, so only the size counts here.
+            let ps = pw.compute_transform().scale.abs();
             let ps = Vec3::new(nz(ps.x), nz(ps.y), nz(ps.z));
             let is_named_node = matches!(&place.attach, NodeRef::Node(_));
             let body_scale = if use_body_type_scale && !is_named_node {
