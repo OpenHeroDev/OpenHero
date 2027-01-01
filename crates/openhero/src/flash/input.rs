@@ -526,7 +526,10 @@ pub(super) fn pointer(
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
-    rust_frames: Option<Res<super::window_frame::RustWindowFrames>>,
+    (rust_frames, size_bars): (
+        Option<Res<super::window_frame::RustWindowFrames>>,
+        Option<Res<super::size_bar::SizeBars>>,
+    ),
 ) {
     let asked = take_window_presses(&mut game.frame);
     let (mouse, wheel) = (hand.buttons(), hand.scroll());
@@ -790,8 +793,13 @@ pub(super) fn pointer(
     let nx = (x / f64::from(o.size.0.max(1))) as f32;
     let ny = (y / f64::from(o.size.1.max(1))) as f32;
     let in_tactical = !modal_open && !world_drag_active && super::tactical_ui::covers(o, nx, ny);
+    let on_size_bar = !world_drag_active
+        && size_bars
+            .as_deref()
+            .is_some_and(|bars| bars.has_mouse(cursor_logical));
     let in_overlay = !world_drag_active && hand.on_overlay(window);
-    let in_dock = in_char_select_play_dock || in_rust_frame || in_tactical || in_overlay;
+    let in_dock =
+        in_char_select_play_dock || in_rust_frame || on_size_bar || in_tactical || in_overlay;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -983,6 +991,62 @@ fn interface_needs_mouse(
     windows.needs_mouse() || others.contains(&true) || (was && waiting)
 }
 
+/// Whether this is the name of a window that the player opens and closes. The
+/// parts of the HUD are none, even if one of them has a button to close it.
+fn is_own_window(name: &str) -> bool {
+    name.ends_with("Window")
+        || flash_hud::is_clicked_window(name)
+        || OWN_WINDOWS.iter().any(|(_, names)| names.contains(&name))
+}
+
+/// SWTOR's own windows that the client opens and closes, by the names that the
+/// movie has for them.
+const OWN_WINDOWS: [(&str, &[&str]); 3] = [
+    ("mission_log", &["LogWindow", "MissionLogWindow"]),
+    ("ship", &["ShipSheet", "ShipWindow"]),
+    ("crew_skills", &["CrewWindow"]),
+];
+
+/// The windows of SWTOR's that are open on the screen, those that the movie
+/// opened by itself too.
+fn own_windows(thread: &flash_hud::HudThread) -> Vec<flash_hud::SizedWindow> {
+    let mut open = thread.sized_windows().to_vec();
+    open.retain(|w| is_own_window(&w.name));
+    open
+}
+
+/// The mission log opens on a click in the tracker, and no message says so. Once
+/// it has been on the screen for a moment, longer than it takes to close, its
+/// key and Escape close it like one that they opened.
+fn follow_own_windows(o: &mut Overlay, since: &mut Option<std::time::Instant>) {
+    let open = own_windows(&o.thread);
+    let shows = |window: &str| {
+        OWN_WINDOWS
+            .iter()
+            .filter(|(id, _)| *id == window)
+            .any(|(_, names)| open.iter().any(|w| names.contains(&w.name.as_str())))
+    };
+    let mission_log = !o.mission_log_open && shows("mission_log");
+    let ship = !o.ship_open && shows("ship");
+    let crew_skills = !o.crew_skills_open && shows("crew_skills");
+    if !(mission_log || ship || crew_skills) {
+        *since = None;
+        return;
+    }
+    let seen = *since.get_or_insert_with(std::time::Instant::now);
+    if seen.elapsed() < std::time::Duration::from_millis(600) {
+        return;
+    }
+    *since = None;
+    info!(
+        "SWTOR opened a window by itself: {:?}",
+        open.iter().map(|w| &w.name).collect::<Vec<_>>()
+    );
+    o.mission_log_open |= mission_log;
+    o.ship_open |= ship;
+    o.crew_skills_open |= crew_skills;
+}
+
 /// Notes whether any window, dialog, menu or list of the interface is open or
 /// a text field has the keys, so it frees the mouse in the action camera. The
 /// preferences window has its own flag.
@@ -995,6 +1059,7 @@ pub(super) fn window_open(
     picker: Option<Res<viewer::chooser::Picker>>,
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
     shuttles: Option<Res<viewer_area::area_exits::ShuttlePicker>>,
+    mut missed: Local<Option<std::time::Instant>>,
 ) {
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
@@ -1002,6 +1067,7 @@ pub(super) fn window_open(
     {
         let o = &mut *overlay;
         let g = &*game;
+        follow_own_windows(o, &mut missed);
         reconcile_shipped_windows(o, g, taxi_open, elevator_open, rewards_open);
         let movie = o.thread.movie_windows();
         o.windows.follow_movie(movie, std::time::Instant::now());
@@ -1020,6 +1086,7 @@ pub(super) fn window_open(
             picker.is_some(),
             enemy_list.is_some(),
             shuttles.is_some(),
+            !own_windows(&o.thread).is_empty(),
         ],
     );
     if game.flash_window_open != open {
@@ -1193,6 +1260,13 @@ pub(super) fn escape(
     if o.loot_open {
         o.loot_commands
             .push(("cmdCloseLootWindow".to_string(), None));
+        return;
+    }
+    // SWTOR's movie opens some windows by itself, such as the mission log on a
+    // click in the tracker. Their own X closes those.
+    if let Some(close) = own_windows(&o.thread).last().map(|w| w.close) {
+        let [left, top, right, bottom] = close;
+        click_at(o, ((left + right) / 2.0, (top + bottom) / 2.0));
         return;
     }
     // Start on a gamepad always opens the menu when no window is open.
@@ -1546,6 +1620,7 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::super::WindowRegistry;
+    use super::is_own_window;
     use super::{
         CANCEL_QUEST, CONFIRM_QUEST, Edge, LogPage, PAD_PRESS_LASTS, QuestAsk, Settled,
         WindowPresses, clear_target, click_steps, interface_needs_mouse, key_is_free, log_page_of,
@@ -1817,6 +1892,22 @@ mod tests {
 
     fn needs(windows: &WindowRegistry) -> bool {
         interface_needs_mouse(false, false, windows, &[false; 7])
+    }
+
+    #[test]
+    fn the_windows_of_the_movie_count_and_the_parts_of_the_hud_do_not() {
+        for name in [
+            "LogWindow",
+            "ShipSheet",
+            "Mail",
+            "WorldMap",
+            "MissionRewardWindow",
+        ] {
+            assert!(is_own_window(name), "{name}");
+        }
+        for name in ["QuickBar1", "HudWorldMap", "MissionTracker", "ChatPanel1"] {
+            assert!(!is_own_window(name), "{name}");
+        }
     }
 
     #[test]

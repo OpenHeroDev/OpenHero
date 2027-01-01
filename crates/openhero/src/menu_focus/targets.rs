@@ -116,6 +116,9 @@ pub(crate) struct Marks {
     /// It only takes a dropped item, so the focus can reach it only while the
     /// player carries one.
     pub drop_only: bool,
+    /// It belongs to the window's edge, as the bar for its size does. The
+    /// focus goes there only when the player moves it there.
+    pub aside: bool,
     pub up: Neighbour,
     pub down: Neighbour,
     pub left: Neighbour,
@@ -235,6 +238,11 @@ impl MenuTarget {
 
     pub(crate) fn drop_only(mut self) -> Self {
         self.marks.drop_only = true;
+        self
+    }
+
+    pub(crate) fn aside(mut self) -> Self {
+        self.marks.aside = true;
         self
     }
 

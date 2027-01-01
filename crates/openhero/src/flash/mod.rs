@@ -44,6 +44,7 @@ mod maps;
 mod menubar_ui;
 pub(crate) mod mission_reward;
 mod mod_hot_reload;
+mod old_letters;
 pub(crate) mod outfitter;
 mod panel_data;
 mod panels_sync;
@@ -53,6 +54,7 @@ mod render;
 pub(crate) mod saber_bench;
 mod script_items;
 pub(crate) mod sheet_ui;
+pub(crate) mod size_bar;
 mod sync;
 mod tactical_layout;
 mod tactical_picker;
@@ -1160,6 +1162,7 @@ impl Plugin for FlashHudPlugin {
                     .in_set(FlashSet),
             )
             .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(Last, old_letters::forget)
             .add_systems(
                 Update,
                 (
@@ -1223,6 +1226,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
+            .init_resource::<size_bar::SizeBars>()
             .init_resource::<window_frame::RustWindowFrames>()
             .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
@@ -1287,6 +1291,27 @@ impl Plugin for FlashHudPlugin {
                     render::show,
                     (docks::char_select_play_dock, docks::step_aside).after(render::show),
                 )
+                    .in_set(FlashSet),
+            )
+            // The size bars. A window that is dragged by its bar has its new
+            // size in the frame it is drawn in.
+            .add_systems(
+                Update,
+                size_bar::drag
+                    .after(window_frame::sync_rust_window_frames)
+                    .before(render::show)
+                    .run_if(resource_exists::<Overlay>)
+                    .in_set(FlashSet),
+            )
+            .add_systems(
+                Update,
+                (window_frame::follow_size, size_bar::show)
+                    .after(wardrobe_ui::update)
+                    .after(preferences_ui::update)
+                    .after(saber_bench::update)
+                    .after(sheet_ui::update)
+                    .after(game_windows::update)
+                    .run_if(resource_exists::<Overlay>)
                     .in_set(FlashSet),
             )
             // The Outfitter, and the body wearing the gear or the outfit.

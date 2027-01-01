@@ -54,6 +54,12 @@ const FLAGGED: &[(&str, &str)] = &[
     (ids::DEFEAT, "DeathWindow"),
 ];
 
+/// What the menu focus calls one of the movie's windows.
+pub(crate) fn movie_window_id(movie: &str) -> &str {
+    let flagged = FLAGGED.iter().find(|(_, name)| *name == movie);
+    flagged.map_or(movie, |(id, _)| *id)
+}
+
 /// The names of the buttons that close a window. B does the same, so the
 /// focus never goes to them.
 const CLOSE_BUTTONS: &[&str] = &["mc_closeButton", "mc_btn_x", "btnClose", "btnExit"];

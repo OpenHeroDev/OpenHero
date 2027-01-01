@@ -1367,6 +1367,51 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
         );
     });
+    section_card(parent, ctx, "WINDOW SIZE", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Own Size for Windows",
+                BoolId::OwnMenuScale,
+                true,
+                "The mission log, the inventory, the character sheet and the other windows get a scale apart from the HUD's. Without this option they follow the HUD scale.",
+            )],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Window Scale",
+                SliderId::MenuScale,
+                snap.gameplay.menu_scale != 0,
+            );
+        });
+        note(
+            card,
+            ctx,
+            "Every window except the Options menu also has a small bar beside its close button. Drag it to size that window alone. No window grows past the edge of the screen, whatever its size.",
+        );
+        let own = match ctx.state.own_sizes {
+            _ if snap.one_window_size => return,
+            0 => return,
+            1 => "One window has a size of its own from that bar. It keeps it when the scale above changes.".to_string(),
+            n => format!("{n} windows have a size of their own from that bar. They keep it when the scale above changes."),
+        };
+        note(card, ctx, &own);
+        action_grid(card, ctx, 2, |r| {
+            spawn_btn(
+                r,
+                ctx,
+                "Give All Windows the Same Size",
+                ButtonKind::Secondary,
+                PrefAction::OneWindowSize,
+                true,
+            );
+        });
+    });
     section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
@@ -2293,6 +2338,24 @@ fn spawn_action_btn(
 ) {
     let at_select = ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     let enabled = !(at_select && action.needs_character());
+    spawn_btn(
+        parent,
+        ctx,
+        label,
+        kind,
+        PrefAction::Testing(action),
+        enabled,
+    );
+}
+
+fn spawn_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    kind: ButtonKind,
+    action: PrefAction,
+    enabled: bool,
+) {
     let (bg, border, text) = ui_theme::button_colors(kind, enabled);
     let mut btn = parent.spawn((
         Node {
@@ -2312,8 +2375,8 @@ fn spawn_action_btn(
     if enabled {
         btn.insert((
             Button,
-            page_target(TargetId::of("tool", format!("{action:?}"))),
-            PrefAction::Testing(action),
+            page_target(TargetId::of("tool", label)),
+            action,
             ui_theme::button_gradient(kind),
         ));
     }

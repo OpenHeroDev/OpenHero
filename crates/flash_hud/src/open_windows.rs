@@ -132,6 +132,12 @@ const CLICKED_WINDOWS: &[&str] = &[
     "legacybank",
 ];
 
+/// Whether this is the name of one of the movie's own windows that the player
+/// clicks in.
+pub fn is_clicked_window(name: &str) -> bool {
+    CLICKED_WINDOWS.contains(&name)
+}
+
 /// What the movie has open that the player clicks in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MovieWindows {

@@ -13,6 +13,7 @@
 
 pub mod graphics;
 pub mod options;
+pub mod window_sizes;
 
 use std::collections::{HashMap, HashSet};
 

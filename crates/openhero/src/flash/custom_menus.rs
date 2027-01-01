@@ -272,9 +272,9 @@ pub(super) fn sync_and_drain(
         // The other windows size their frames themselves. This one's is set
         // before it opens too, so it opens centred.
         if want && let Some(design) = panel_design(id) {
-            let size =
-                super::docks::panel_frame_size(id, design, stage, game.menu.hud_scale_value());
-            rust_frames.set_size(id, size.x, size.y, stage);
+            let wanted = game.menu.window_size(id);
+            let (size, range) = super::docks::panel_frame_size(id, design, stage, wanted);
+            rust_frames.fit(id, size, range, stage);
         }
         if want && !have {
             if rust_frames.outer_rect(id).is_none()

@@ -17,7 +17,7 @@ fn the_window_fits_every_screen() {
     ] {
         let stage = Vec2::new(w as f32, h as f32);
         for hud in [0.5, 1.0, 1.5] {
-            let size = window_size(stage, hud);
+            let (size, _) = window_size(stage, hud.into());
             assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
             assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
         }
@@ -28,7 +28,7 @@ fn the_window_fits_every_screen() {
 /// Every colour's button is on the smallest window, in rows of its width.
 #[test]
 fn all_colours_fit_the_smallest_screen() {
-    let size = window_size(Vec2::new(1280.0, 800.0), 1.0);
+    let (size, _) = window_size(Vec2::new(1280.0, 800.0), 1.0.into());
     let scale = (size / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)).min_element();
     let within = size.x - 2.0 * 16.0 * scale;
     let [wide, tall] = draw::COLOUR;

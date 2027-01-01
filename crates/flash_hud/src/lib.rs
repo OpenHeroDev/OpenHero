@@ -101,7 +101,7 @@ pub use front_end::{
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
-pub use open_windows::{MovieWindows, OpenKind, OpenWindow};
+pub use open_windows::{MovieWindows, OpenKind, OpenWindow, is_clicked_window};
 pub use options::{
     CustomOptionDef, CustomOptionPage, GraphicsOptions, OpenHeroOptions, OptionControlKind,
     OptionPageProvider, OptionPageRegistry, register_option_page_provider,
@@ -638,6 +638,10 @@ impl MovieHost {
     }
 }
 
+/// The open windows of SWTOR's that the player can size, for the host.
+pub(crate) type SharedSizedWindows = Arc<Mutex<Arc<Vec<SizedWindow>>>>;
+pub use ruffle_core::window_sizes::{SizedWindow, WindowSizes};
+
 /// Pictures of the character sheet's 3D preview the HUD has taken in, and
 /// frames the HUD has drawn, since start (for the preview's frame rate).
 pub static PREVIEW_IMAGES_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -992,6 +996,13 @@ pub struct FlashHud {
     layout_changes: LayoutChanges,
     /// The host draws the [`HOST_DRAWN_WINDOWS`], so the movie must not.
     host_draws_windows: bool,
+    /// The sizes the player wants SWTOR's windows at, such as the mission log.
+    window_sizes: WindowSizes,
+    /// The windows that are open and can be sized, for the host. It outlives a
+    /// change of root movie.
+    sized_windows: SharedSizedWindows,
+    /// The ticks until they are looked for again.
+    window_look: u8,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -1384,6 +1395,9 @@ impl FlashHud {
             starting_profile: None,
             layout_changes: LayoutChanges::default(),
             host_draws_windows: false,
+            window_sizes: WindowSizes::default(),
+            sized_windows: SharedSizedWindows::default(),
+            window_look: 0,
             pending_dialog: None,
             gpu_blitter,
             live_blitter,
@@ -1699,6 +1713,7 @@ impl FlashHud {
         self.executor.run();
         self.advance();
         self.hide_host_drawn_windows();
+        self.look_for_windows();
         // The host never answered the dragger: the held input goes on.
         if self
             .awaiting_dragger
@@ -1757,6 +1772,7 @@ impl FlashHud {
             // frames for the layouts. It was counted in ticks when the HUD
             // ticked at 62.5 Hz.
             Stage::Settling(n) if n >= SETTLE_FRAMES => {
+                self.tell_window_sizes();
                 if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
                     let already_ready = self.custom_functions_ready;
                     let mut ready_now = already_ready;
@@ -2106,6 +2122,72 @@ impl FlashHud {
             "GlobalScale".to_string(),
             Value::Number(scale),
         );
+    }
+
+    /// Sets the sizes SWTOR's windows are drawn at. None of them grows past the
+    /// edge of the screen.
+    pub fn set_window_sizes(&mut self, sizes: WindowSizes) {
+        if self.window_sizes == sizes {
+            return;
+        }
+        self.window_sizes = sizes;
+        if self.stage != Stage::Ready {
+            return;
+        }
+        self.tell_window_sizes();
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            player.mutate_with_update_context(ruffle_core::window_sizes::lay_out_again);
+        }
+        self.window_look = 0;
+    }
+
+    /// Gives the player the sizes, which it looks up as SWTOR lays a window out.
+    fn tell_window_sizes(&mut self) {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            let config = ScaleformConfig {
+                window_sizes: self.window_sizes.clone(),
+                ..player.scaleform_config().clone()
+            };
+            player.set_scaleform_config(config);
+        }
+    }
+
+    /// Finds the open windows and their close buttons for the host. While one is
+    /// open they are looked for at every tick, because the player can drag it.
+    fn look_for_windows(&mut self) {
+        const LOOK_EVERY: u8 = 5;
+        if self.stage != Stage::Ready {
+            return;
+        }
+        if self.window_look > 0 {
+            self.window_look -= 1;
+            return;
+        }
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let now = player.mutate_with_update_context(ruffle_core::window_sizes::sized_windows);
+        drop(player);
+        if now.is_empty() {
+            self.window_look = LOOK_EVERY;
+        }
+        let Ok(mut shared) = self.sized_windows.lock() else {
+            return;
+        };
+        if **shared == now {
+            return;
+        }
+        for window in &now {
+            if !shared.iter().any(|was| was.name == window.name) {
+                eprintln!(
+                    "SWTOR HUD window {} is open at {:.0}% and can have up to {:.0}%",
+                    window.name,
+                    window.now * 100.0,
+                    window.most * 100.0
+                );
+            }
+        }
+        *shared = Arc::new(now);
     }
 
     /// Update the OpenHero option values shown in `PreferencesWindow`.

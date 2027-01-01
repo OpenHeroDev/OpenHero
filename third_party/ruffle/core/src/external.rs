@@ -1772,7 +1772,7 @@ fn avm1_get_bool<'gc>(
         .unwrap_or(false)
 }
 
-fn avm1_get_obj<'gc>(
+pub(crate) fn avm1_get_obj<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     obj: Avm1Object<'gc>,
     name: &str,
@@ -2083,7 +2083,8 @@ const READABLE_SCALE: f64 = 0.8;
 /// SWTOR shrinks its interface by the screen's size compared with 1920 by
 /// 1080. This gives back what the shrink takes below [`READABLE_SCALE`], but
 /// never more than keeps the whole window on the screen. It is 1 on every
-/// screen of 1536 by 864 pixels or more.
+/// screen of 1536 by 864 pixels or more, and less for a window that is larger
+/// than the screen.
 ///
 /// `stage` is the screen and `window` is the window at SWTOR's own size, both
 /// in logical pixels. `scale_factor` is the display's pixels for each of those.
@@ -2095,32 +2096,30 @@ pub fn window_raise(stage: (f64, f64), scale_factor: f64, window: (f64, f64)) ->
     }
     let shrink = (stage.0 / 1920.0).min(stage.1 / 1080.0).min(1.0) * scale_factor.max(1.0);
     let fits = (stage.0 / window.0).min(stage.1 / window.1);
-    (READABLE_SCALE / shrink).min(fits).max(1.0)
+    (READABLE_SCALE / shrink).max(1.0).min(fits)
 }
 
 /// Movable windows that work out their own size from the screen.
-const SCREEN_SIZED_WINDOWS: [&str; 3] = [
+pub(crate) const SCREEN_SIZED_WINDOWS: [&str; 3] = [
     "GalaxyMapWindow",
     "MacrobinocularsWindow",
     "PreferencesWindow",
 ];
 
-/// Whether this is one of the windows a player opens and closes, such as the
-/// mission log or a vendor's. The parts of the HUD are not.
-fn is_opened_window<'gc>(
+/// SWTOR's name for one of the windows a player opens and closes, such as the
+/// mission log or a vendor's. The parts of the HUD have none.
+pub(crate) fn opened_window_name<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     window: Avm1Object<'gc>,
-) -> bool {
+) -> Option<String> {
     let panel_key = AvmString::new_utf8(activation.gc(), "_ohWindowKey");
-    if matches!(window.get(panel_key, activation), Ok(Avm1Value::String(_))) {
-        return true;
+    if let Ok(Avm1Value::String(key)) = window.get(panel_key, activation) {
+        return Some(key.to_utf8_lossy().into_owned());
     }
-    let Some(layouts) = avm1_object_at_path(
+    let layouts = avm1_object_at_path(
         activation,
         "as.UI.Window.LayoutManager.LayoutManager.m_layoutManager.m_movableWindowLayouts",
-    ) else {
-        return false;
-    };
+    )?;
     for key in layouts.get_keys(activation, false) {
         let Some(layout) = layouts
             .get(key, activation)
@@ -2133,10 +2132,18 @@ fn is_opened_window<'gc>(
             .is_some_and(|w| Avm1Object::ptr_eq(w, window))
         {
             let name = key.to_utf8_lossy();
-            return !SCREEN_SIZED_WINDOWS.contains(&name.as_ref());
+            return (!SCREEN_SIZED_WINDOWS.contains(&name.as_ref())).then(|| name.into_owned());
         }
     }
-    false
+    None
+}
+
+/// Whether this is one of the windows a player opens and closes.
+fn is_opened_window<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    window: Avm1Object<'gc>,
+) -> bool {
+    opened_window_name(activation, window).is_some()
 }
 
 /// `scaleWindow` of SWTOR's window managers, which they call each time they lay
@@ -2170,6 +2177,11 @@ fn scale_window_readably<'gc>(
         window.get(raised_key, activation),
         Ok(Avm1Value::Bool(true))
     );
+    if crate::window_sizes::apply(activation, window)? {
+        // Marked, so that the scale is taken back when no size is wanted.
+        window.set(raised_key, Avm1Value::Bool(true), activation)?;
+        return Ok(result);
+    }
     // The smallest window there is tells whether this screen needs any of it.
     let small_screen = window_raise(stage, scale_factor, (1.0, 1.0)) > 1.0;
     if !raised && (!small_screen || !is_opened_window(activation, window)) {
@@ -2191,10 +2203,10 @@ fn scale_window_readably<'gc>(
     } else {
         1.0
     };
-    if raise > 1.0 {
+    if raise != 1.0 {
         window.call_method(set_scale, &[Avm1Value::Number(raise)], activation, special)?;
     }
-    window.set(raised_key, Avm1Value::Bool(raise > 1.0), activation)?;
+    window.set(raised_key, Avm1Value::Bool(raise != 1.0), activation)?;
     Ok(result)
 }
 

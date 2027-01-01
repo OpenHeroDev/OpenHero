@@ -3,7 +3,9 @@
 //! window at 1.5 pixels to the unit.
 
 use bevy::prelude::Vec2;
+use input::options::WantedSize;
 
+use super::super::size_bar::SizeRange;
 use super::Win;
 
 /// How far left of the middle of the screen the vendor window opens.
@@ -40,15 +42,15 @@ pub(super) fn design(win: Win) -> Vec2 {
     }
 }
 
-/// The size of the frame around a window on a stage of `stage` pixels: SWTOR
-/// draws its windows 1 to 1 on a stage 1200 high and larger on a higher one.
-/// The HUD scale the player chose sizes it too. The frame never leaves the
-/// stage.
-pub(super) fn frame_size(win: Win, stage: Vec2, hud_scale: f32) -> Vec2 {
+/// The size of the frame around a window on a stage of `stage` pixels, and what
+/// its size bar goes over. SWTOR draws its windows 1 to 1 on a stage 1200 high
+/// and larger on a higher one. The size the player `wanted` counts on top of
+/// that. The frame never leaves the stage.
+pub(super) fn frame_size(win: Win, stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
     let [left, top, right, bottom] = super::super::docks::insets(win.id());
     let border = Vec2::new(left + right, top + bottom);
     let design = design(win);
     let room = (stage - border - Vec2::splat(8.0)).max(Vec2::splat(64.0)) / design;
-    let scale = ((stage.y / 1200.0).max(1.0) * hud_scale.clamp(0.5, 1.5)).min(room.min_element());
-    (design * scale + border).round()
+    let range = SizeRange::new(wanted, (stage.y / 1200.0).max(1.0), room.min_element(), 0.0);
+    ((design * range.pixels() + border).round(), range)
 }

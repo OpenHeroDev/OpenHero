@@ -788,11 +788,12 @@ impl Overlay {
     }
 }
 
-/// What a new movie is given before anything else: the player's HUD scale
-/// and the render targets at their full sizes.
+/// What a new movie is given before anything else: the player's HUD scale and
+/// window sizes and the render targets at their full sizes.
 fn prime(thread: &HudThread, game: &crate::Game, window: (u32, u32)) {
     let saved_scale = game.menu.hud_scale_value();
     thread.set_scale(f64::from(saved_scale));
+    thread.set_window_sizes(super::size_bar::movie_sizes(&game.menu));
     // Ruffle keeps a render target at the size it first had, and one the
     // HUD asks for before the host has drawn it is reserved at 64 by 64, so
     // every later picture would be squeezed into that. The map targets are

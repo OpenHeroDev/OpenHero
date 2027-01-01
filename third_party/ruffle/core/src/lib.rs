@@ -45,6 +45,8 @@ pub mod shared_art;
 pub mod socket;
 mod streams;
 pub mod string;
+#[cfg(test)]
+mod swtor_test_movie;
 mod system_properties;
 pub mod tag_utils;
 mod tessellation_cache;
@@ -60,6 +62,7 @@ pub mod debug_ui;
 pub mod external;
 pub mod i18n;
 pub mod stub;
+pub mod window_sizes;
 
 pub use config::ScaleformConfig;
 pub use context_menu::ContextMenuItem;

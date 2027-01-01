@@ -1298,6 +1298,9 @@ pub struct Gameplay {
     pub nameplate_health_only_damaged: bool,
     /// How menus work with a gamepad.
     pub gamepad_menus: GamepadMenus,
+    /// The size of the windows (the map, the bag, the mission log), in percent
+    /// of their normal size, or 0 to follow the HUD's scale.
+    pub menu_scale: u32,
     /// The last question about the look that the player answered, or 0. No
     /// Default button changes it. See [`LOOK_CHOICE`].
     pub look_choice: u32,
@@ -1374,6 +1377,7 @@ impl Default for Gameplay {
             nameplate_enemy_health_bar: true,
             nameplate_health_only_damaged: false,
             gamepad_menus: GamepadMenus::default(),
+            menu_scale: 0,
             look_choice: 0,
             graphics: Graphics::default(),
         }
@@ -1709,6 +1713,12 @@ impl Gameplay {
             u8::from(self.ability_wheel_slow),
             u8::from(self.action_interact_covers),
         ));
+        if self.menu_scale > 0 {
+            rules.push_str(&format!(
+                "menu_scale {}\n",
+                menu_scale(self.menu_scale as f32)
+            ));
+        }
         if self.look_choice > 0 {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
@@ -1792,6 +1802,13 @@ impl Gameplay {
                 continue;
             }
             match key {
+                "menu_scale" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.menu_scale = menu_scale(v);
+                    }
+                }
                 LOOK_CHOICE_KEY => {
                     if let Ok(v) = value.parse::<u32>() {
                         out.look_choice = v;
@@ -2224,6 +2241,36 @@ impl CombatStyle {
     }
 }
 
+/// The window scale's range, in percent.
+pub const MENU_SCALE_MIN: u32 = 50;
+pub const MENU_SCALE_MAX: u32 = 200;
+
+/// `percent` as the window scale allows it. 0 follows the HUD's scale.
+pub fn menu_scale(percent: f32) -> u32 {
+    if percent < 1.0 {
+        return 0;
+    }
+    percent
+        .round()
+        .clamp(MENU_SCALE_MIN as f32, MENU_SCALE_MAX as f32) as u32
+}
+
+/// The size the player wants for a window, `1.0` for its normal one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WantedSize {
+    pub now: f32,
+    /// The size all windows have. The window has it too, unless the player gave
+    /// it one of its own.
+    pub usual: f32,
+}
+
+impl From<f32> for WantedSize {
+    /// The size all windows have, for a window without one of its own.
+    fn from(usual: f32) -> Self {
+        Self { now: usual, usual }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Menu {
     pub open: bool,
@@ -2251,6 +2298,8 @@ pub struct Menu {
     pub hud_profile: usize,
     /// GlobalScale for the SWTOR HUD (`0.0` means `1.0` default).
     pub hud_scale: f32,
+    /// The windows that have a size of their own.
+    pub window_sizes: crate::window_sizes::WindowSizes,
 }
 
 /// What a navigation did, for the viewer.
@@ -2316,6 +2365,25 @@ impl Menu {
             self.hud_scale
         }
     }
+
+    /// The size the player wants for `window`, `1.0` for its normal one: its
+    /// own, or the one all windows have.
+    pub fn window_size(&self, window: &str) -> WantedSize {
+        let usual = self.menu_scale_value();
+        WantedSize {
+            now: self.window_sizes.get(window).unwrap_or(usual),
+            usual,
+        }
+    }
+
+    /// The scale of the windows, `1.0` for their normal size.
+    pub fn menu_scale_value(&self) -> f32 {
+        match self.gameplay.menu_scale {
+            0 => self.hud_scale_value(),
+            percent => menu_scale(percent as f32) as f32 / 100.0,
+        }
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.awaiting = None;
@@ -3557,6 +3625,23 @@ mod tests {
             g.blaster_marks = was.blaster_marks;
             g.dismemberment = was.dismemberment;
             assert_eq!(now, own);
+        }
+    }
+
+    #[test]
+    fn the_windows_follow_the_hud_until_they_have_a_scale_of_their_own() {
+        let mut menu = Menu {
+            hud_scale: 1.25,
+            ..Menu::default()
+        };
+        assert_eq!(menu.menu_scale_value(), 1.25);
+        menu.gameplay.menu_scale = 90;
+        assert_eq!(menu.menu_scale_value(), 0.9);
+        assert_eq!(menu.hud_scale_value(), 1.25);
+        assert_eq!(Gameplay::from_text(&menu.gameplay.to_text()), menu.gameplay);
+        for (written, kept) in [("0", 0), ("20", 50), ("900", 200), ("NaN", 0), ("85", 85)] {
+            let g = Gameplay::from_text(&format!("menu_scale {written}\n"));
+            assert_eq!(g.menu_scale, kept, "{written}");
         }
     }
 
