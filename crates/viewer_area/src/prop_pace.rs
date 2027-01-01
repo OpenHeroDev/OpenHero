@@ -6,10 +6,9 @@
 //! view stands there without its textures until the work is done.
 
 use std::future::Future;
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 /// How many props in view, or textures that are needed at full size, have to
 /// wait at the same time before the work is hurried.
@@ -91,29 +90,15 @@ impl Pace {
     ) -> Task<T> {
         match self {
             Self::Play => AsyncComputeTaskPool::get().spawn(work),
-            Self::Hurry | Self::Loading => more_threads().spawn(work),
+            Self::Hurry | Self::Loading => viewer::loaders::pool().spawn(work),
         }
     }
 }
 
-/// Background threads that only work while much waits. On a Steam Deck
-/// [`AsyncComputeTaskPool`] has two threads, and everything else that loads in
-/// the background is on them too. These are six. More threads also help when a
-/// file is read for the first time, because then they mostly wait for the drive.
-fn more_threads() -> &'static TaskPool {
-    static POOL: OnceLock<TaskPool> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        TaskPoolBuilder::new()
-            .num_threads(cores.saturating_sub(2).clamp(2, 8))
-            .thread_name("Prop textures".into())
-            .on_thread_spawn(tor_vfs::priority::background)
-            .build()
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use bevy::tasks::TaskPoolBuilder;
+
     use super::*;
 
     #[test]

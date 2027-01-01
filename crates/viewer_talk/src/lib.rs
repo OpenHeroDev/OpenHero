@@ -15,11 +15,13 @@
 pub mod background;
 pub mod piece_effects;
 mod reading;
+mod scene_files;
 pub mod voice;
 mod voice_files;
 
 use reading::Reading;
 pub use reading::TalkAhead;
+use scene_files::{GameData, Rig, SceneFiles};
 
 use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
@@ -85,11 +87,6 @@ struct PreloadedDirector {
 
 struct PreloadedAssets {
     conversation: String,
-    #[allow(clippy::type_complexity)]
-    gestures: Vec<(
-        (String, String),
-        Option<(std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>)>,
-    )>,
     face_lines: Vec<(
         (String, i64, String, bool),
         Result<swtor_world::face::SpokenLine, String>,
@@ -105,10 +102,10 @@ struct CachedAreaCast {
     had_aliases: bool,
 }
 
-/// Async preload state for the active conversation: loads `Director` and
-/// one-node-ahead gesture clips, FaceFX lines, and reachable cast records on
-/// `AsyncComputeTaskPool` so conversation opens and node transitions do not
-/// hitch the main thread.
+/// Async preload state for the active conversation: loads `Director`, what the
+/// scene is about to play, and one-node-ahead FaceFX lines and reachable cast
+/// records on background threads, so conversation opens and node transitions do
+/// not hitch the main thread.
 #[derive(Resource, Default)]
 pub struct CutscenePreloadState {
     /// The `npc.…` record each encounter's slot stands there, by the
@@ -136,6 +133,7 @@ pub struct CutscenePreloadState {
     pieces_left: (Option<u64>, Vec<swtor_story::cutscene::CutsceneEvent>),
     conversation: String,
     last_node: Option<i64>,
+    files: SceneFiles,
     pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
     pending_assets: Option<bevy::tasks::Task<PreloadedAssets>>,
     companion_exclusions: Option<std::collections::HashSet<u64>>,
@@ -148,6 +146,7 @@ impl CutscenePreloadState {
     fn clear(&mut self) {
         self.conversation.clear();
         self.last_node = None;
+        self.files = SceneFiles::default();
         self.pending_director = None;
         self.pending_assets = None;
         self.companion_entities = [None; 4];
@@ -1742,16 +1741,14 @@ pub fn film(
             }
         }
     }
-    // Drain completed background gesture/FaceFX preload tasks.
+    preload.files.take_in(&mut gestures);
+    // Drain completed background FaceFX preload tasks.
     if let Some(mut task) = preload.pending_assets.take() {
         if let Some(done) =
             bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
         {
             let cur_name = g.talk.as_ref().map(|t| t.name.as_str()).unwrap_or("");
             if done.conversation == cur_name {
-                for (key, clip) in done.gestures {
-                    gestures.clips.entry(key).or_insert(clip);
-                }
                 for (key, line) in done.face_lines {
                     face_preload.lines.entry(key).or_insert(line);
                 }
@@ -2347,8 +2344,8 @@ pub fn film(
                 t.speakers.insert(id, shown);
             }
             // When `SharedCatalog` is present, load `Director` (and any personal
-            // holocall stage) asynchronously on `AsyncComputeTaskPool` to avoid
-            // main-thread hitches when a conversation opens.
+            // holocall stage) on a background thread to avoid main-thread
+            // hitches when a conversation opens. The player waits for it.
             if let Some(cat) = shared_catalog.as_deref()
                 && preload.pending_director.is_none()
             {
@@ -2374,7 +2371,7 @@ pub fn film(
                 } else {
                     String::new()
                 };
-                let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let task = viewer::loaders::pool().spawn(async move {
                     let started = std::time::Instant::now();
                     let director = swtor_story::cutscene::Director::load(
                         &cat_arc,
@@ -2690,8 +2687,8 @@ pub fn film(
         }
     }
 
-    // Preload one node ahead on `AsyncComputeTaskPool`: upcoming gesture clips,
-    // FaceFX lines, and reachable cast catalog records.
+    // Preload one node ahead on `AsyncComputeTaskPool`: FaceFX lines and
+    // reachable cast catalog records.
     if let (Some(t), Some(area)) = (g.talk.as_ref(), area.as_deref())
         && preload.last_node != t.walk.at
         && preload.pending_assets.is_none()
@@ -2708,9 +2705,7 @@ pub fn film(
                 }
             }
         }
-        // Snapshot active cast (folder, skeleton, body_type) for off-thread decode.
-        let mut cast_rigs: Vec<(String, std::sync::Arc<fmt_swtor::gr2::Model>, String)> =
-            Vec::new();
+        // The body types of the active cast.
         let mut player_bt: Option<(String, bool)> = None;
         let mut npc_bts: Vec<String> = Vec::new();
         for (entity, body, sim, _, vis) in actors.iter() {
@@ -2736,48 +2731,6 @@ pub fn film(
                 player_bt = Some((body.body_type.clone(), female));
             } else if !npc_bts.contains(&body.body_type) {
                 npc_bts.push(body.body_type.clone());
-            }
-            if !cast_rigs.iter().any(|(f, _, _)| f == &body.set.folder) {
-                cast_rigs.push((
-                    body.set.folder.clone(),
-                    body.set.skeleton.clone(),
-                    body.body_type.clone(),
-                ));
-            }
-        }
-        // Collect upcoming gesture/posture action names not yet cached.
-        let mut gesture_jobs: Vec<(String, std::sync::Arc<fmt_swtor::gr2::Model>, String)> =
-            Vec::new();
-        let mut action_names: Vec<String> = vec![DIALOGUE_IDLE.to_string()];
-        for &nid in &node_ids {
-            if let Some(node) = t.walk.conversation.node(nid) {
-                for tl in &node.timelines {
-                    for kf in &tl.keyframes {
-                        for act in &kf.actions {
-                            if act.ignored() {
-                                continue;
-                            }
-                            if (act.kind.eq_ignore_ascii_case("Play Animation")
-                                || act.kind.eq_ignore_ascii_case("Queue Animation")
-                                || act.kind.eq_ignore_ascii_case("Set Posture"))
-                                && !act.arg.trim().is_empty()
-                                && !action_names
-                                    .iter()
-                                    .any(|a| a.eq_ignore_ascii_case(&act.arg))
-                            {
-                                action_names.push(act.arg.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (folder, skel, _) in &cast_rigs {
-            for action in &action_names {
-                let key = (folder.clone(), action.trim().to_ascii_lowercase());
-                if !gestures.clips.contains_key(&key) {
-                    gesture_jobs.push((folder.clone(), skel.clone(), action.clone()));
-                }
             }
         }
         // Collect upcoming FaceFX line jobs not yet preloaded or known missing `.fxa`.
@@ -2827,7 +2780,7 @@ pub fn film(
             reachable_cast(&t.walk.conversation, node_ids, &t.speaker_fqns)
                 .into_iter()
                 .collect();
-        if !gesture_jobs.is_empty() || !face_jobs.is_empty() || !reach_fqns.is_empty() {
+        if !face_jobs.is_empty() || !reach_fqns.is_empty() {
             let install_arc = std::sync::Arc::clone(&area.install);
             let cat_arc = shared_catalog
                 .as_deref()
@@ -2840,17 +2793,6 @@ pub fn film(
                             let _ = cat.fields_by_name(&install_arc, fqn);
                         }
                     }
-                }
-                let mut decoded_gestures = Vec::with_capacity(gesture_jobs.len());
-                for (folder, skel, action) in gesture_jobs {
-                    let clip = viewer_bodies::decode_gesture_clip_off_thread(
-                        &install_arc,
-                        &folder,
-                        &skel,
-                        &action,
-                    );
-                    let key = (folder, action.trim().to_ascii_lowercase());
-                    decoded_gestures.push((key, clip));
                 }
                 let mut missing_fxa = Vec::new();
                 let mut decoded_faces = Vec::with_capacity(face_jobs.len());
@@ -2877,7 +2819,6 @@ pub fn film(
                 }
                 PreloadedAssets {
                     conversation: conv_name,
-                    gestures: decoded_gestures,
                     face_lines: decoded_faces,
                     missing_fxa,
                 }
@@ -3137,19 +3078,31 @@ pub fn film(
 
     steps.mark("dialogue idle");
     // Events that waited go first: those for a cast member that was not
-    // dressed yet, now that it may be, and the sounds and effects of a scene
-    // that stood still. Those that still have to wait do so again.
+    // dressed yet, now that it may be, effects whose files were not read yet,
+    // and the sounds and effects of a scene that stood still. Those that still
+    // have to wait do so again.
     let mut events: Vec<(swtor_story::cutscene::CutsceneEvent, f32)> = {
         let now = cutscene.clock;
         let mut all = std::mem::take(&mut cutscene.waiting);
         all.extend(events.into_iter().map(|e| (e, now)));
         all
     };
+    let data = area.as_deref().map(|area| GameData {
+        install: area.install.clone(),
+        catalog: shared_catalog.as_deref().map(|catalog| catalog.0.clone()),
+    });
     events.retain(|(event, came)| {
         use swtor_story::cutscene::{ActorTarget, CutsceneEvent};
-        if held && runs_by_itself(event) {
-            cutscene.waiting.push((event.clone(), *came));
-            return false;
+        if runs_by_itself(event) {
+            let late = cutscene.clock - came;
+            let unread = data
+                .as_ref()
+                .is_some_and(|data| preload.files.must_wait(event, late, data));
+            let waits = held || unread || scene_files::stops_one_of(event, &cutscene.waiting);
+            if waits {
+                cutscene.waiting.push((event.clone(), *came));
+            }
+            return !waits;
         }
         let target = match event {
             CutsceneEvent::PlaceActor { target, .. }
@@ -3179,6 +3132,27 @@ pub fn film(
         }
         false
     });
+    steps.mark("late cast events");
+    // Have what comes next read before its moment comes.
+    if let (Some(talk), Some(data)) = (&g.talk, &data) {
+        let CutscenePreloadState {
+            files,
+            companion_entities,
+            ..
+        } = &mut *preload;
+        files.look_ahead(talk, data, &gestures, |target| {
+            let actor = find_target(
+                target,
+                cutscene.primary_npc,
+                &cutscene.spawned_cast,
+                companion_entities,
+                &actors,
+            )?;
+            Some(Rig::of(actors.get(actor).ok()?.1))
+        });
+    }
+    cutscene.reading = preload.files.reading();
+    steps.mark("look ahead");
     // A clip for a cast member dressed after its action came starts as far
     // in as it would be by now, so a late dropship joins its flight where
     // the scene is (and lands on the pad) instead of flying it all again,
@@ -3198,7 +3172,6 @@ pub fn film(
     // Where each actor was set this frame, the last mark winning: a stage
     // group's default and a timeline's own mark can both come in one frame.
     let mut placed_now: Vec<(Option<Entity>, Vec3)> = Vec::new();
-    steps.mark("late cast events");
     // Apply cutscene events to actors, camera log, and gestures.
     for event in events {
         let _slow_event = SlowEvent::new(&event);
@@ -3310,11 +3283,7 @@ pub fn film(
                 // sound dummy (`Cinematics/audio_dummies/…`) has no effect
                 // graph, so it plays as an effect that holds only its sound
                 // node. Stopping the effect plays the node's stop event.
-                let spec = if swtor_world::sfx::is_sound_dummy(&fx) {
-                    swtor_combat_data::fx::resolve_sound_dummy(&area.install, &fx, false, &[])
-                } else {
-                    swtor_combat_data::fx::resolve(&area.install, &fx, false)
-                };
+                let spec = preload.files.effect(&area.install, &fx);
                 if let Some(spec) = spec {
                     let effect = match (node, on, at) {
                         (Some(id), _, _) => {
@@ -3323,7 +3292,12 @@ pub fn film(
                         }
                         (None, Some(id), _) => {
                             println!("cutscene effect: {fx} on {target:?}");
-                            Some(viewer_bodies::fx::spawn_actor_fx(&mut commands, spec, id))
+                            Some(viewer_bodies::fx::spawn_shared_actor_fx(
+                                &mut commands,
+                                spec,
+                                id,
+                                None,
+                            ))
                         }
                         (None, None, Some(at)) => {
                             println!(
@@ -3335,13 +3309,18 @@ pub fn film(
                                 .id();
                             preload.mark_nodes.push(marker);
                             let id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
-                            Some(viewer_bodies::fx::spawn_actor_fx(&mut commands, spec, id))
+                            Some(viewer_bodies::fx::spawn_shared_actor_fx(
+                                &mut commands,
+                                spec,
+                                id,
+                                None,
+                            ))
                         }
                         (None, None, None) if swtor_world::sfx::is_sound_dummy(&fx) => {
                             println!("cutscene sound dummy: {fx}, with no place");
                             Some(viewer_bodies::fx::spawn_world_fx(
                                 &mut commands,
-                                unplaced_sound(spec),
+                                unplaced_sound((*spec).clone()),
                                 Vec3::ZERO,
                             ))
                         }
@@ -3477,79 +3456,45 @@ pub fn film(
                     };
                     let folder = body.set.folder.clone();
                     let skeleton = body.set.skeleton.clone();
-                    // A weapon-type role plays the clip of the weapon the
-                    // actor carries.
-                    let action = match action.strip_prefix(swtor_story::cutscene::WEAPON_ROLE) {
-                        Some(role) => swtor_story::cutscene::weapon_role_clip(
-                            role,
-                            body.weapon.unwrap_or(swtor_world::clipset::Weapon::Unarmed),
-                        )
-                        .unwrap_or_default(),
-                        None => action,
-                    };
                     let mut local_names = None;
                     let names_ref = builder
                         .as_deref_mut()
                         .map(|b| &mut b.clip_names)
                         .unwrap_or(&mut local_names);
-                    // A placeable's state change plays the resting clip its
-                    // folder holds for the state.
-                    let (action, loaded) = if let Some(state) =
-                        action.strip_prefix(swtor_story::cutscene::PLACEABLE_STATE)
-                    {
-                        let mut found = (action.clone(), None);
-                        for name in swtor_story::cutscene::placeable_state_clips(state) {
-                            if let Some(clip) = load_gesture_clip(
+                    let scene_files::Played {
+                        action,
+                        clip: loaded,
+                        controls,
+                    } = scene_files::played_for(
+                        &area.install,
+                        &folder,
+                        body.weapon.unwrap_or(swtor_world::clipset::Weapon::Unarmed),
+                        action,
+                        |name| {
+                            load_gesture_clip(
                                 &mut gestures,
                                 &area.install,
                                 names_ref,
                                 &folder,
                                 &skeleton,
-                                &name,
-                            ) {
-                                found = (name, Some(clip));
-                                break;
-                            }
-                        }
-                        found
-                    } else {
-                        let loaded = load_gesture_clip(
-                            &mut gestures,
-                            &area.install,
-                            names_ref,
-                            &folder,
-                            &skeleton,
-                            &action,
+                                name,
+                            )
+                        },
+                    );
+                    for control in controls {
+                        let scene_files::Control {
+                            name,
+                            pose,
+                            clip: (clip, map),
+                            value,
+                            speed,
+                        } = control;
+                        println!(
+                            "cutscene control: {} {action}: {name} -> {value} at {speed}/s ({pose})",
+                            body.spawner.as_deref().unwrap_or("player"),
                         );
-                        (action, loaded)
-                    };
-                    // An action that names no clip may set the body's
-                    // control parameters instead: the dropship's `RampDown`
-                    // eases its `ad_ramp` pose in.
-                    if loaded.is_none()
-                        && let Some(path) = swtor_world::clips::body_folder(&area.install, &folder)
-                    {
-                        let stem = action.rsplit('.').next().unwrap_or(&action);
-                        for (name, value, speed) in
-                            swtor_world::clips::action_controls(&area.install, &path, stem)
-                        {
-                            let pose = format!("ad_{}", name.to_ascii_lowercase());
-                            if let Some((clip, map)) = load_gesture_clip(
-                                &mut gestures,
-                                &area.install,
-                                names_ref,
-                                &folder,
-                                &skeleton,
-                                &pose,
-                            ) {
-                                println!(
-                                    "cutscene control: {} {stem}: {name} -> {value} at {speed}/s ({pose})",
-                                    body.spawner.as_deref().unwrap_or("player")
-                                );
-                                body.cutscene_anim
-                                    .set_control(&name, clip, map, value, speed);
-                            }
-                        }
+                        body.cutscene_anim
+                            .set_control(&name, clip, map, value, speed);
                     }
                     if !queued {
                         let clipless = loaded.is_none().then_some(&play);
@@ -3630,12 +3575,7 @@ pub fn film(
                 };
                 if let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) {
                     let who = body.spawner.clone().unwrap_or_else(|| "player".into());
-                    // "Normal" is the dialogue idle, the pose the gestures
-                    // start and end in. A body without one stands normally.
-                    let action = match posture {
-                        swtor_story::cutscene::Posture::Normal => DIALOGUE_IDLE.to_string(),
-                        swtor_story::cutscene::Posture::Clip(name) => name,
-                    };
+                    let action = scene_files::posture_clip(posture);
                     let folder = body.set.folder.clone();
                     let skeleton = body.set.skeleton.clone();
                     let mut local_names = None;
@@ -3943,14 +3883,12 @@ pub fn film(
                 }
             }
             swtor_story::cutscene::CutsceneEvent::Appearance { target, script } => {
-                let (Some(area), Some(catalog)) = (area.as_deref(), shared_catalog.as_deref())
+                let Some(started) = data
+                    .as_ref()
+                    .and_then(|data| preload.files.script(data, &script))
                 else {
                     continue;
                 };
-                let Ok(fields) = catalog.0.fields_by_name(&area.install, &script) else {
-                    continue;
-                };
-                let parsed = fmt_swtor::gom::epp::read(&fields.fields);
                 let at = match &target {
                     swtor_story::cutscene::ActorTarget::Player => cutscene
                         .player_pose
@@ -3965,31 +3903,12 @@ pub fn film(
                     .and_then(|e| actors.get(e).ok())
                     .map(|(_, _, _, tr, _)| tr.translation + Vec3::Y),
                 };
-                for fx in &parsed.effects {
-                    // A sound dummy has no effect graph of its own: it plays
-                    // as an effect that holds only its sound node, with the
-                    // dummy's distances, delays and stop event.
-                    let spec = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                        swtor_combat_data::fx::resolve_sound_dummy(
-                            &area.install,
-                            &fx.fx,
-                            false,
-                            &fx.params,
-                        )
-                    } else {
-                        swtor_combat_data::fx::resolve_with_params(
-                            &area.install,
-                            &fx.fx,
-                            false,
-                            &fx.params,
-                        )
-                    };
-                    let placed = match (at, spec) {
-                        (Some(at), Some(spec)) => Some((spec, at)),
-                        (None, Some(spec)) if swtor_world::sfx::is_sound_dummy(&fx.fx) => {
-                            Some((unplaced_sound(spec), Vec3::ZERO))
-                        }
-                        _ => None,
+                for (spec, is_sound_dummy) in &started.effects {
+                    let spec = (**spec).clone();
+                    let placed = match at {
+                        Some(at) => Some((spec, at)),
+                        None if *is_sound_dummy => Some((unplaced_sound(spec), Vec3::ZERO)),
+                        None => None,
                     };
                     if let Some((spec, at)) = placed {
                         let effect = viewer_bodies::fx::spawn_world_fx(&mut commands, spec, at);
@@ -3998,7 +3917,7 @@ pub fn film(
                             .push((format!("{target:?}|{script}"), effect));
                     }
                 }
-                for shake in &parsed.camera_shakes {
+                for shake in &started.shakes {
                     cutscene.shakes.push((shake.magnitude, shake.duration));
                 }
             }
@@ -4339,7 +4258,7 @@ mod tests {
 
     /// A conversation with one node that is open and set up. Its scene plays a
     /// sound at once and ends after two seconds.
-    fn open_scene() -> super::Talk {
+    pub(crate) fn open_scene() -> super::Talk {
         use fmt_swtor::cnv::{Conversation, Keyframe, Node, Timeline, TimelineAction};
         let key = |time: f32, kind: &str, arg: &str| Keyframe {
             time,
@@ -4410,7 +4329,7 @@ mod tests {
         }
     }
 
-    fn scene_world(talk: super::Talk) -> super::World {
+    pub(crate) fn scene_world(talk: super::Talk) -> super::World {
         use super::*;
         let mut world = World::new();
         world.init_resource::<Time>();
@@ -4441,7 +4360,7 @@ mod tests {
     }
 
     /// Plays some frames of 50 ms and answers the sounds they started.
-    fn play(
+    pub(crate) fn play(
         world: &mut super::World,
         schedule: &mut bevy::ecs::schedule::Schedule,
         frames: usize,

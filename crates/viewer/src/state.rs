@@ -586,6 +586,8 @@ pub struct CutsceneState {
     /// The scene's director is still being read: who says a line is not
     /// known yet.
     pub loading: bool,
+    /// Clips and effects that the scene will play soon are still being read.
+    pub reading: bool,
     pub primary_npc: Option<Entity>,
     pub player_pose: Option<swtor_story::cutscene::ActorPose>,
     pub saved_player: Option<([i32; 3], f32)>,

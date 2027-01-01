@@ -3138,22 +3138,53 @@ impl Director {
         class: &str,
         female: bool,
     ) -> (Vec<ShotAhead>, Vec<Vec<ShotAhead>>) {
+        let mut shots = self
+            .play_ahead(conversation, next, class, female)
+            .into_iter()
+            .map(|(shots, _)| shots);
+        (shots.next().unwrap_or_default(), shots.collect())
+    }
+
+    /// What the rest of the active node and then each of the `next` nodes will
+    /// have the scene do, in this order.
+    pub fn events_ahead(
+        &self,
+        conversation: &Conversation,
+        next: &[&Node],
+        class: &str,
+        female: bool,
+    ) -> Vec<CutsceneEvent> {
+        self.play_ahead(conversation, next, class, female)
+            .into_iter()
+            .flat_map(|(_, events)| events)
+            .collect()
+    }
+
+    /// Has a copy of the scene play the rest of the active node at once, and
+    /// then each of the `next` nodes. Answers the shots and the events of each.
+    fn play_ahead(
+        &self,
+        conversation: &Conversation,
+        next: &[&Node],
+        class: &str,
+        female: bool,
+    ) -> Vec<(Vec<ShotAhead>, Vec<CutsceneEvent>)> {
         let mut rest = self.clone();
         rest.looks_ahead = true;
-        let now = rest.play_out(vec![]);
-        let next = next.iter().map(|node| {
+        let mut nodes = vec![rest.play_out(vec![])];
+        nodes.extend(next.iter().map(|node| {
             let mut then = rest.clone();
             let opening = then.enter_node(conversation, node, class, female);
             then.play_out(opening)
-        });
-        let next = next.collect();
-        (now, next)
+        }));
+        nodes
     }
 
-    /// Plays the rest of the node at once. Answers its shots, and the one in
-    /// `events`, which the node began with.
-    fn play_out(&mut self, mut events: Vec<CutsceneEvent>) -> Vec<ShotAhead> {
+    /// Plays the rest of the node at once. Answers its shots and its events, and
+    /// those in `events`, which the node began with.
+    fn play_out(&mut self, mut events: Vec<CutsceneEvent>) -> (Vec<ShotAhead>, Vec<CutsceneEvent>) {
         let mut shots = vec![];
+        let mut played = vec![];
         loop {
             // Of two at the same time only the last one stays on the screen.
             let shot = events.iter().rev().find_map(|event| match event {
@@ -3170,8 +3201,9 @@ impl Director {
                 let at = self.node_time + moves;
                 shots.push(ShotAhead { at, shot });
             }
+            played.append(&mut events);
             let Some(next) = self.active_keyframes.get(self.next_keyframe) else {
-                return shots;
+                return (shots, played);
             };
             self.node_time = self.node_time.max(next.time);
             events = self.fire_due_keyframes();
@@ -4418,6 +4450,69 @@ mod tests {
         }
         for ahead in &here {
             assert!(taken.contains(&ahead.shot), "{ahead:?}");
+        }
+    }
+
+    #[test]
+    fn a_scene_tells_what_it_will_play() {
+        let pose = ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let mut scene = Director::new(Default::default(), vec![], pose, pose, None);
+        let cnv = Conversation::default();
+        let node = scene_node(
+            1,
+            &[
+                (0.0, "Play Animation", "already.over", ""),
+                (2.0, "Set Posture", "sits.down", ""),
+                (2.0, "Play VFX", "smoke", ""),
+                (5.0, "Play Animation", "gets.up", ""),
+            ],
+        );
+        let after = scene_node(
+            2,
+            &[
+                (0.0, "Play Appearance", "epp.sparks", ""),
+                (1.0, "Queue Animation", "waves", ""),
+            ],
+        );
+        scene.enter_node(&cnv, &node, "jedi_knight", false);
+        scene.advance(1.0);
+        let before = format!("{scene:?}");
+        let ahead = scene.events_ahead(&cnv, &[&after], "jedi_knight", false);
+        assert_eq!(
+            format!("{scene:?}"),
+            before,
+            "the scene itself does not move"
+        );
+
+        // What the scene really does.
+        let mut played = vec![];
+        for _ in 0..50 {
+            played.extend(scene.advance(0.1));
+        }
+        played.extend(scene.enter_node(&cnv, &after, "jedi_knight", false));
+        for _ in 0..20 {
+            played.extend(scene.advance(0.1));
+        }
+        let plays = |events: &[CutsceneEvent]| -> Vec<String> {
+            let plays = events.iter().filter(|event| {
+                matches!(
+                    event,
+                    CutsceneEvent::PlayGesture { .. }
+                        | CutsceneEvent::SetPosture { .. }
+                        | CutsceneEvent::Effect { .. }
+                        | CutsceneEvent::Appearance { .. }
+                )
+            });
+            plays.map(|event| format!("{event:?}")).collect()
+        };
+        assert_eq!(plays(&ahead), plays(&played));
+        let names = ["sits.down", "smoke", "gets.up", "epp.sparks", "waves"];
+        assert_eq!(plays(&ahead).len(), names.len(), "{ahead:?}");
+        for (event, name) in plays(&ahead).iter().zip(names) {
+            assert!(event.contains(name), "{event} is not {name}");
         }
     }
 

@@ -3605,15 +3605,17 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
 pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long the loading screen waits at most for the props that the camera
-/// sees, for their textures, and for the effects that were started behind it.
+/// sees, for their textures, for the effects that were started behind it, and
+/// for what an intro will play first.
 pub const TEXTURES_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Takes the loading screen and its camera away once every staged mesh and
 /// image is back, a class story's intro has opened and its first shot stands,
 /// the HUD has been filled (or [`crate::loading_screen::HUD_LIMIT`] is over),
-/// every prop in view has been placed and has its textures and no effect waits
-/// for its files (or [`TEXTURES_LIMIT`] is over), and the renderer has drawn two
-/// complete frames since, or after ten seconds if it never reports one.
+/// every prop in view has been placed and has its textures, no effect waits for
+/// its files and the files of an intro are read (or [`TEXTURES_LIMIT`] is over),
+/// and the renderer has drawn two complete frames since, or after ten seconds if
+/// it never reports one.
 ///
 /// A scene that opens behind the loading screen stands still meanwhile
 /// ([`viewer::state::Talk::held`]), and begins when the screen goes.
@@ -3676,7 +3678,10 @@ pub fn reveal_area(
     let textures_left = untextured != Some(0) || mips.as_deref().is_some_and(|m| m.on_its_way());
     let props_left = chunks.as_deref().is_some_and(|chunks| !chunks.all_placed());
     let effects_left = effects.is_some_and(|effects| effects.0 > 0);
-    if (textures_left || props_left || effects_left) && reveal.since.elapsed() < TEXTURES_LIMIT {
+    let scene_left = cutscene.active && cutscene.reading;
+    if (textures_left || props_left || effects_left || scene_left)
+        && reveal.since.elapsed() < TEXTURES_LIMIT
+    {
         reveal.drawn = drawn.count();
         return;
     }
@@ -12909,6 +12914,9 @@ mod m4_tests {
         without_textures(&mut intro, 3);
         assert!(stands(&mut intro, 6));
         without_textures(&mut intro, 0);
+        intro.0.resource_mut::<CutsceneState>().reading = true;
+        assert!(stands(&mut intro, 6), "its clips are still being read");
+        intro.0.resource_mut::<CutsceneState>().reading = false;
         assert!(stands(&mut intro, LOADING_SCREEN_FRAMES - 1));
         assert!(held(&intro));
         assert!(!stands(&mut intro, 1));

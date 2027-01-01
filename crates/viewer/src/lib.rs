@@ -28,6 +28,7 @@ pub mod grass;
 pub mod hair;
 pub mod hologram;
 pub mod ice;
+pub mod loaders;
 pub mod look_swap;
 pub mod materials;
 pub mod mips;
