@@ -6008,6 +6008,14 @@ fn apply_kolto_fallback_heal(
     true
 }
 
+/// Whether a script's name for somebody is the record of a character or a group.
+fn names_a_character(name: &str) -> bool {
+    let kind = name.split('.').next().unwrap_or_default();
+    ["npc", "spn", "enc"]
+        .iter()
+        .any(|k| kind.eq_ignore_ascii_case(k))
+}
+
 fn resolve_hydra_ability_actors(
     g: &Game,
     def: &sim::AbilityDef,
@@ -6064,7 +6072,9 @@ fn resolve_hydra_ability_actors(
                 .unwrap_or(PLAYER);
             Some((id, target_id))
         }
-        None if def.damage == 0 => Some((PLAYER, PLAYER)),
+        // A look or a boon that a script gives a character who cannot fight is
+        // not meant for the player.
+        None if def.damage == 0 && !names_a_character(wanted) => Some((PLAYER, PLAYER)),
         None => None,
     }
 }
@@ -6099,6 +6109,10 @@ fn execute_hydra_ability_request(
         return;
     };
     let Some((by, target)) = resolve_hydra_ability_actors(g, &def, target_record) else {
+        if def.damage == 0 {
+            debug!("scripts: {target_record:?} cannot fight, so nobody uses {abl_record}");
+            return;
+        }
         // Staged combatants targeting an invisible dummy placeable (`training_dummy_invis_target`)
         // have no sim::Unit target; emit Used only for a non-player armed unit if found.
         if let Some(target_rec) = target_record {
@@ -6119,7 +6133,7 @@ fn execute_hydra_ability_request(
                                     &n.name, target_rec,
                                 )
                         })
-                        .map(|n| viewer::to_bevy(n.position))
+                        .map(|n| viewer::to_bevy(n.stands_at()))
                 });
             if let Some(dpos) = dummy_pos
                 && let Some(caster) = g
@@ -10436,6 +10450,17 @@ mod action_control_tests {
 
     fn down(a: Action) -> Frame {
         frame(&[a], &[], &[a])
+    }
+
+    #[test]
+    fn a_harmless_ability_of_an_absent_character_does_not_land_on_the_player() {
+        let g = game(BLADE);
+        let mut def = g.world.ability(BLADE).expect("the blade").clone();
+        def.damage = 0;
+        let on = |name: &str| resolve_hydra_ability_actors(&g, &def, Some(name));
+        assert_eq!(on("npc.test.holo"), None);
+        assert_eq!(on("plc.test.console"), Some((PLAYER, PLAYER)));
+        assert_eq!(on("player"), Some((PLAYER, PLAYER)));
     }
 
     #[test]
