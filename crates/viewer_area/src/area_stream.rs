@@ -8,6 +8,7 @@ pub mod object_use;
 pub mod open_rooms;
 pub mod room_effects;
 pub mod sky_light;
+pub mod view_ahead;
 
 use super::*;
 use crate::prop_pace::Pace;
@@ -7870,12 +7871,15 @@ pub struct PendingPropMaterials {
     /// The props that the camera sees without their textures. `None` until
     /// [`occlude`] has looked at the area for the first time.
     pub untextured: Option<std::collections::HashSet<Entity>>,
+    /// How many props without their textures the camera will see soon.
+    pub untextured_ahead: usize,
 }
 
 impl PendingPropMaterials {
     /// How fast the props get their textures now.
     fn pace(&self) -> Pace {
-        Pace::now(self.untextured.as_ref().map_or(0, |props| props.len()))
+        let in_view = self.untextured.as_ref().map_or(0, |props| props.len());
+        Pace::now(in_view + self.untextured_ahead)
     }
 }
 
@@ -7899,33 +7903,51 @@ pub fn has_pending_prop_materials(
     has_queued || has_tasks || has_mip_work
 }
 
+impl PropChunkTier {
+    /// The square of the distance from `eye` to the nearest edge of a chunk.
+    fn distance_sq(&self, eye: Vec2, key: (i32, i32)) -> f32 {
+        let half_chunk = self.cell_size * 0.5;
+        let cx = key.0 as f32 * self.cell_size + half_chunk;
+        let cz = key.1 as f32 * self.cell_size + half_chunk;
+        let dx = (eye.x - cx).abs().saturating_sub_f32(half_chunk);
+        let dz = (eye.y - cz).abs().saturating_sub_f32(half_chunk);
+        dx * dx + dz * dz
+    }
+
+    /// The chunks around `eye` that are still to be loaded, each with the
+    /// square of its distance.
+    fn missing_around(&self, eye: Vec2) -> impl Iterator<Item = ((i32, i32), f32)> + '_ {
+        let (cell, reach) = (self.cell_size, self.load_radius);
+        let cells =
+            |at: f32| ((at - reach) / cell).floor() as i32..=((at + reach) / cell).floor() as i32;
+        let (across, along) = (cells(eye.x), cells(eye.y));
+        across
+            .flat_map(move |cx| along.clone().map(move |cz| (cx, cz)))
+            .filter(|key| !self.loaded.contains_key(key) && self.chunks.contains_key(key))
+            .map(move |key| (key, self.distance_sq(eye, key)))
+            .filter(move |(_, d2)| *d2 <= reach * reach)
+    }
+}
+
+/// Loads the chunks of a tier around each of the `eyes`, and unloads those that
+/// are far from all of them. The first one is the camera, and its surroundings
+/// come first. Answers whether some are left for later frames.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn stream_prop_tier(
     tier: &mut PropChunkTier,
-    eye: Vec2,
+    eyes: &[Vec2],
     initial: bool,
     grey: &Handle<StandardMaterial>,
     defer_materials: bool,
     commands: &mut Commands,
     pending: Option<&mut PendingPropMaterials>,
 ) -> bool {
-    let cell = tier.cell_size;
-    let load_r2 = tier.load_radius * tier.load_radius;
     let unload_r2 = tier.unload_radius * tier.unload_radius;
-    let half_chunk = cell * 0.5;
-    let chunk_dist_sq = |k: (i32, i32)| -> f32 {
-        let cx = k.0 as f32 * cell + half_chunk;
-        let cz = k.1 as f32 * cell + half_chunk;
-        let dx = (eye.x - cx).abs().saturating_sub_f32(half_chunk);
-        let dz = (eye.y - cz).abs().saturating_sub_f32(half_chunk);
-        dx * dx + dz * dz
-    };
-
     let to_unload: Vec<(i32, i32)> = tier
         .loaded
         .keys()
         .copied()
-        .filter(|&k| chunk_dist_sq(k) > unload_r2)
+        .filter(|&k| eyes.iter().all(|&eye| tier.distance_sq(eye, k) > unload_r2))
         .collect();
     for key in to_unload {
         if let Some(entities) = tier.loaded.remove(&key) {
@@ -7935,31 +7957,24 @@ pub fn stream_prop_tier(
         }
     }
 
-    let min_x = ((eye.x - tier.load_radius) / cell).floor() as i32;
-    let max_x = ((eye.x + tier.load_radius) / cell).floor() as i32;
-    let min_z = ((eye.y - tier.load_radius) / cell).floor() as i32;
-    let max_z = ((eye.y + tier.load_radius) / cell).floor() as i32;
-    let mut to_load: Vec<((i32, i32), f32)> = Vec::new();
-    for cx in min_x..=max_x {
-        for cz in min_z..=max_z {
-            let key = (cx, cz);
-            if tier.loaded.contains_key(&key) || !tier.chunks.contains_key(&key) {
-                continue;
-            }
-            let d2 = chunk_dist_sq(key);
-            if d2 <= load_r2 {
-                to_load.push((key, d2));
+    // Each chunk once, under the first of the eyes that it is near.
+    let mut to_load: Vec<((i32, i32), usize, f32)> = Vec::new();
+    let mut listed = std::collections::HashSet::new();
+    for (place, &eye) in eyes.iter().enumerate() {
+        for (key, d2) in tier.missing_around(eye) {
+            if listed.insert(key) {
+                to_load.push((key, place, d2));
             }
         }
     }
     if to_load.is_empty() {
         return false;
     }
-    to_load.sort_by(|a, b| a.1.total_cmp(&b.1));
+    to_load.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)));
     let cap = if initial { to_load.len() } else { 4 };
     let more_pending = to_load.len() > cap;
     let mut pending = pending;
-    for (key, _) in to_load.into_iter().take(cap) {
+    for (key, _, _) in to_load.into_iter().take(cap) {
         let Some(blueprints) = tier.chunks.get(&key) else {
             continue;
         };
@@ -8167,9 +8182,10 @@ pub fn stream_prop_chunks(
     small_props: Query<(&AreaProp, &Reveal)>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
     mut area: Option<ResMut<AreaMaterials>>,
+    ahead: Option<Res<view_ahead::ViewsAhead>>,
     mut last_draw_setting: Local<Option<f32>>,
     mut last_fwd: Local<Option<Vec2>>,
-    mut more_pending: Local<bool>,
+    (mut more_pending, mut last_ahead): (Local<bool>, Local<Vec<Vec2>>),
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
     let Ok(cam) = camera.single() else {
@@ -8180,6 +8196,8 @@ pub fn stream_prop_chunks(
     let forward_xz = Vec2::new(fwd_3d.x, fwd_3d.z).normalize_or_zero();
     let draw_distance = viewer::draw_distance();
     let turned = last_fwd.is_none_or(|prev| prev.dot(forward_xz) < 0.96);
+    // The places where the camera will be soon.
+    let places: Vec<Vec2> = ahead.map_or(vec![], |ahead| ahead.places().collect());
 
     if let Some(chunks) = chunks.as_deref_mut() {
         // The View Distance option changes the load radii live. The unload
@@ -8200,6 +8218,7 @@ pub fn stream_prop_chunks(
         let initial = chunks.last_eye.is_none();
         let moved = initial
             || *more_pending
+            || *last_ahead != places
             || chunks
                 .last_eye
                 .is_some_and(|prev| prev.distance_squared(eye) >= 64.0);
@@ -8210,9 +8229,10 @@ pub fn stream_prop_chunks(
             chunks.last_eye = Some(eye);
             let grey = chunks.grey.clone();
             let defer_materials = chunks.defer_materials;
+            let eyes: Vec<Vec2> = std::iter::once(eye).chain(places.iter().copied()).collect();
             let more_regular = stream_prop_tier(
                 &mut chunks.regular,
-                eye,
+                &eyes,
                 initial,
                 &grey,
                 defer_materials,
@@ -8221,7 +8241,7 @@ pub fn stream_prop_chunks(
             );
             let more_large = stream_prop_tier(
                 &mut chunks.large,
-                eye,
+                &eyes,
                 initial,
                 &grey,
                 defer_materials,
@@ -8231,7 +8251,12 @@ pub fn stream_prop_chunks(
             // The rest load over the next frames, a few chunks at a time.
             *more_pending = more_regular || more_large;
         }
+        let guess = places.is_empty();
+        *last_ahead = places;
+        // Where the next places are known, nothing has to be guessed from the
+        // way the camera looks.
         if (moved || turned)
+            && guess
             && let (Some(area), Some(pending)) = (area.as_deref_mut(), pending.as_deref_mut())
             && !sync_materials()
         {
@@ -8444,6 +8469,15 @@ fn apply_prop_shadow_distance_transition(
     }
 }
 
+/// The height of a camera's picture in pixels.
+fn view_height(camera: Option<&Camera>) -> f32 {
+    camera
+        .and_then(Camera::physical_viewport_size)
+        .map(|size| size.y as f32)
+        .filter(|height| *height > 0.0)
+        .unwrap_or(1080.0)
+}
+
 /// How many pixels the longest edge of `bounds` covers when it is seen from
 /// `eye` at the distance of the box's centre. `pixels_per_slope` is half the
 /// view's height in pixels over the tangent of half its field of view.
@@ -8453,6 +8487,76 @@ fn size_on_screen(bounds: &Box3, eye: [f32; 3], pixels_per_slope: f32) -> f32 {
     (max - min).max_element().max(0.0) * pixels_per_slope / distance
 }
 
+/// The room `name` in the area's list of rooms.
+fn zone_named(lighting: Option<&viewer_lighting::AreaLighting>, name: &str) -> Option<usize> {
+    let mut zones = lighting?.zones.iter();
+    zones.position(|z| z.zone.room.eq_ignore_ascii_case(name))
+}
+
+/// The rooms that a camera sees, in lower case, or `None` when no room is out
+/// of sight. `active_zone` is the player's room.
+///
+/// The camera's room is the one that owns the floor under it, as in the game.
+/// The rooms' boxes are used only when no room's floor is there. Every room
+/// stays visible when the camera stands on open ground, or when its room or the
+/// player's room is outdoor.
+fn rooms_in_sight(
+    lighting: Option<&viewer_lighting::AreaLighting>,
+    pvs: Option<&RoomPvs>,
+    open_rooms: &open_rooms::OpenRooms,
+    (walk, floor_rooms): (Option<&Walk>, Option<&viewer_lighting::FloorRooms>),
+    active_zone: Option<usize>,
+    transform: &Transform,
+    projection: &Projection,
+) -> Option<std::collections::HashSet<String>> {
+    let al = lighting?;
+    let at = transform.translation;
+    let eye = at.to_array();
+    let cam_outside = viewer_lighting::open_ground_at(walk, floor_rooms, &open_rooms.outdoor, at);
+    let floor_zone = viewer_lighting::floor_room_at(walk, floor_rooms, at)
+        .filter(|room| !open_rooms.outdoor.contains(*room))
+        .and_then(|room| {
+            al.zones
+                .iter()
+                .position(|z| z.zone.room.eq_ignore_ascii_case(room))
+        });
+    let cam_zone = floor_zone
+        .or_else(|| swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye));
+    let secondary_idx = match (cam_zone, active_zone) {
+        (Some(c), Some(a)) if c != a => Some(a),
+        _ => None,
+    };
+    let room_of = |idx: usize| Some(al.zones.get(idx)?.zone.room.to_ascii_lowercase());
+    let p_room = room_of(cam_zone.or(active_zone)?)?;
+    let s_room = secondary_idx.and_then(room_of);
+    // A room that calls itself outdoor without a sun only has a window, and
+    // tells what is seen from it.
+    let outdoor = |room: &String| open_rooms.outdoor.contains(room);
+    if cam_outside || outdoor(&p_room) || s_room.as_ref().is_some_and(outdoor) {
+        return None;
+    }
+    let view_proj =
+        (projection.get_clip_from_view() * transform.to_matrix().inverse()).to_cols_array_2d();
+    let no_lists = std::collections::HashMap::new();
+    let none = std::collections::HashSet::new();
+    let seen_from = |room: &str| {
+        swtor_world::lighting::visible_rooms_with_pvs(
+            room,
+            false,
+            open_rooms.seen_from(room, &none),
+            eye,
+            view_proj,
+            &al.portal_quads,
+            pvs.map_or(&no_lists, |p| &p.visible_rooms),
+        )
+    };
+    let mut seen = seen_from(&p_room)?;
+    if let Some(s_room) = &s_room {
+        seen.extend(seen_from(s_room)?);
+    }
+    Some(seen)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn occlude(
     mut commands: Commands,
@@ -8460,8 +8564,9 @@ pub fn occlude(
     mut area: Option<ResMut<AreaMaterials>>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
     area_lighting: Option<Res<viewer_lighting::AreaLighting>>,
-    (transition, room_pvs, walk, floor_rooms, walls): (
+    (transition, light_room, room_pvs, walk, floor_rooms, walls): (
         Option<Res<viewer_lighting::RoomTransition>>,
+        Option<Res<viewer_lighting::LightRoom>>,
         Option<Res<RoomPvs>>,
         Option<Res<Walk>>,
         Option<Res<viewer_lighting::FloorRooms>>,
@@ -8535,11 +8640,7 @@ pub fn occlude(
     else {
         return;
     };
-    let view_height = view_camera
-        .and_then(Camera::physical_viewport_size)
-        .map(|size| size.y as f32)
-        .filter(|height| *height > 0.0)
-        .unwrap_or(1080.0);
+    let view_height = view_height(view_camera);
     let detail_scale = match projection {
         Projection::Perspective(p) => distance_scale(view_height, p.fov),
         _ => f32::MAX,
@@ -8606,7 +8707,11 @@ pub fn occlude(
     if walls.as_ref().is_some_and(|w| !w.rooms_chosen()) {
         cache.last_view = None;
     }
-    let active_zone = transition.as_deref().and_then(|t| t.active_zone);
+    // The light changes to a room that the program names later in the frame.
+    let active_zone = light_room
+        .as_deref()
+        .and_then(|room| zone_named(area_lighting.as_deref(), room.0.as_deref()?))
+        .or_else(|| transition.as_deref()?.active_zone);
 
     // The options' prop detail, unless `OPENHERO_PROP_BUDGET` sets it. A
     // change chooses the props again at once.
@@ -8868,98 +8973,15 @@ pub fn occlude(
             #[cfg(test)]
             record_support_rebuild_for_test();
         }
-        // The camera's room is the one that owns the floor under it, as in the
-        // game. The rooms' boxes are used only when no room's floor is there.
-        // Every room stays visible when the camera stands on open ground, or
-        // when its room or the player's room is outdoor.
-        let visible_rooms_set = if let Some(al) = area_lighting.as_deref() {
-            let at = Vec3::from_array(eye);
-            let cam_outside = viewer_lighting::open_ground_at(
-                walk.as_deref(),
-                floor_rooms.as_deref(),
-                &cache.open_rooms.outdoor,
-                at,
-            );
-            let floor_zone =
-                viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), at)
-                    .filter(|room| !cache.open_rooms.outdoor.contains(*room))
-                    .and_then(|room| {
-                        al.zones
-                            .iter()
-                            .position(|z| z.zone.room.eq_ignore_ascii_case(room))
-                    });
-            let cam_zone = floor_zone.or_else(|| {
-                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
-            });
-            let primary_idx = cam_zone.or(active_zone);
-            let secondary_idx = match (cam_zone, active_zone) {
-                (Some(c), Some(a)) if c != a => Some(a),
-                _ => None,
-            };
-            if let Some(p_idx) = primary_idx
-                && let Some(p_zone) = al.zones.get(p_idx)
-            {
-                let p_room = p_zone.zone.room.to_ascii_lowercase();
-                // A room that calls itself outdoor without a sun only has a
-                // window, and tells what is seen from it.
-                let p_outdoor = cache.open_rooms.outdoor.contains(&p_room);
-                let s_outdoor = secondary_idx
-                    .and_then(|idx| al.zones.get(idx))
-                    .is_some_and(|z| {
-                        cache
-                            .open_rooms
-                            .outdoor
-                            .contains(&z.zone.room.to_ascii_lowercase())
-                    });
-                if cam_outside || p_outdoor || s_outdoor {
-                    None
-                } else {
-                    let view_proj = (projection.get_clip_from_view()
-                        * transform.to_matrix().inverse())
-                    .to_cols_array_2d();
-                    static EMPTY_PVS: std::sync::OnceLock<
-                        std::collections::HashMap<String, Vec<String>>,
-                    > = std::sync::OnceLock::new();
-                    let pvs_map = room_pvs
-                        .as_deref()
-                        .map(|p| &p.visible_rooms)
-                        .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
-                    let none = std::collections::HashSet::new();
-                    let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
-                        &p_room,
-                        false,
-                        cache.open_rooms.seen_from(&p_room, &none),
-                        eye,
-                        view_proj,
-                        &al.portal_quads,
-                        pvs_map,
-                    );
-                    if let Some(set) = &mut vis
-                        && let Some(s_idx) = secondary_idx
-                        && let Some(s_zone) = al.zones.get(s_idx)
-                    {
-                        let s_room = s_zone.zone.room.to_ascii_lowercase();
-                        match swtor_world::lighting::visible_rooms_with_pvs(
-                            &s_room,
-                            false,
-                            cache.open_rooms.seen_from(&s_room, &none),
-                            eye,
-                            view_proj,
-                            &al.portal_quads,
-                            pvs_map,
-                        ) {
-                            Some(s_vis) => set.extend(s_vis),
-                            None => vis = None,
-                        }
-                    }
-                    vis
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let visible_rooms_set = rooms_in_sight(
+            area_lighting.as_deref(),
+            room_pvs.as_deref(),
+            &cache.open_rooms,
+            (walk.as_deref(), floor_rooms.as_deref()),
+            active_zone,
+            transform,
+            projection,
+        );
         // The game draws the open world's cell from every room. Terrain and
         // grass are left out here only when no chain of doorways leads
         // outdoors, so turning around inside a doorway never hides them.
@@ -10901,7 +10923,9 @@ mod m4_tests {
         out
     }
 
-    fn make_temp_install(tag: &str) -> (std::path::PathBuf, std::sync::Arc<tor_vfs::Install>) {
+    pub(super) fn make_temp_install(
+        tag: &str,
+    ) -> (std::path::PathBuf, std::sync::Arc<tor_vfs::Install>) {
         let dir = std::env::temp_dir().join(format!("openhero-m4-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Assets")).unwrap();
@@ -12710,7 +12734,7 @@ mod m4_tests {
         }
     }
 
-    fn test_area_materials(install: std::sync::Arc<tor_vfs::Install>) -> AreaMaterials {
+    pub(super) fn test_area_materials(install: std::sync::Arc<tor_vfs::Install>) -> AreaMaterials {
         AreaMaterials {
             install,
             library: viewer::materials::Library::with_budget(TEXEL_BUDGET),

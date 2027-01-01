@@ -793,6 +793,7 @@ fn main() {
     )
     .init_resource::<uploads::StagedUploads>()
     .init_resource::<area_stream::PendingPropMaterials>()
+    .init_resource::<area_stream::view_ahead::ViewsAhead>()
     .init_resource::<pop::SimPopCatalogCache>()
     .init_resource::<pop::SimPopArea>()
     .add_systems(
@@ -934,6 +935,7 @@ fn main() {
         (
             stream_prop_chunks,
             occlude,
+            view_ahead::look_ahead,
             drain_pending_prop_materials.run_if(has_pending_prop_materials),
         )
             .chain()

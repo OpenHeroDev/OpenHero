@@ -514,6 +514,8 @@ pub struct MipStreamState {
     /// A prop was linked to a texture since the last pass over the visible
     /// props, so the next pass measures them even if the camera is still.
     pub needs_measure: bool,
+    /// How often [`MipStreamState::begin_measure`] was called.
+    pub passes: u64,
     pub frame: u64,
 }
 
@@ -600,6 +602,7 @@ impl MipStreamState {
     /// left the view can demote.
     pub fn begin_measure(&mut self) {
         self.needs_measure = false;
+        self.passes += 1;
         for entry in self.entries.values_mut() {
             entry.texels_per_pixel = f32::INFINITY;
         }
