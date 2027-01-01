@@ -21,6 +21,7 @@ pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
 pub mod skin_hit;
+mod skin_points;
 pub mod surface_marks;
 
 use bevy::prelude::*;
@@ -124,6 +125,7 @@ impl Plugin for FxPlugin {
                     fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
                     fx::ready_blades.before(fx::step_fx_instances),
                     skin_hit::find_sight.before(fx::step_fx_instances),
+                    fx::place_on_skin.before(fx::step_fx_instances),
                     (
                         fx::step_fx_instances,
                         fx::keep_apart,

@@ -65,10 +65,10 @@ pub(crate) const SETTLE: f32 = 0.1;
 const TOUCH: f32 = 0.06;
 /// How far a blade is slid to reach a target the attack hit but the blade
 /// does not touch, in metres.
-const REACH: f32 = 5.0 * 4.0 / 3.0;
+pub(crate) const REACH: f32 = 5.0 * 4.0 / 3.0;
 /// A blade slid onto a target is also lowered to this share of its height,
 /// so that a raised blade cuts the chest and not the air over the head.
-const CHEST: f32 = 0.78;
+pub(crate) const CHEST: f32 = 0.78;
 /// A blow whose blade never meets the body cuts the skin nearest to it, when
 /// that is within this distance.
 pub(crate) const NEAR: f32 = 0.8;
@@ -182,6 +182,8 @@ pub struct BodyMarks {
     /// What each fighter used last, and when.
     used: HashMap<EntityId, (AbilityId, Ms)>,
     swings: HashMap<EntityId, Swing>,
+    /// The attackers and targets whose latest blow was blocked.
+    blocked: HashSet<(EntityId, EntityId)>,
     passes: Vec<Pass>,
     /// Where each swinging blade was in the last frame, hilt and tip.
     were: HashMap<Entity, (Vec3, Vec3)>,
@@ -195,6 +197,11 @@ impl BodyMarks {
 
     pub fn is_empty(&self) -> bool {
         self.cuts.is_empty()
+    }
+
+    /// Whether the latest blow from `by` on `on` was blocked.
+    pub(crate) fn was_blocked(&self, by: EntityId, on: EntityId) -> bool {
+        self.blocked.contains(&(by, on))
     }
 
     /// Takes in the events of the sim's last step. Blocked, parried, dodged
@@ -239,6 +246,9 @@ impl BodyMarks {
                                 *last == ability && swinging(def, *at, world.now)
                             })
                     });
+                    if !periodic {
+                        self.blocked.remove(&(by, on));
+                    }
                     if swung {
                         self.strike(by, on);
                         hits.strike(by, on);
@@ -246,6 +256,7 @@ impl BodyMarks {
                     last.insert(on, (swung && !periodic).then_some(by));
                 }
                 sim::Event::Died { who } => {
+                    self.blocked.retain(|(by, on)| *by != who && *on != who);
                     if let Some(by) = last.remove(&who).flatten() {
                         self.kill(by, who);
                     }
@@ -259,6 +270,7 @@ impl BodyMarks {
                     // A blocked blow still does some damage, so it can kill. It
                     // leaves no cut.
                     if matches!(event, sim::Event::Blocked { .. }) {
+                        self.blocked.insert((by, on));
                         last.insert(on, None);
                     }
                 }
@@ -608,14 +620,14 @@ pub(crate) struct Met {
 }
 
 /// The attributes of a skinned mesh that a cut needs.
-struct Parts<'a> {
-    at: &'a [[f32; 3]],
-    normals: &'a [[f32; 3]],
-    joints: &'a [[u16; 4]],
-    weights: &'a [[f32; 4]],
+pub(crate) struct Parts<'a> {
+    pub(crate) at: &'a [[f32; 3]],
+    pub(crate) normals: &'a [[f32; 3]],
+    pub(crate) joints: &'a [[u16; 4]],
+    pub(crate) weights: &'a [[f32; 4]],
 }
 
-fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
+pub(crate) fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
     let (
         Some(VertexAttributeValues::Float32x3(at)),
         Some(VertexAttributeValues::Float32x3(normals)),
@@ -1654,10 +1666,14 @@ pub(crate) mod tests {
         ];
         assert_eq!(blows(&world, &mut marks), 0, "a blocked blow does not cut");
         assert!(marks.swings[&by].spared.contains(&on), "nor does its swing");
+        assert!(marks.was_blocked(by, on) && !marks.was_blocked(on, by));
         // A second later the same ability's bleed ticks.
         world.now = 2_000;
         world.events = vec![hit(slash, on)];
         assert_eq!(blows(&world, &mut marks), 0, "a bleed does not cut");
+        world.events = vec![used(slash), hit(slash, on)];
+        marks.note(&world, &mut SaberHits::default());
+        assert!(!marks.was_blocked(by, on), "the next blow got through");
     }
 
     #[test]

@@ -28,6 +28,7 @@ use viewer::state::{FreeShot, Game, SharedInstall};
 use viewer_bodies::fx::Blow;
 use viewer_bodies::held_hits::HeldHit;
 
+use super::contact::{OnSkin, Touch, blow_on_trunk};
 use super::free_shot::{self, Landings};
 use super::*;
 use crate::projectile_oracle::{
@@ -358,6 +359,8 @@ struct Effects<'a, 'w, 's> {
     rolled: &'a mut RolledEffects,
     /// See [`FxScripts::metal`].
     metal: &'a HashMap<String, bool>,
+    /// The note of an animation that the steps answer, if any.
+    heard: Option<Heard>,
 }
 
 impl Effects<'_, '_, '_> {
@@ -1251,6 +1254,7 @@ impl FxScripts {
                 shots: &mut self.shots,
                 rolled: &mut self.rolled,
                 metal: &self.metal,
+                heard: None,
             };
             apply(&mut fx, r, &ctx, out, instances, "start", None);
             if played {
@@ -1469,6 +1473,16 @@ fn apply(
                     super::sparks::scatter(Arc::make_mut(&mut spec), -way, way);
                 }
                 let spec = &spec;
+                // An impact plays where the weapon touched the target.
+                let on_skin = (impact == Impact::Usual)
+                    .then(|| {
+                        let on = r.target.filter(|on| *on != r.caster)?;
+                        let named = (begun.caster_bone.as_deref(), begun.target_bone.as_deref());
+                        let bones = blow_on_trunk(cmd, spec, begun.result, named)?;
+                        let touch = touch_of(fx.game, r, &begun, fx.heard, flown)?;
+                        Some(OnSkin { on, touch, bones })
+                    })
+                    .flatten();
                 // An effect on a body that a shot without a target reached plays
                 // there, although the fight knows no target.
                 if let Some(shot) = r.free
@@ -1550,6 +1564,9 @@ fn apply(
                     fx.shake,
                     fx.game,
                 );
+                if let Some(on_skin) = on_skin {
+                    fx.commands.entity(ent).insert(on_skin);
+                }
                 // An effect without a bone of its own would roll one by itself.
                 // It takes the bone that its script has rolled.
                 let rolled_bone = r
@@ -1841,6 +1858,64 @@ fn shot_struck(game: Option<&Game>, r: &LiveRun, flown: Option<&ProjectileTrigge
     landed && free_shot::holds_gun(r.caster) && ability.is_none_or(crate::bolt_hits::fires_gun)
 }
 
+/// What touched the target when the effect `begun` shows a hit on it. `None` when
+/// nothing did, as for a Force power, an area or damage over time.
+fn touch_of(
+    game: Option<&Game>,
+    r: &LiveRun,
+    begun: &swtor_combat_data::appearance_script::EffectStart,
+    heard: Option<Heard>,
+    flown: Option<&ProjectileTriggerEvent>,
+) -> Option<Touch> {
+    use sim::resolve::Attack;
+    if let Some(ev) = flown {
+        if ev.shot.returning || ev.direction == Vec3::ZERO {
+            return None;
+        }
+        let step = ev.direction * crate::bolt_hits::LINE;
+        return match (ev.kind, ev.end) {
+            (ProjectileTriggerKind::Collide, FlightEnd::Body) => Some(Touch::Line {
+                from: ev.position - step,
+                to: ev.position,
+            }),
+            // It has still some way to go.
+            (ProjectileTriggerKind::Near, FlightEnd::Flying) => Some(Touch::Line {
+                from: ev.position,
+                to: ev.position + step,
+            }),
+            _ => None,
+        };
+    }
+    let def = game?.world.ability(r.ability)?;
+    let by = r.caster;
+    if crate::bolt_hits::fires_gun(def) && free_shot::holds_gun(by) {
+        // A hit without a blow is a tick of damage over time.
+        let blow = r.blows.get(begun.blow).copied().flatten();
+        return (r.plan.start == Start::Hit && blow.is_some()).then_some(Touch::Shot { by });
+    }
+    // Some Force and tech attacks strike with the weapon. Their damage changes the
+    // weapon's damage by a share.
+    let swung = match def.attack {
+        Attack::Melee => true,
+        Attack::Ranged => false,
+        Attack::Force | Attack::Tech => def
+            .formula
+            .is_some_and(|f| f.amount_modifier > -1.0 && f.amount_modifier != 0.0),
+    };
+    // A bleed goes on after the swing that caused it.
+    if !swung || super::appearance::caster_action(by) != Some(r.ability) {
+        return None;
+    }
+    let left = match heard {
+        // The begin, the end and the blend out of a clip are no blows.
+        Some(Heard::Caster(0..=2) | Heard::Target(_)) => return None,
+        Some(Heard::Caster(note)) => super::contact::hand_of_note(note),
+        None if r.plan.start == Start::Hit => None,
+        None => return None,
+    };
+    Some(Touch::Blade { by, left })
+}
+
 /// The weapon slots of the caster. The body says what it holds. The plan's own
 /// slots are those of whoever the plan was read for, and characters can share
 /// an ability.
@@ -2016,6 +2091,7 @@ pub fn step_scripts(
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
                 metal: &scripts.metal,
+                heard: Some(note),
             };
             let why = format!("note {note:?}");
             let done = apply(&mut fx, r, &ctx, out, &mut instances, &why, None);
@@ -2092,6 +2168,7 @@ pub fn step_scripts(
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
                 metal: &scripts.metal,
+                heard: None,
             };
             let why = "projectile";
             apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
@@ -2147,6 +2224,7 @@ pub fn step_scripts(
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
                 metal: &scripts.metal,
+                heard: None,
             };
             let done = apply(&mut fx, r, &ctx, out, &mut instances, "end", None);
             if done.launched

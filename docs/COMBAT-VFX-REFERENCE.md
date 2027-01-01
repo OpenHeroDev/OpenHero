@@ -298,3 +298,12 @@ All 72 `.aam` files define `<header>`, `<events>` (clip event IDs that fire `epp
 - **Camera shake**: Supports continuous 3D random-jitter linear decay and frequency-stepped 2D target interpolation in HeroEngine 10-meter `Magnitude` units, scoped by `Actor` (`Global`, `Caster`, `Target`).
 - **Audio**: `_fx3DSoundList`, `_fxSoundList`, `PlaySound` (`@audio`, `@audiostartdelay`), `PlayGrunt` (`Actor`, `AlwaysPlaySound`), and `PlayBark` (`ConversationFQN`, `ConversationLine`, `BarkBroadcastFilter`) support delayed start, live per-frame 3D distance and `_fxVolumeOutsideCones` attenuation, and stop-event-driven `_fxFadeOutLength` ramp-down.
 - **`SCPT` containers**: `fmt_swtor::scpt` and `tor scpt` decode the 37-byte header, XOR payload stream `(0x43 + i * 0x0b) & 0xff`, big-endian varint string pool, 32-bit uppercase FNV-1a function hashes, 64-bit GOM IDs, and AOT code section metadata.
+
+### 7.6 Where the Impact of a Hit Plays
+
+- **SWTOR**: Nearly every impact of a melee hit or a blaster hit is attached to a fixed point in the target's chest, the bone `vfx_aim01`. The impact plays there wherever the weapon struck.
+- **OpenHero differs on purpose**: The impact plays on the skin that the blade or the bolt touched. It is turned the way the skin faces there, and it follows the joint under that skin. It does so with every setting, because it moves SWTOR's own effect and adds none.
+- **Blades**: The contact is the skin that the blade passes through at the moment the clip lands its blow. A blade that misses is slid onto the target, because a melee attack also lands from about 4 m. If that fails too, the strike goes level toward the middle of the body at the blade's height.
+- **Bolts**: The contact is the first skin on the last 6 m of the bolt's flight. A shot along the crosshair keeps the place that the crosshair chose.
+- **Impacts that stay at the bone of their file**: These are blocked, parried and deflected blows, Force powers, areas, damage over time, lasting effects, effects on the head or on a limb, and projectors that paint a whole body.
+- **Cost**: Each mesh is turned into a few thousand surface points once, when it is hit for the first time. Every later hit searches these points, and all effects of one hit share one search.
