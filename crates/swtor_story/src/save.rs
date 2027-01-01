@@ -281,6 +281,9 @@ pub struct SaveProfile {
     pub second_style_unlocked: bool,
     pub active_loadout: u8,
     pub loadouts: Vec<SavedLoadoutSlot>,
+    /// The options that belong to this character, as `input::options::Rules`
+    /// writes them. `None` for one who has only had the shared options.
+    pub rules: Option<String>,
 }
 
 impl SaveProfile {
@@ -315,6 +318,7 @@ impl SaveProfile {
             second_style_unlocked: false,
             active_loadout: 1,
             loadouts: Vec::new(),
+            rules: None,
         }
     }
 
@@ -415,6 +419,7 @@ impl SaveProfile {
                     profile.active_loadout =
                         value.parse::<u8>().unwrap_or(1).clamp(1, MAX_LOADOUT_SLOTS);
                 }
+                "rules" if !value.is_empty() => profile.rules = Some(value.to_string()),
                 "loadout" => {
                     let mut parts = value.splitn(5, ' ');
                     if let (Some(slot_s), Some(lk), Some(dk), Some(util_s), Some(name)) = (
@@ -527,6 +532,9 @@ impl SaveProfile {
         }
         if self.second_style_unlocked {
             out.push_str("second_style_unlocked true\n");
+        }
+        if let Some(rules) = &self.rules {
+            out.push_str(&format!("rules {rules}\n"));
         }
         if self.active_loadout != 1 || !self.loadouts.is_empty() {
             out.push_str(&format!("active_loadout {}\n", self.active_loadout));

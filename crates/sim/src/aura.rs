@@ -1783,10 +1783,10 @@ impl World {
             });
         }
         let ours = |id| self.unit(id).is_some_and(|u| self.is_player_unit(u));
-        if ours(on) && !ours(by) {
-            i64::from(scale.enemies)
-        } else {
-            100
+        match (ours(by), ours(on)) {
+            (false, true) => i64::from(scale.enemies),
+            (true, false) => i64::from(scale.allies),
+            _ => 100,
         }
     }
 

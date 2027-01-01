@@ -1787,9 +1787,8 @@ pub(crate) mod pad_tests {
     use super::*;
     use crate::menu_focus::{Dir, MenuFocusPlugin, Reported};
 
-    /// Lays the nodes out that `draw` spawns, on a screen of `size` pixels,
-    /// and gives the targets among them.
-    pub(crate) fn laid_out(size: UVec2, draw: impl FnOnce(&mut Commands)) -> Vec<Reported> {
+    /// Lays the nodes out that `draw` spawns, on a screen of `size` pixels.
+    pub(crate) fn drawn(size: UVec2, draw: impl FnOnce(&mut Commands)) -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -1821,6 +1820,12 @@ pub(crate) mod pad_tests {
         for _ in 0..4 {
             app.update();
         }
+        app
+    }
+
+    /// Lays out what `draw` spawns, and gives the targets among it.
+    pub(crate) fn laid_out(size: UVec2, draw: impl FnOnce(&mut Commands)) -> Vec<Reported> {
+        let mut app = drawn(size, draw);
         let world = app.world_mut();
         world
             .query::<(

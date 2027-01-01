@@ -1,12 +1,30 @@
-//! The ring of windows. Holding Start opens it, and it opens one of eight
+//! The ring of windows. Holding its button opens it, and it opens one of eight
 //! windows. It is the ability wheel's drawing with names in place of icons.
+//!
+//! The button is Start, unless the player chose another one on the Key Bindings
+//! page ([`input::Profile::ring_buttons`]).
 //!
 //! # Choosing
 //!
 //! The D-pad and the right stick light an entry. The eight entries stand where
-//! the eight directions of the D-pad point. Letting go of Start opens the lit
-//! one. If none is lit then, the ring stays, and A opens what is lit. B closes
-//! the ring.
+//! the eight directions of the D-pad point. Letting go of the button opens the
+//! lit one. B closes the ring. If no entry is lit when the button comes up, the
+//! player's [`WindowRingStyle`] decides what happens.
+//!
+//! - [`WindowRingStyle::StayOpen`]: the ring stays, and A opens what is lit.
+//! - [`WindowRingStyle::HoldAndRelease`]: the ring closes and opens nothing.
+//!
+//! In the second style the middle means "no window", so two more rules apply.
+//!
+//! - A stick springs back to the middle when the thumb leaves it. Players often
+//!   let go of the stick just before the button, and still mean the entry. That
+//!   entry stays lit for [`SPRANG_BACK`]. If the thumb itself brings the stick
+//!   back to the middle, the entry goes dark at once. [`Thumb`] tells the two
+//!   apart by the speed of the stick.
+//! - The D-pad has no middle of its own. A press away from the lit entry goes
+//!   back to the middle first, and the next press lights the entry there.
+//!
+//! What is lit is always what letting go opens.
 //!
 //! The left stick moves the character and never chooses. The ability wheel has
 //! the same rule, and the gamepad's left stick stays with the game while any
@@ -26,7 +44,7 @@
 //!    out in the same frame, as it does with a bound key. The windows thus
 //!    have one path to open and close.
 //!
-//! The menus never saw Start go down, or have already counted it as held.
+//! The menus never saw the button go down, or have already counted it as held.
 //! Its release is therefore no tap, and the Escape menu stays closed. The game
 //! ignores the button until it was let go.
 
@@ -35,10 +53,12 @@ use bevy::input::gamepad::Gamepad;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use input::Action;
-use play::wheel::Wheel;
+use input::options::WindowRingStyle;
+use input::{Action, PadButton, Window as W};
+use openhero_state::pad_button_is_down;
+use play::wheel::{STICK_CENTRE, Wheel};
 
-use super::device::{MenuPad, Role};
+use super::device::{MenuPad, Role, STICK_DEAD};
 use super::nav::Dir;
 use super::windows::Closing;
 use super::{
@@ -63,18 +83,85 @@ const PATIENCE: f32 = 1.0;
 /// the wheel's unit. It is where the entries stand.
 const DPAD_REACH: f32 = 0.15;
 
+/// How long an entry stays lit after the stick sprang back to the middle, in
+/// seconds. It is only for [`WindowRingStyle::HoldAndRelease`]. SWTOR has no
+/// such ring, so this and [`THUMB_SPEED`] are OpenHero's own choice.
+const SPRANG_BACK: f32 = 0.25;
+
+/// A stick that comes back faster than this has left the thumb, in full tilts
+/// per second.
+const THUMB_SPEED: f32 = 8.0;
+
+/// The longest frame that says something about the stick's speed, in seconds.
+const THUMB_FRAME: f32 = 0.05;
+
 /// The entries, clockwise from the top. The last part is the name the open
 /// window has in [`MenuWindows`].
 const ENTRIES: [(Action, &str, &str); 8] = [
-    (Action::CharacterSheet, "Character", sheet_ui::CHARACTER_ID),
+    (
+        Action::Window(W::CharacterSheet),
+        "Character",
+        sheet_ui::CHARACTER_ID,
+    ),
     (Action::Inventory, "Inventory", sheet_ui::INVENTORY_ID),
-    (Action::Abilities, "Abilities", game_windows::ABILITIES_ID),
-    (Action::MissionLog, "Mission Log", ids::MISSION_LOG),
+    (
+        Action::Window(W::Abilities),
+        "Abilities",
+        game_windows::ABILITIES_ID,
+    ),
+    (
+        Action::Window(W::MissionLog),
+        "Mission Log",
+        ids::MISSION_LOG,
+    ),
     (Action::Map, "Map", ids::MAP),
-    (Action::Companions, "Companions", "AllianceWindow"),
-    (Action::Mail, "Mail", "Mail"),
-    (Action::Preferences, "Preferences", ids::PREFERENCES),
+    (
+        Action::Window(W::Companions),
+        "Companions",
+        "AllianceWindow",
+    ),
+    (Action::Window(W::Mail), "Mail", "Mail"),
+    (
+        Action::Window(W::Preferences),
+        "Preferences",
+        ids::PREFERENCES,
+    ),
 ];
+
+/// Watches how fast the right stick comes back.
+#[derive(Debug, Default)]
+struct Thumb {
+    /// The stick's tilt, but it falls no faster than [`THUMB_SPEED`].
+    tilt: f32,
+    /// The stick was pushed in the frame before.
+    pushed: bool,
+    /// The stick came back to the middle by itself.
+    sprang: bool,
+}
+
+impl Thumb {
+    /// Whether the stick is on its way back without the thumb. Its direction
+    /// means nothing then.
+    fn has_left(&mut self, stick: Vec2, seconds: f32) -> bool {
+        // [`MenuPad`] gives no tilt below its dead zone, so the last step to
+        // zero says nothing about the speed.
+        let tilt = stick.length().max(STICK_DEAD);
+        let slowest = self.tilt - THUMB_SPEED * seconds.min(THUMB_FRAME);
+        self.tilt = tilt.max(slowest);
+        let left = self.tilt > tilt + 0.02;
+        let pushed = tilt >= STICK_CENTRE;
+        if self.pushed && !pushed {
+            self.sprang = left;
+        }
+        self.pushed = pushed;
+        left
+    }
+
+    /// How long the entry stays lit with the stick in the middle, in seconds.
+    fn keeps(&self) -> f32 {
+        if self.sprang { SPRANG_BACK } else { 0.0 }
+    }
+}
 
 /// What the player's hands do in one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -107,6 +194,11 @@ pub(super) struct WindowRing {
     wheel: Wheel,
     /// The button that opened it has not been let go yet.
     held: bool,
+    /// The gamepad buttons that were down for it when it opened. The menus have
+    /// the gamepad while the ring is open, so the game's [`input::Mapper`] does
+    /// not know about them any more.
+    buttons: Vec<PadButton>,
+    thumb: Thumb,
     /// A choice that waits until the windows that are in its way have closed,
     /// and for how long already.
     waiting: Option<(Action, f32)>,
@@ -117,11 +209,19 @@ impl WindowRing {
         self.wheel.open
     }
 
+    /// The gamepad button whose release ends the ring, and whether the release
+    /// opens a window. There is none after the button came up.
+    pub(super) fn waits_for(&self) -> Option<(PadButton, bool)> {
+        let button = self.buttons.first().filter(|_| self.is_open() && self.held);
+        button.map(|b| (*b, self.wheel.lit.is_some()))
+    }
+
     fn open(&mut self) {
         self.wheel
             .set_entries(vec![ENTRIES.len()], vec![0; ENTRIES.len()]);
         self.wheel.open();
         self.held = true;
+        self.thumb = Thumb::default();
         self.waiting = None;
     }
 
@@ -131,16 +231,30 @@ impl WindowRing {
     }
 
     /// Works out one frame of the open ring.
-    fn step(&mut self, hands: &Hands) -> Option<End> {
+    fn step(&mut self, hands: &Hands, style: WindowRingStyle) -> Option<End> {
+        let closes = style == WindowRingStyle::HoldAndRelease;
         if let Some(to) = hands.dpad.and_then(Vec2::try_normalize) {
             // The pointer stays there until something else moves it.
-            let [x, y] = self.wheel.pointer;
-            let by = to * DPAD_REACH - Vec2::new(x, y);
+            let at = Vec2::from(self.wheel.pointer);
+            let away = self.wheel.lit.is_some() && at.normalize_or_zero().dot(to) < -0.95;
+            let goal = if closes && away {
+                Vec2::ZERO
+            } else {
+                to * DPAD_REACH
+            };
+            let by = goal - at;
             self.wheel.point(by.x, by.y);
         }
         self.wheel.point(hands.motion.x, hands.motion.y);
-        self.wheel.stick(hands.stick.x, -hands.stick.y);
-        if self.held {
+        let left = self.thumb.has_left(hands.stick, hands.seconds);
+        // On its way back the stick could light an entry beside the chosen one.
+        let on_its_way = left && self.thumb.pushed && self.wheel.lit.is_some();
+        if !closes || !on_its_way {
+            self.wheel.stick(hands.stick.x, -hands.stick.y);
+        }
+        if closes {
+            self.wheel.tick_for(hands.seconds, self.thumb.keeps());
+        } else if self.held {
             // A stick that is let go lights nothing, as in the ability wheel.
             // After Start came up it keeps the entry, because A comes next.
             self.wheel.tick(hands.seconds);
@@ -156,7 +270,7 @@ impl WindowRing {
             return match lit {
                 Some(entry) => Some(End::Choose(entry)),
                 // Without a gamepad there is no A to choose with.
-                None => (!hands.pad).then_some(End::Close),
+                None => (closes || !hands.pad).then_some(End::Close),
             };
         }
         None
@@ -172,6 +286,22 @@ fn dpad(pad: &MenuPad) -> Option<Vec2> {
         pad.held.contains(&role) || pad.has(role)
     });
     Some(held.map(Dir::step).sum())
+}
+
+/// The buttons of the ring that are down now.
+fn buttons_down<'a>(
+    settings: &MenuFocusSettings,
+    pads: impl IntoIterator<Item = &'a Gamepad>,
+) -> Vec<PadButton> {
+    let mut down = vec![];
+    for pad in pads {
+        for button in settings.ring_buttons.iter().map(|r| r.button) {
+            if !down.contains(&button) && pad_button_is_down(pad, button) {
+                down.push(button);
+            }
+        }
+    }
+    down
 }
 
 /// Whether the ring may be on the screen at all.
@@ -197,7 +327,7 @@ fn is_blocked(o: &Overlay, g: &crate::Game, action: Action) -> bool {
     if o.typing() {
         return true;
     }
-    action != Action::Preferences
+    action != Action::Window(W::Preferences)
         && (g.flash_prefs_open
             || o.windows
                 .any_custom_open_besides(&game_windows::GAME_KEY_IDS))
@@ -289,6 +419,7 @@ fn run(
             return;
         }
         ring.open();
+        ring.buttons = buttons_down(&settings, devices.pads);
         let window = devices.windows.single().ok();
         windows.open(
             OpenWindow::new(RING_ID)
@@ -308,6 +439,7 @@ fn run(
     }
     if asked {
         ring.held = true;
+        ring.buttons = buttons_down(&settings, devices.pads);
     }
     // The Escape key closes the ring and does nothing else then.
     if devices.keys.just_pressed(KeyCode::Escape) {
@@ -318,11 +450,12 @@ fn run(
     let end = if shut || !may || !focus.has_pad() {
         Some(End::Close)
     } else {
-        let pad = MenuPad::read(&devices.pads, settings.swap_a_and_b);
+        let pad = MenuPad::read(devices.pads, &settings);
         let by_mouse = focus.device() == MenuDevice::Mouse;
         let height = devices.windows.single().map_or(1080.0, Window::height);
+        let down = |b: &PadButton| devices.pads.iter().any(|pad| pad_button_is_down(pad, *b));
         let hands = Hands {
-            held: pad.held.contains(&Role::Start) || game.mapper.is_held(Action::WindowRing),
+            held: ring.buttons.iter().any(down) || game.mapper.is_held(Action::WindowRing),
             dpad: dpad(&pad),
             stick: pad.stick,
             motion: if by_mouse {
@@ -334,7 +467,7 @@ fn run(
             pad: !by_mouse,
             seconds,
         };
-        ring.step(&hands)
+        ring.step(&hands, settings.window_ring)
     };
     let Some(end) = end else { return };
     ring.close();
@@ -398,6 +531,8 @@ mod tests {
     use super::*;
 
     const FRAME: f32 = 1.0 / 60.0;
+    const STAY: WindowRingStyle = WindowRingStyle::StayOpen;
+    const HOLD: WindowRingStyle = WindowRingStyle::HoldAndRelease;
 
     /// The gamepad with Start held.
     fn holding() -> Hands {
@@ -442,18 +577,18 @@ mod tests {
                     dpad: Some(step),
                     ..holding()
                 };
-                assert_eq!(ring.step(&hands), None);
+                assert_eq!(ring.step(&hands, STAY), None);
             }
             assert_eq!(ring.wheel.lit, Some(entry));
             // It stays lit without the D-pad, also after a while.
             for _ in 0..60 {
-                assert_eq!(ring.step(&holding()), None);
+                assert_eq!(ring.step(&holding(), STAY), None);
             }
             let up = Hands {
                 held: false,
                 ..holding()
             };
-            assert_eq!(ring.step(&up), Some(End::Choose(entry)));
+            assert_eq!(ring.step(&up, STAY), Some(End::Choose(entry)));
         }
     }
 
@@ -480,24 +615,27 @@ mod tests {
             stick: Vec2::X,
             ..holding()
         };
-        assert_eq!(ring.step(&right), None);
+        assert_eq!(ring.step(&right, STAY), None);
         let up = Hands {
             held: false,
             ..right
         };
-        assert_eq!(chosen(ring.step(&up)), Some(Action::Abilities));
+        assert_eq!(
+            chosen(ring.step(&up, STAY)),
+            Some(Action::Window(W::Abilities))
+        );
 
         // A stick that is back in the middle has let go of the choice.
         let mut ring = opened();
-        ring.step(&right);
+        ring.step(&right, STAY);
         for _ in 0..20 {
-            ring.step(&holding());
+            ring.step(&holding(), STAY);
         }
         let up = Hands {
             held: false,
             ..holding()
         };
-        assert_eq!(ring.step(&up), None);
+        assert_eq!(ring.step(&up, STAY), None);
         assert!(ring.is_open());
     }
 
@@ -508,22 +646,22 @@ mod tests {
             held: false,
             ..holding()
         };
-        assert_eq!(ring.step(&free), None);
+        assert_eq!(ring.step(&free, STAY), None);
         let accept = Hands {
             accept: true,
             ..free
         };
-        assert_eq!(ring.step(&accept), None, "nothing is lit");
+        assert_eq!(ring.step(&accept, STAY), None, "nothing is lit");
         let down = Hands {
             stick: Vec2::NEG_Y,
             ..free
         };
-        ring.step(&down);
+        ring.step(&down, STAY);
         // The thumb leaves the stick for the button.
         for _ in 0..60 {
-            assert_eq!(ring.step(&free), None);
+            assert_eq!(ring.step(&free, STAY), None);
         }
-        assert_eq!(chosen(ring.step(&accept)), Some(Action::Map));
+        assert_eq!(chosen(ring.step(&accept, STAY)), Some(Action::Map));
     }
 
     #[test]
@@ -533,17 +671,147 @@ mod tests {
             pad: false,
             ..holding()
         };
-        assert_eq!(ring.step(&key), None);
+        assert_eq!(ring.step(&key, STAY), None);
         let up = Hands { held: false, ..key };
-        assert_eq!(ring.step(&up), Some(End::Close));
+        assert_eq!(ring.step(&up, STAY), Some(End::Close));
         // The mouse points while the key is held.
         let mut ring = opened();
         let left = Hands {
             motion: Vec2::new(-0.2, 0.0),
             ..key
         };
-        ring.step(&left);
-        assert_eq!(chosen(ring.step(&up)), Some(Action::Mail));
+        ring.step(&left, STAY);
+        assert_eq!(chosen(ring.step(&up, STAY)), Some(Action::Window(W::Mail)));
+    }
+
+    /// The ring in [`HOLD`] with its button down and the stick to the right,
+    /// long enough for a clear choice.
+    fn pointing_right() -> WindowRing {
+        let mut ring = opened();
+        for _ in 0..30 {
+            assert_eq!(ring.step(&tilted(Vec2::X), HOLD), None);
+        }
+        assert_eq!(lit(&ring), Some(Action::Window(W::Abilities)));
+        ring
+    }
+
+    fn tilted(stick: Vec2) -> Hands {
+        Hands { stick, ..holding() }
+    }
+
+    fn lit(ring: &WindowRing) -> Option<Action> {
+        ring.wheel.lit.map(|entry| ENTRIES[entry].0)
+    }
+
+    /// Lets go of the button with the stick there.
+    fn let_go(ring: &mut WindowRing, stick: Vec2) -> Option<End> {
+        let up = Hands {
+            held: false,
+            ..tilted(stick)
+        };
+        ring.step(&up, HOLD)
+    }
+
+    #[test]
+    fn hold_and_release_opens_what_the_stick_points_at() {
+        let mut ring = pointing_right();
+        assert_eq!(
+            chosen(let_go(&mut ring, Vec2::X)),
+            Some(Action::Window(W::Abilities))
+        );
+        // The choice can change until the button comes up.
+        let mut ring = pointing_right();
+        ring.step(&tilted(Vec2::NEG_Y), HOLD);
+        assert_eq!(chosen(let_go(&mut ring, Vec2::NEG_Y)), Some(Action::Map));
+        // Nothing was ever chosen.
+        let mut ring = opened();
+        assert_eq!(ring.step(&holding(), HOLD), None);
+        assert_eq!(let_go(&mut ring, Vec2::ZERO), Some(End::Close));
+    }
+
+    #[test]
+    fn hold_and_release_keeps_the_choice_of_a_stick_that_springs_back() {
+        // The stick leaves the thumb and is in the middle after 30 to 50
+        // milliseconds. On its way it points a little to the side.
+        let back = [Vec2::new(0.55, 0.45), Vec2::new(0.1, 0.1), Vec2::ZERO];
+        for frames in [1, 6, 12] {
+            let mut ring = pointing_right();
+            for stick in back.into_iter().chain([Vec2::ZERO; 12]).take(frames) {
+                assert_eq!(ring.step(&tilted(stick), HOLD), None);
+                assert_eq!(lit(&ring), Some(Action::Window(W::Abilities)), "{frames}");
+            }
+            let end = let_go(&mut ring, Vec2::ZERO);
+            assert_eq!(chosen(end), Some(Action::Window(W::Abilities)), "{frames}");
+        }
+        // After that the middle counts.
+        let mut ring = pointing_right();
+        for _ in 0..20 {
+            ring.step(&holding(), HOLD);
+        }
+        assert_eq!(lit(&ring), None);
+        assert_eq!(let_go(&mut ring, Vec2::ZERO), Some(End::Close));
+    }
+
+    #[test]
+    fn hold_and_release_opens_nothing_after_a_return_to_the_middle() {
+        // The thumb brings the stick back in a fifth of a second or slower. The
+        // entry is dark as soon as the stick is in the middle, at any frame
+        // rate.
+        for frame in [1.0 / 30.0, FRAME, 1.0 / 144.0] {
+            for seconds in [0.2, 0.4, 1.0] {
+                let mut ring = pointing_right();
+                let mut tilt = 1.0;
+                while tilt > 0.0 {
+                    tilt = f32::max(tilt - frame / seconds, 0.0);
+                    // The dead zone of `MenuPad`.
+                    let stick = if tilt > STICK_DEAD { tilt } else { 0.0 };
+                    let hands = Hands {
+                        seconds: frame,
+                        ..tilted(Vec2::X * stick)
+                    };
+                    assert_eq!(ring.step(&hands, HOLD), None);
+                    let on = tilt >= STICK_CENTRE;
+                    assert_eq!(lit(&ring).is_some(), on, "{frame} {seconds} {tilt}");
+                }
+                assert_eq!(let_go(&mut ring, Vec2::ZERO), Some(End::Close));
+            }
+        }
+    }
+
+    #[test]
+    fn hold_and_release_follows_a_quick_change_to_the_other_side() {
+        let mut ring = pointing_right();
+        for x in [0.3, -0.5, -1.0, -1.0] {
+            ring.step(&tilted(Vec2::X * x), HOLD);
+        }
+        assert_eq!(
+            chosen(let_go(&mut ring, Vec2::NEG_X)),
+            Some(Action::Window(W::Mail))
+        );
+    }
+
+    #[test]
+    fn hold_and_release_works_with_the_dpad_alone() {
+        let press = |x: f32, y: f32| Hands {
+            dpad: Some(Vec2::new(x, y)),
+            ..holding()
+        };
+        let mut ring = opened();
+        ring.step(&press(0.0, -1.0), HOLD);
+        // The entry stays lit without the D-pad.
+        for _ in 0..60 {
+            assert_eq!(ring.step(&holding(), HOLD), None);
+        }
+        assert_eq!(lit(&ring), Some(Action::Window(W::CharacterSheet)));
+        // Down goes back to the middle, and then to the entry there.
+        ring.step(&press(0.0, 1.0), HOLD);
+        assert_eq!(lit(&ring), None);
+        ring.step(&press(0.0, 1.0), HOLD);
+        assert_eq!(lit(&ring), Some(Action::Map));
+        ring.step(&press(1.0, 0.0), HOLD);
+        assert_eq!(lit(&ring), Some(Action::Window(W::Abilities)));
+        ring.step(&press(-1.0, 0.0), HOLD);
+        assert_eq!(let_go(&mut ring, Vec2::ZERO), Some(End::Close));
     }
 
     #[test]
@@ -613,6 +881,11 @@ mod tests {
             game.frame.pressed = vec![Action::WindowRing];
         }
 
+        fn set_style(&mut self, style: WindowRingStyle) {
+            let mut settings = self.app.world_mut().resource_mut::<MenuFocusSettings>();
+            settings.window_ring = style;
+        }
+
         fn is_open(&self) -> bool {
             let windows = self.app.world().resource::<MenuWindows>();
             let open = windows.is_open(RING_ID);
@@ -653,12 +926,78 @@ mod tests {
         menus.frame(&[], &[B::DPadRight]);
         assert!(menus.taken().is_empty());
         menus.frame(&[], &[B::Start]);
-        assert_eq!(menus.taken(), [Action::Abilities]);
+        assert_eq!(menus.taken(), [Action::Window(W::Abilities)]);
         assert!(!menus.is_open() && !menus.has_pad());
         // The release of Start asks for nothing.
         menus.frame(&[], &[]);
         assert!(menus.taken().is_empty());
         assert!(!menus.app.world().resource::<crate::Game>().escape);
+    }
+
+    #[test]
+    fn hold_and_release_ends_with_the_button_also_without_a_choice() {
+        use GamepadButton as B;
+        let _alone = alone();
+        for (choice, opens) in [
+            (None, None),
+            (Some(B::DPadRight), Some(Action::Window(W::Abilities))),
+        ] {
+            let mut menus = Menus::new();
+            menus.set_style(HOLD);
+            menus.frame(&[B::Start], &[]);
+            menus.ask();
+            menus.frame(&[], &[]);
+            assert!(menus.is_open());
+            if let Some(button) = choice {
+                menus.frame(&[button], &[]);
+                menus.frame(&[], &[button]);
+            }
+            assert!(menus.is_open() && menus.taken().is_empty());
+            menus.frame(&[], &[B::Start]);
+            assert!(!menus.is_open() && !menus.has_pad());
+            assert_eq!(menus.taken(), Vec::from_iter(opens));
+            menus.frame(&[], &[]);
+            assert!(menus.taken().is_empty());
+            assert!(!menus.app.world().resource::<crate::Game>().escape);
+        }
+    }
+
+    #[test]
+    fn the_ring_follows_the_button_that_the_player_gave_it() {
+        use GamepadButton as B;
+        let _alone = alone();
+        for (button, name) in [
+            (B::Select, PadButton::Select),
+            (B::RightThumb, PadButton::RightStick),
+        ] {
+            for style in [STAY, HOLD] {
+                let mut menus = Menus::new();
+                menus.set_style(style);
+                let mut profile = input::Profile::gamepad_action();
+                profile.bind(
+                    input::Source::Pad(name),
+                    Default::default(),
+                    Action::WindowRing,
+                );
+                let mut settings = menus.app.world_mut().resource_mut::<MenuFocusSettings>();
+                settings.ring_buttons = profile.ring_buttons();
+                menus.frame(&[button], &[]);
+                menus.ask();
+                menus.frame(&[], &[]);
+                // The game's mapper has let go of the gamepad by now.
+                for _ in 0..5 {
+                    menus.frame(&[], &[]);
+                    assert!(menus.is_open());
+                    let ring = menus.app.world().resource::<WindowRing>();
+                    assert_eq!(ring.waits_for(), Some((name, false)));
+                }
+                menus.frame(&[], &[button]);
+                assert_eq!(menus.is_open(), style == STAY);
+                assert!(menus.taken().is_empty());
+                let ring = menus.app.world().resource::<WindowRing>();
+                assert_eq!(ring.waits_for(), None);
+            }
+        }
     }
 
     #[test]

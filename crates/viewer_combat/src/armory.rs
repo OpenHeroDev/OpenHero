@@ -189,8 +189,29 @@ pub fn active_lang() -> String {
 
 /// What a player's kit is read for: the advanced class, the discipline, the
 /// character's own level and the one they fight at, the utilities picked, the
-/// main hand weapon's record and the kind of place (`place_key`).
-pub type KitKey = (&'static str, String, (u8, u8), [u8; 8], Option<String>, u8);
+/// main hand weapon's record, the kind of place (`place_key`) and whether
+/// abilities are learned by level.
+pub type KitKey = (
+    &'static str,
+    String,
+    (u8, u8),
+    [u8; 8],
+    Option<String>,
+    u8,
+    bool,
+);
+
+/// Whether the player's kits hold only the abilities of the character's level
+/// (`Gameplay::abilities_by_level`), rather than every one of the class.
+static ABILITIES_BY_LEVEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Has the player's kits follow the setting, from the next one asked for on.
+fn follow_ability_setting(g: &Game) {
+    ABILITIES_BY_LEVEL.store(
+        g.menu.gameplay.abilities_by_level,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
 
 /// The player's kits read so far.
 pub type PlayerKits =
@@ -402,7 +423,8 @@ impl KitReader {
         let mainhand_weapon = equipped_mainhand
             .as_deref()
             .and_then(|r| GearShift::weapon_damage(shift, &source, &self.tables, r));
-        let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_with_weapon(
+        let by_level = key.6;
+        let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_learned(
             &source,
             &self.tables,
             &self.keys,
@@ -413,6 +435,7 @@ impl KitReader {
             utilities.as_ref(),
             mainhand_weapon,
             self.area,
+            by_level.then_some(level),
         ));
         register_aura_texts(install, &kit.aura_texts);
         let refs: Vec<_> = kit.name_refs.to_vec();
@@ -479,6 +502,7 @@ fn kit_key(
         utilities.unwrap_or([255; 8]),
         mainhand,
         place_key(area),
+        ABILITIES_BY_LEVEL.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
 
@@ -1177,6 +1201,7 @@ pub fn start_arm_build(
     let utilities = game.menu.gameplay.utilities;
     let level = game.player_level;
     let area = choice.map(|choice| choice.id.clone());
+    follow_ability_setting(&game);
     info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
     commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
         async move {
@@ -1248,6 +1273,7 @@ pub fn arm(
             let loadout = game.menu.gameplay.loadout;
             let discipline = game.menu.gameplay.discipline_key().to_string();
             let utilities = game.menu.gameplay.utilities;
+            follow_ability_setting(&game);
             prepare_arm(install, catalog, loadout, discipline, None, None, utilities)
         }
     };
@@ -5851,6 +5877,7 @@ pub fn arm_player(
     discipline: &str,
     level: Option<u8>,
 ) {
+    follow_ability_setting(g);
     let loadouts = input::options::loadouts();
     let class = kit_of(
         loadouts[loadout.min(loadouts.len().saturating_sub(1))].0,
@@ -6035,6 +6062,7 @@ pub fn follow_player_level(
         );
         let combat_level = game.synced_level(level);
         let utilities = Some(game.menu.gameplay.utilities);
+        follow_ability_setting(&game);
         let reader = armory.kit_reader();
         let key = kit_key(
             class,

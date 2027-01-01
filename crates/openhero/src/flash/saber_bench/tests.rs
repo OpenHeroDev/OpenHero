@@ -1,4 +1,5 @@
 use super::*;
+use crate::menu_focus::symbols::Family;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::ecs::world::World;
 use saber_parts::blade;
@@ -132,6 +133,50 @@ fn workbench() -> SaberBench {
         worn: [Some(saber("RED", "RIGHT")), Some(saber("BLK_RED", "LEFT"))],
         carried: Carried { main: 1, off: 1 },
         ..default()
+    }
+}
+
+#[test]
+fn no_button_covers_another() {
+    use crate::flash::window_frame::pad_tests::drawn;
+    use bevy::ui::UiGlobalTransform;
+    let size = UVec2::new(1224, DESIGN_HEIGHT as u32);
+    // The last one is the keyboard.
+    for pad in Family::ALL.map(Some).into_iter().chain([None]) {
+        let mut state = workbench();
+        state.pad = pad.is_some();
+        let view = draw::View {
+            state: &state,
+            family: pad.unwrap_or_default(),
+            scale: 1.0,
+            font: None,
+            bold: None,
+        };
+        let mut app = drawn(size, |commands| {
+            let root = draw::spawn_root(commands);
+            let whole = Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            };
+            let mut root = commands.entity(root);
+            root.insert(whole).with_children(|to| view.draw(to));
+        });
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&Press, &ComputedNode, &UiGlobalTransform)>();
+        let buttons: Vec<(Press, Rect)> = buttons
+            .iter(world)
+            .map(|(press, node, at)| {
+                let rect = Rect::from_center_size(at.translation, node.size());
+                (*press, rect)
+            })
+            .collect();
+        for (n, (a, first)) in buttons.iter().enumerate() {
+            for (b, second) in &buttons[n + 1..] {
+                let both = first.intersect(*second).size();
+                assert!(both.min_element() < 1.0, "{pad:?}: {a:?} covers {b:?}");
+            }
+        }
     }
 }
 
@@ -435,8 +480,10 @@ fn saber_bench_pictures() {
             }
             let view = draw::View {
                 state,
+                family: Family::SteamDeck,
                 scale: TALL as f32 / DESIGN_HEIGHT,
                 font: words.0.clone(),
+                bold: None,
             };
             let now = view.fingerprint();
             if now != state.drawn {

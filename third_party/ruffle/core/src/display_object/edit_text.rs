@@ -27,7 +27,7 @@ use crate::html;
 use crate::html::StyleSheet;
 use crate::html::{
     FormatSpans, Layout, LayoutBox, LayoutContent, LayoutContext, LayoutLine, LayoutMetrics,
-    Position, TextFormat,
+    Position, TextFormat, TextPicture,
 };
 use crate::string::{AvmString, SwfStrExt as _, WStr, WString, utils as string_utils};
 use crate::tag_utils::SwfMovie;
@@ -40,6 +40,7 @@ use gc_arena::lock::{Lock, RefLock};
 use gc_arena::{Collect, Gc, Mutation};
 use ruffle_common::utils::HasPrefixField;
 use ruffle_macros::istr;
+use ruffle_render::bitmap::PixelSnapping;
 use ruffle_render::commands::Command as RenderCommand;
 use ruffle_render::commands::CommandHandler;
 use ruffle_render::filters::Filter;
@@ -212,6 +213,9 @@ pub struct EditTextData<'gc> {
     /// `DefineEditText` tag, which Scaleform draws the text at (255 when
     /// the tag has no colour, or a fully transparent one).
     text_alpha: Cell<u8>,
+
+    /// OpenHero patch: a colour that the letters have in place of the movie's.
+    letters_color: Cell<Option<Color>>,
 
     /// OpenHero patch: Scaleform's `verticalAlign`, where the text sits in a
     /// box taller than it (`Top`, `Center`, or `Bottom`).
@@ -411,6 +415,7 @@ impl<'gc> EditText<'gc> {
                     Some(color) if color.a != 0 => color.a,
                     _ => 255,
                 }),
+                letters_color: Cell::new(None),
                 vertical_align: Cell::new(TextVerticalAlign::Top),
                 shrink_to_fit: Cell::new(false),
                 variable: Lock::new(variable),
@@ -809,6 +814,21 @@ impl<'gc> EditText<'gc> {
 
     pub fn shrink_to_fit(self) -> bool {
         self.0.shrink_to_fit.get()
+    }
+
+    /// OpenHero patch: draws the letters in this colour in place of the one that
+    /// the movie gave them. The pictures inside the text and the text's shadow
+    /// stay as they are. Says whether it was not so before.
+    pub fn set_letters_color(self, color: Option<Color>) -> bool {
+        let other = self.0.letters_color.replace(color) != color;
+        if other {
+            self.invalidate_cached_bitmap();
+        }
+        other
+    }
+
+    pub fn letters_color(self) -> Option<Color> {
+        self.0.letters_color.get()
     }
 
     /// OpenHero patch: Scaleform's text shadow settings.
@@ -1551,9 +1571,10 @@ impl<'gc> EditText<'gc> {
         // We're cheating a bit and not actually rendering text using the OS/web.
         // Instead, we embed an SWF version of Noto Sans to use as the "device font", and render
         // it the same as any other SWF outline text.
-        if let Some((text, _tf, font, params)) =
+        if let Some((text, _tf, font, mut params)) =
             lbox.as_renderable_text(self.0.text_spans.borrow().displayed_text())
         {
+            params.color = self.0.letters_color.get().unwrap_or(params.color);
             let metrics = font.metrics();
             let ascent = metrics.ascent(params.height());
             let descent = metrics.descent(params.height());
@@ -1612,6 +1633,49 @@ impl<'gc> EditText<'gc> {
         }
 
         context.transform_stack.pop();
+    }
+
+    /// OpenHero patch: the pictures inside the text and their places in this
+    /// object's local space, without those that are scrolled out of the field.
+    fn pictures(self) -> Vec<(TextPicture<'gc>, Rectangle<Twips>)> {
+        let mut pictures = self.0.layout.borrow().pictures();
+        if pictures.is_empty() {
+            return pictures;
+        }
+        self.apply_autosize_bounds();
+        let field = self.0.bounds.get();
+        let matrix = self.layout_to_local_matrix();
+        pictures.retain_mut(|(_, place)| {
+            *place = matrix * *place;
+            field.contains(Point::new(
+                (place.x_min + place.x_max) / 2,
+                (place.y_min + place.y_max) / 2,
+            ))
+        });
+        pictures
+    }
+
+    /// OpenHero patch: draws the pictures inside the text. They come after the
+    /// field and its filters, because Scaleform gives them no shadow and lets
+    /// them reach over the field's edge.
+    pub fn render_pictures(self, context: &mut RenderContext<'_, 'gc>) {
+        for (picture, place) in self.pictures() {
+            let (width, height) = (picture.bitmap.width(), picture.bitmap.height());
+            context.transform_stack.push(&Transform {
+                matrix: Matrix::create_box(
+                    (place.width().to_pixels() / f64::from(width.max(1))) as f32,
+                    (place.height().to_pixels() / f64::from(height.max(1))) as f32,
+                    place.x_min,
+                    place.y_min,
+                ),
+                ..Default::default()
+            });
+            let smoothing = true;
+            picture
+                .bitmap
+                .render(smoothing, context, PixelSnapping::Never);
+            context.transform_stack.pop();
+        }
     }
 
     fn render_caret(
@@ -2876,6 +2940,27 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
         self.apply_autosize_bounds();
 
         self.0.bounds.get()
+    }
+
+    /// OpenHero patch: the pictures inside the text reach over the field's edge.
+    /// They are not part of the field's own cached picture.
+    fn render_bounds_with_transform(
+        self,
+        matrix: &Matrix,
+        include_own_filters: bool,
+        view_matrix: &Matrix,
+    ) -> Rectangle<Twips> {
+        let mut bounds = *matrix * self.self_bounds(BoundsMode::Engine);
+        if include_own_filters {
+            for mut filter in self.filters().iter().cloned() {
+                filter.scale(view_matrix.a, view_matrix.d);
+                bounds = filter.calculate_dest_rect(bounds);
+            }
+            for (_, place) in self.pictures() {
+                bounds = bounds.union(&(*matrix * place));
+            }
+        }
+        bounds
     }
 
     fn pixel_bounds(self, mode: BoundsMode) -> Rectangle<Twips> {

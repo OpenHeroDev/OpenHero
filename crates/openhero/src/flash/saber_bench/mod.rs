@@ -32,8 +32,8 @@ use viewer_bodies::custom_saber::{self, Blades, WornSaber};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
-use super::{GameUiFont, Overlay, built_saber, ui_theme};
-use crate::menu_focus::MenuHand;
+use super::{GameUiFont, GameUiFontBold, Overlay, built_saber, ui_theme};
+use crate::menu_focus::{MenuDevice, MenuFocus, MenuHand, symbols};
 
 /// The window's menu ID, which is also its entry in the menu bar.
 pub(crate) const ID: &str = "openhero_saber_bench";
@@ -397,6 +397,7 @@ pub(crate) struct Controls<'w, 's> {
     pads: Query<'w, 's, &'static Gamepad>,
     /// Tells when a question or another menu has the gamepad.
     gate: Option<Res<'w, MenuPadGate>>,
+    focus: Option<Res<'w, MenuFocus>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     time: Res<'w, Time>,
 }
@@ -407,6 +408,12 @@ impl Controls<'_, '_> {
     fn own_pads(&self) -> impl Iterator<Item = &Gamepad> {
         let taken = self.gate.as_deref().is_some_and(|g| g.menus_had_presses());
         self.pads.iter().filter(move |_| !taken)
+    }
+
+    /// Whether the player opened the window with the gamepad.
+    fn on_pad(&self) -> bool {
+        let focus = self.focus.as_deref();
+        focus.is_some_and(|f| f.device() == MenuDevice::Pad)
     }
 }
 
@@ -431,6 +438,7 @@ pub(crate) struct World<'w, 's> {
     builder: Option<ResMut<'w, TestBodyBuilder>>,
     ui_scale: Res<'w, UiScale>,
     font: Option<Res<'w, GameUiFont>>,
+    bold: Option<Res<'w, GameUiFontBold>>,
 }
 
 impl SaberBench {
@@ -535,6 +543,7 @@ pub(super) fn update(
             };
             let catalog = custom_saber::catalog(&install.0);
             state.open(super::inventory_ui::seed_key(), catalog, state.carried);
+            state.pad = controls.on_pad();
             let root = draw::spawn_root(&mut commands);
             state.root = Some(root);
             root
@@ -588,12 +597,10 @@ pub(super) fn update(
                 state.pad = false;
             }
         }
-        for pad in controls.own_pads() {
-            for button in pad.digital().get_just_pressed() {
-                if let Some(press) = pad_press(at, *button) {
-                    presses.push(press);
-                    state.pad = true;
-                }
+        for button in openhero_state::ButtonChanges::read(controls.own_pads()).down {
+            if let Some(press) = pad_press(at, button) {
+                presses.push(press);
+                state.pad = true;
             }
         }
     }
@@ -708,10 +715,12 @@ pub(super) fn update(
     let shown = shown / world.ui_scale.0.max(0.1);
     let view = draw::View {
         state,
+        family: symbols::family_in_words(),
         scale: (shown / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT))
             .min_element()
             .clamp(0.45, 2.5),
         font: world.font.as_deref().and_then(|f| f.0.clone()),
+        bold: world.bold.as_deref().and_then(|f| f.0.clone()),
     };
     let now = view.fingerprint();
     if state.drawn != now {

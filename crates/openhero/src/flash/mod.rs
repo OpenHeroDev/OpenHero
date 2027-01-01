@@ -50,6 +50,8 @@ mod panels_sync;
 mod portraits;
 pub mod preferences_ui;
 mod render;
+mod reply_ball;
+mod reply_stick;
 pub(crate) mod saber_bench;
 mod script_items;
 pub(crate) mod sheet_ui;
@@ -1194,6 +1196,7 @@ impl Plugin for FlashHudPlugin {
             unit_frames::nameplates::NameplatePlugin,
             unit_frames::trace::TracePlugin,
         ));
+        app.add_plugins(reply_ball::ReplyBallPlugin);
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
@@ -1251,6 +1254,12 @@ impl Plugin for FlashHudPlugin {
                 (input::escape, input::window_open)
                     .chain()
                     .after(crate::read_input)
+                    .run_if(resource_exists::<Overlay>),
+            )
+            .add_systems(
+                Update,
+                reply_stick::update
+                    .before(crate::read_input)
                     .run_if(resource_exists::<Overlay>),
             )
             .add_systems(

@@ -20,6 +20,18 @@ pub enum ForceRewardType {
     DarkSide = 3,
 }
 
+impl ForceRewardType {
+    /// The colour of a reply that gives points for this side, as red, green and
+    /// blue from 0 to 1. A reply without points has the interface's gold.
+    pub const fn color(self) -> [f32; 3] {
+        match self {
+            Self::None => [0.95, 0.81, 0.38],
+            Self::LightSide => [0.15, 0.50, 0.95],
+            Self::DarkSide => [0.88, 0.16, 0.18],
+        }
+    }
+}
+
 /// `as.HSLEnums.Enums.CNVSTATUS_*` values from `ui_hud`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -56,6 +68,11 @@ pub struct DialogState {
     pub subtitle_color: String,
     pub subtitle_bg_color: String,
     pub subtitle_bg_alpha: f64,
+    /// Whether replies that give points for a side have that side's sign.
+    pub reply_signs: bool,
+    /// Whether the words of the reply that the mouse is on are gold. The gamepad
+    /// puts the HUD's mouse on the reply that it lights.
+    pub reply_highlight: bool,
 }
 
 impl Default for DialogState {
@@ -74,6 +91,8 @@ impl Default for DialogState {
             subtitle_color: "96E3FF".to_string(),
             subtitle_bg_color: "000000".to_string(),
             subtitle_bg_alpha: 0.0,
+            reply_signs: true,
+            reply_highlight: false,
         }
     }
 }
@@ -114,6 +133,27 @@ pub fn build_choices_args(
     Some(args)
 }
 
+/// The HUD's settings for the signs of the light and the dark side in a
+/// conversation. The first is for the signs in front of the replies. The second is
+/// for the one in the middle of the wheel, which shows while the mouse is on a
+/// reply.
+const SIGN_OPTIONS: [&str; 2] = ["GUI_ShowAlignment", "GUI_ShowAlignmentMouse"];
+
+/// What `onChangedGUIOptions` takes to show or hide the signs, when the HUD has to
+/// hear about it. That is at the start of a conversation and after a change of the
+/// setting in one.
+pub fn sign_options(prev: &DialogState, next: &DialogState) -> Option<Value> {
+    let tell = next.active && (!prev.active || prev.reply_signs != next.reply_signs);
+    tell.then(|| {
+        Value::List(
+            SIGN_OPTIONS
+                .iter()
+                .flat_map(|key| [Value::String((*key).into()), Value::Bool(next.reply_signs)])
+                .collect(),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +180,30 @@ mod tests {
         assert_eq!(args[8], Value::Number(-1.0));
         assert_eq!(args[10], Value::Bool(true));
         assert_eq!(args[12], Value::Bool(false));
+    }
+
+    #[test]
+    fn the_hud_hears_about_the_signs_at_the_start_and_after_a_change() {
+        let talk = |active, reply_signs| DialogState {
+            active,
+            reply_signs,
+            ..Default::default()
+        };
+        let told = |on| {
+            let keys = ["GUI_ShowAlignment", "GUI_ShowAlignmentMouse"];
+            let options = keys
+                .into_iter()
+                .flat_map(|key| [Value::String(key.into()), Value::Bool(on)]);
+            Some(Value::List(options.collect()))
+        };
+        let (off, on) = (false, true);
+        assert_eq!(sign_options(&talk(false, on), &talk(true, on)), told(on));
+        assert_eq!(sign_options(&talk(false, off), &talk(true, off)), told(off));
+        assert_eq!(sign_options(&talk(true, on), &talk(true, off)), told(off));
+        assert_eq!(sign_options(&talk(true, on), &talk(true, on)), None);
+        // Without a conversation there is nothing to show.
+        assert_eq!(sign_options(&talk(false, on), &talk(false, off)), None);
+        assert_eq!(sign_options(&talk(true, on), &talk(false, off)), None);
     }
 
     #[test]

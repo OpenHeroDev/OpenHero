@@ -10,6 +10,10 @@
 //! keeps its place until the window or its tab changes, unless it covers
 //! something and another place is better.
 //!
+//! In a conversation it stands in the lower left corner, because the replies
+//! are in the middle. No window is open there, and the conversation reads the
+//! gamepad itself.
+//!
 //! # The list of options
 //!
 //! Y opens it for [`MenuAct::Options`] without `own`. The windows say what is
@@ -19,14 +23,16 @@
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, FocusPolicy};
 use bevy::window::PrimaryWindow;
+use input::PadButton as P;
+use input::options::WindowRingStyle;
 
-use super::ring::RING_ID;
+use super::ring::{RING_ID, WindowRing};
 use super::symbols::{self, Family, PadSymbols, Role, Symbol};
 use super::windows::Closing;
 use super::{
     Closer, Label, Layer, LiveTarget, MenuAct, MenuContext, MenuDevice, MenuFocus,
     MenuFocusSettings, MenuPointer, MenuPress, MenuTarget, MenuTargets, MenuWindows, Name,
-    OpenWindow, TargetId, TargetKey, WindowId, WindowTraits, ids,
+    OpenWindow, Reader, TargetId, TargetKey, WindowId, WindowTraits, ids,
 };
 use crate::flash::inventory_ui::PlayerInventory;
 use crate::flash::vendor::VendorSession;
@@ -207,6 +213,9 @@ struct Scene<'a> {
     /// Combat took the gamepad from an open window, and the player uses the
     /// gamepad.
     waits: bool,
+    /// This reads the gamepad with its own code, and the player uses the
+    /// gamepad.
+    reader: Option<Reader>,
     carrying: bool,
     free: bool,
     typing: bool,
@@ -215,6 +224,9 @@ struct Scene<'a> {
     traits: Option<&'a WindowTraits>,
     /// The window has a list that goes on beyond what it shows.
     scrolls: bool,
+    /// In [`WindowRingStyle::HoldAndRelease`], the button whose release ends
+    /// the ring of windows, and whether the release opens a window.
+    ring: Option<(P, bool)>,
     symbols: PadSymbols,
 }
 
@@ -232,12 +244,34 @@ impl Scene<'_> {
             say(&[button(Role::Start)], "Return to the window".into());
             return out;
         }
+        if let Some(reader) = self.reader {
+            // Swapped buttons are not swapped here.
+            let [a, b, start] = [P::South, P::East, P::Start].map(Symbol::Button);
+            match reader {
+                Reader::Conversation { replies, lit } => {
+                    if replies {
+                        say(&[Symbol::LeftStick, Symbol::DPad(None)], "Choose".into());
+                    }
+                    if lit || !replies {
+                        say(&[a], if replies { "Say it" } else { "Skip" }.into());
+                    }
+                    say(&[b], "Leave".into());
+                }
+                Reader::Binding { start_leaves: true } => say(&[start], "Cancel".into()),
+                Reader::Binding { .. } | Reader::Screen => {}
+            }
+            return out;
+        }
         if !self.shown {
             return out;
         }
         if self.window.is_some_and(|w| w.id == *RING_ID) {
             say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
-            say(&[button(Role::Accept)], "Open".into());
+            match self.ring {
+                Some((held, true)) => say(&[Symbol::Button(held)], "Let go to open".into()),
+                Some((held, false)) => say(&[Symbol::Button(held)], "Let go to close".into()),
+                None => say(&[button(Role::Accept)], "Open".into()),
+            }
             say(&[button(Role::Back)], "Close".into());
             return out;
         }
@@ -255,31 +289,28 @@ impl Scene<'_> {
             return out;
         }
 
-        if let Some(target) = self.target {
-            let actions = &target.actions;
-            if let Some(axis) = actions.adjust {
-                say(&[Symbol::DPad(Some(axis))], "Change".into());
+        let actions = self.target.map(|t| &t.actions);
+        if let Some(axis) = actions.and_then(|a| a.adjust) {
+            say(&[Symbol::DPad(Some(axis))], "Change".into());
+        }
+        match self.a_and_x() {
+            (Some(a), Some(x)) if a == x => {
+                say(&[button(Role::Accept), button(Role::Second)], a);
             }
-            match (&actions.click, &actions.second) {
-                (Some(click), second) => {
-                    say(&[button(Role::Accept)], click.clone());
-                    if let Some(second) = second {
-                        say(&[button(Role::Second)], second.clone());
-                    }
+            (a, x) => {
+                if let Some(a) = a {
+                    say(&[button(Role::Accept)], a);
                 }
-                // A does the same as X on a target that only takes the right
-                // click and cannot be dragged.
-                (None, Some(second)) if !actions.drag => {
-                    let both = [button(Role::Accept), button(Role::Second)];
-                    say(&both, second.clone());
+                if let Some(x) = x {
+                    say(&[button(Role::Second)], x);
                 }
-                (None, Some(second)) => say(&[button(Role::Second)], second.clone()),
-                (None, None) => {}
             }
+        }
+        if let Some(actions) = actions {
             if let Some(options) = &actions.options {
                 say(&[button(Role::Options)], options.clone());
             }
-            if actions.drag {
+            if actions.drag && !actions.lifts() {
                 let both = [button(Role::Accept), Symbol::DPad(None)];
                 say(&both, "Hold to pick up".into());
             }
@@ -291,14 +322,26 @@ impl Scene<'_> {
         if keyboard {
             say(&[button(Role::Start)], "Done".into());
         }
+        // Preferences has its pages on the left on LB and RB, and its tabs at
+        // the bottom on LT and RT.
+        let (tabs, pages) = if self.window.is_some_and(|w| w.id == *ids::PREFERENCES) {
+            ("Pages", "Tabs")
+        } else {
+            ("Tabs", "Pages")
+        };
         if self.traits.is_some_and(|t| t.has_tabs) {
             let both = [button(Role::Tab(-1)), button(Role::Tab(1))];
-            let label = if keyboard { "Move the cursor" } else { "Tabs" };
+            let label = if keyboard { "Move the cursor" } else { tabs };
             say(&both, label.into());
         }
         if self.traits.is_some_and(|t| t.has_pages) {
-            let both = [button(Role::Page(-1)), button(Role::Page(1))];
-            say(&both, "Pages".into());
+            let [left, right] = [button(Role::Page(-1)), button(Role::Page(1))];
+            if keyboard {
+                say(&[left], "Shift".into());
+                say(&[right], "Other keys".into());
+            } else {
+                say(&[left, right], pages.into());
+            }
         }
         if self.traits.is_some_and(|t| t.own_stick) {
             say(&[Symbol::RightStick], self.stick().into());
@@ -309,6 +352,22 @@ impl Scene<'_> {
             say(&[button(Role::FreePointer)], "Free pointer".into());
         }
         out
+    }
+
+    /// What A and X do now.
+    fn a_and_x(&self) -> (Option<Label>, Option<Label>) {
+        let of_window = self.traits.and_then(|t| t.second.clone());
+        let Some(actions) = self.target.map(|t| &t.actions) else {
+            return (None, of_window);
+        };
+        let second = actions.second.clone();
+        let a = if actions.lifts() {
+            Some("Pick up".into())
+        } else {
+            // On a target that only takes the right click, A does that.
+            actions.click.clone().or_else(|| second.clone())
+        };
+        (a, of_window.or(second))
     }
 
     /// What B does, in the order of `drive::back_step`.
@@ -450,6 +509,7 @@ struct Known<'w> {
     context: Res<'w, MenuContext>,
     settings: Res<'w, MenuFocusSettings>,
     symbols: Res<'w, PadSymbols>,
+    ring: Res<'w, WindowRing>,
 }
 
 impl Known<'_> {
@@ -457,12 +517,14 @@ impl Known<'_> {
         let id = self.focus.window();
         let window = id.and_then(|id| self.windows.get(id.as_str()));
         let of_window = |t: &&LiveTarget| Some(&t.key.window) == id;
+        let on_pad = self.focus.device() == MenuDevice::Pad;
         Scene {
             shown: self.focus.is_shown(),
             waits: self.focus.waits_for_start()
-                && self.focus.device() == MenuDevice::Pad
-                && !self.context.other_reader
+                && on_pad
+                && self.context.other_reader.is_none()
                 && self.windows.top().is_some_and(|w| !w.keeps_pad),
+            reader: self.context.other_reader.filter(|_| on_pad),
             carrying: self.pointer.is_carrying(),
             free: self.pointer.free().is_some(),
             typing: self.context.typing,
@@ -480,6 +542,10 @@ impl Known<'_> {
                     .iter()
                     .filter(of_window)
                     .any(|t| !t.is_shown()),
+            ring: self
+                .ring
+                .waits_for()
+                .filter(|_| self.settings.window_ring == WindowRingStyle::HoldAndRelease),
             symbols: *self.symbols,
         }
     }
@@ -498,8 +564,7 @@ impl Known<'_> {
     }
 }
 
-/// Shows what the buttons do. Without a game there is no bar, because the
-/// launcher's small window has no room for it.
+/// Shows what the buttons do.
 fn show_bar(
     mut commands: Commands,
     known: Known,
@@ -510,7 +575,7 @@ fn show_bar(
     mut bar: Local<Bar>,
 ) {
     let bar = &mut *bar;
-    let hints = if known.settings.hint_bar && screen.game.is_some() {
+    let hints = if known.settings.hint_bar {
         known.scene().hints()
     } else {
         Vec::new()
@@ -535,7 +600,11 @@ fn show_bar(
         .and_then(|w| known.targets.traits(w))
         .and_then(|t| t.page.clone());
     let place = window.map(|w| (w, page));
-    let spot = if place != bar.found_for {
+    let reader = known.context.other_reader;
+    let spot = if matches!(reader, Some(Reader::Conversation { .. })) {
+        bar.found_for = place;
+        Spot::BottomLeft
+    } else if place != bar.found_for {
         bar.found_for = place;
         Spot::Bottom
     } else {
@@ -576,9 +645,9 @@ fn draw_bar(
             flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            column_gap: px(16.0),
             row_gap: px(3.0),
-            padding: UiRect::axes(px(12.0), px(4.0)),
+            // With the margin of a hint, it is 12 pixels at each end.
+            padding: UiRect::axes(px(4.0), px(4.0)),
             border: UiRect::all(Val::Px(1.0)),
             border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
             ..default()
@@ -589,6 +658,7 @@ fn draw_bar(
     .with_children(|bar| {
         for hint in hints {
             bar.spawn(Node {
+                margin: UiRect::horizontal(px(8.0)),
                 align_items: AlignItems::Center,
                 column_gap: px(4.0),
                 ..default()
@@ -605,7 +675,23 @@ fn draw_bar(
                 ));
             });
         }
+        bar.spawn(spare_pixel());
     });
+}
+
+/// One pixel more for the bar. Bevy adds the lengths of the hints once for the
+/// bar's width and once more to see where a line has to break. The two sums
+/// are rounded differently, so about one bar in six was a hair too narrow for
+/// its own hints and got a second line. This node counts in the first sum only.
+fn spare_pixel() -> Node {
+    Node {
+        width: Val::Px(1.0),
+        min_width: Val::ZERO,
+        max_width: Val::Px(1.0),
+        flex_basis: Val::ZERO,
+        flex_grow: 1.0,
+        ..default()
+    }
 }
 
 // --- The list of options --------------------------------------------------
@@ -971,10 +1057,12 @@ fn draw_list(
 
 #[cfg(test)]
 mod tests {
+    use bevy::ui::UiGlobalTransform;
+
     use super::*;
+    use crate::flash::window_frame::pad_tests::drawn;
     use crate::menu_focus::Actions;
     use crate::menu_focus::Axis;
-    use input::PadButton as P;
 
     fn live(target: MenuTarget) -> LiveTarget {
         LiveTarget {
@@ -994,6 +1082,7 @@ mod tests {
         Scene {
             shown: true,
             waits: false,
+            reader: None,
             carrying: false,
             free: false,
             typing: false,
@@ -1001,6 +1090,7 @@ mod tests {
             target,
             traits: None,
             scrolls: false,
+            ring: None,
             symbols: PadSymbols::default(),
         }
     }
@@ -1010,6 +1100,7 @@ mod tests {
         let symbol = |s: &Symbol| match s {
             Symbol::Button(b) => symbols::name(Family::Xbox, *b).to_string(),
             Symbol::DPad(_) => "D-pad".to_string(),
+            Symbol::LeftStick => "Left stick".to_string(),
             Symbol::RightStick => "Stick".to_string(),
         };
         let text = |h: Hint| {
@@ -1026,11 +1117,38 @@ mod tests {
         let item = live(item.second("Sell").options("Options").drag());
         assert_eq!(
             texts(&scene(&bag, Some(&item))),
-            ["X Sell", "Y Options", "A+D-pad Hold to pick up", "B Close"]
+            ["A Pick up", "X Sell", "Y Options", "B Close"]
+        );
+        // An ability also has a click, so A has to be held to pick it up.
+        let ability = MenuTarget::new("bag", "ability").click("Use").drag();
+        assert_eq!(
+            texts(&scene(&bag, Some(&live(ability)))),
+            ["A Use", "A+D-pad Hold to pick up", "B Close"]
         );
         // Without the drag, A does what X does.
         let item = live(MenuTarget::new("bag", "slot").no_click().second("Repair"));
         assert_eq!(texts(&scene(&bag, Some(&item))), ["A+X Repair", "B Close"]);
+    }
+
+    #[test]
+    fn x_can_belong_to_the_whole_window() {
+        let window = OpenWindow::new(ids::LOOT);
+        let item = MenuTarget::new(ids::LOOT, "item").no_click().second("Take");
+        let item = live(item);
+        let traits = WindowTraits {
+            second: Some("Take all".into()),
+            ..default()
+        };
+        let mut scene = scene(&window, Some(&item));
+        assert_eq!(texts(&scene), ["A+X Take", "B Close"]);
+        scene.traits = Some(&traits);
+        assert_eq!(texts(&scene), ["A Take", "X Take all", "B Close"]);
+        let button = live(MenuTarget::new(ids::LOOT, "all").click("Take all"));
+        scene.target = Some(&button);
+        assert_eq!(texts(&scene), ["A+X Take all", "B Close"]);
+        // X works before the focus is on anything.
+        scene.target = None;
+        assert_eq!(texts(&scene)[0], "X Take all");
     }
 
     #[test]
@@ -1061,6 +1179,32 @@ mod tests {
         };
         scene.traits = Some(&own);
         assert_eq!(texts(&scene)[2..], ["Stick Turn the view"]);
+    }
+
+    #[test]
+    fn preferences_and_the_keyboard_have_their_own_words_for_the_shoulders() {
+        let window = OpenWindow::new(ids::PREFERENCES);
+        let traits = WindowTraits {
+            has_tabs: true,
+            has_pages: true,
+            ..default()
+        };
+        let mut preferences = scene(&window, None);
+        preferences.traits = Some(&traits);
+        assert_eq!(texts(&preferences)[1..3], ["LB+RB Pages", "LT+RT Tabs"]);
+
+        let window = OpenWindow::new("keyboard").layer(Layer::Keyboard);
+        let mut keyboard = scene(&window, None);
+        keyboard.traits = Some(&traits);
+        assert_eq!(
+            texts(&keyboard)[1..5],
+            [
+                "Menu Done",
+                "LB+RB Move the cursor",
+                "LT Shift",
+                "RT Other keys"
+            ]
+        );
     }
 
     #[test]
@@ -1111,12 +1255,49 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_and_a_new_binding_have_their_own_hints() {
+        let window = OpenWindow::new("prefs");
+        let mut scene = scene(&window, None);
+        // The focus is not shown while something else reads the gamepad.
+        scene.shown = false;
+        let mut of = |reader| {
+            scene.reader = Some(reader);
+            texts(&scene)
+        };
+        let mut talk = |replies, lit| of(Reader::Conversation { replies, lit });
+        let choose = "Left stick+D-pad Choose";
+        assert_eq!(talk(true, true), [choose, "A Say it", "B Leave"]);
+        // A does nothing yet.
+        assert_eq!(talk(true, false), [choose, "B Leave"]);
+        assert_eq!(talk(false, false), ["A Skip", "B Leave"]);
+        let start_leaves = true;
+        assert_eq!(of(Reader::Binding { start_leaves }), ["Menu Cancel"]);
+        let start_leaves = false;
+        assert!(of(Reader::Binding { start_leaves }).is_empty());
+        assert!(of(Reader::Screen).is_empty());
+
+        // The menus swap A and B, but a conversation does not.
+        scene.symbols.swap = true;
+        let (replies, lit) = (false, false);
+        scene.reader = Some(Reader::Conversation { replies, lit });
+        assert_eq!(texts(&scene), ["A Skip", "B Leave"]);
+    }
+
+    #[test]
     fn the_ring_and_the_maps_have_their_own_hints() {
         let ring = OpenWindow::new(RING_ID);
         assert_eq!(
             texts(&scene(&ring, None)),
             ["D-pad+Stick Choose", "A Open", "B Close"]
         );
+        for (lit, end) in [(true, "Let go to open"), (false, "Let go to close")] {
+            let held = Scene {
+                ring: Some((P::Start, lit)),
+                ..scene(&ring, None)
+            };
+            let end = format!("Menu {end}");
+            assert_eq!(texts(&held), ["D-pad+Stick Choose", &end, "B Close"]);
+        }
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
     }
@@ -1163,6 +1344,133 @@ mod tests {
             assert!(at.min.min_element() >= 0.0);
             assert!(at.max.x <= screen.x && at.max.y <= screen.y);
         }
+    }
+
+    /// The places of the hints and of the bar around them, for each bar.
+    fn laid_out(screen: UVec2, bars: &[(Vec<Hint>, Family, f32)]) -> Vec<(Rect, Vec<Rect>)> {
+        let fonts = Fonts {
+            font: None,
+            bold: None,
+        };
+        let mut rows = Vec::new();
+        let mut app = drawn(screen, |commands| {
+            for (hints, family, scale) in bars {
+                let row = commands
+                    .spawn(Spot::Bottom.node(BAR_GAP * scale))
+                    .with_children(|row| draw_bar(row, hints, *family, *scale, &fonts))
+                    .id();
+                rows.push(row);
+            }
+        });
+        let world = app.world_mut();
+        let mut nodes = world.query::<(&ComputedNode, &UiGlobalTransform)>();
+        let mut children = world.query::<&Children>();
+        let place = |world: &World, nodes: &QueryState<_>, id| {
+            let (node, at): (&ComputedNode, &UiGlobalTransform) =
+                nodes.get_manual(world, id).unwrap();
+            Rect::from_center_size(at.translation, node.size())
+        };
+        nodes.update_archetypes(world);
+        children.update_archetypes(world);
+        rows.iter()
+            .map(|row| {
+                let bar = children.get_manual(world, *row).unwrap()[0];
+                let hints = children.get_manual(world, bar).unwrap().iter();
+                let mut hints: Vec<Rect> = hints.map(|h| place(world, &nodes, h)).collect();
+                hints.pop();
+                (place(world, &nodes, bar), hints)
+            })
+            .collect()
+    }
+
+    /// Many bars of different lengths, for every family of symbols.
+    fn many_bars() -> Vec<(Vec<Hint>, Family, f32)> {
+        let hint = |symbols: &[Symbol], label: &'static str| Hint {
+            symbols: symbols.to_vec(),
+            label: label.into(),
+        };
+        let button = Symbol::Button;
+        let tabs = hint(&[button(P::LeftBumper), button(P::RightBumper)], "Tabs");
+        let pages = hint(&[button(P::LeftTrigger), button(P::RightTrigger)], "Pages");
+        let sets = [
+            vec![
+                hint(&[button(P::South)], "Open"),
+                hint(&[button(P::East)], "Close"),
+            ],
+            vec![
+                hint(&[button(P::West)], "Buy"),
+                hint(&[button(P::North)], "Options"),
+                hint(&[button(P::East)], "Close"),
+                tabs.clone(),
+                pages.clone(),
+            ],
+            vec![
+                hint(&[button(P::West)], "Equip"),
+                hint(&[button(P::North)], "Options"),
+                hint(&[button(P::South), Symbol::DPad(None)], "Hold to pick up"),
+                hint(&[button(P::East)], "Close"),
+                tabs,
+                pages,
+                hint(&[Symbol::RightStick], "Turn the view"),
+            ],
+        ];
+        let mut out = Vec::new();
+        for hints in sets {
+            for family in Family::ALL {
+                for step in 0..31 {
+                    out.push((hints.clone(), family, 0.9 + 0.02 * step as f32));
+                }
+            }
+        }
+        out
+    }
+
+    /// The hints of each line. A new line begins further left.
+    fn lines(hints: Vec<Rect>) -> Vec<Vec<Rect>> {
+        let mut out: Vec<Vec<Rect>> = Vec::new();
+        for hint in hints {
+            match out.last_mut() {
+                Some(line) if line[line.len() - 1].max.x < hint.min.x => line.push(hint),
+                _ => out.push(vec![hint]),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_bar_that_fits_the_screen_stays_on_one_line() {
+        let bars = many_bars();
+        let places = laid_out(UVec2::new(1920, 1080), &bars);
+        let mut broken = Vec::new();
+        for ((_, family, scale), (bar, hints)) in bars.iter().zip(places) {
+            assert!(bar.width() > 100.0 && bar.width() < 1800.0, "{bar:?}");
+            if lines(hints).len() > 1 {
+                broken.push((family, scale, bar.width()));
+            }
+        }
+        let (count, all) = (broken.len(), bars.len());
+        assert!(count == 0, "{count} of {all} break: {broken:?}");
+    }
+
+    #[test]
+    fn a_bar_that_is_too_long_breaks_and_stays_on_the_screen() {
+        let bars = many_bars();
+        let mut broke = 0;
+        for (bar, hints) in laid_out(UVec2::new(480, 800), &bars) {
+            assert!(bar.min.x >= 0.0 && bar.max.x <= 480.0, "{bar:?}");
+            let lines = lines(hints);
+            broke += usize::from(lines.len() > 1);
+            for line in lines {
+                let (first, last) = (line[0], line[line.len() - 1]);
+                assert!(bar.contains(first.min) && bar.contains(last.max));
+                let middle = (first.min.x + last.max.x) * 0.5;
+                assert!(
+                    (middle - bar.center().x).abs() <= 1.5,
+                    "{line:?} in {bar:?}"
+                );
+            }
+        }
+        assert!(broke > bars.len() / 4, "only {broke} break");
     }
 
     fn key() -> TargetKey {

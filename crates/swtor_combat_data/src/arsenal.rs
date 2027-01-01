@@ -985,6 +985,39 @@ pub fn player_kit_with_weapon(
     mainhand_weapon: Option<known::WeaponDamage>,
     area_id: Option<u64>,
 ) -> Kit {
+    player_kit_learned(
+        source,
+        tables,
+        keys,
+        kit,
+        discipline,
+        level,
+        combat_level,
+        utility_slots,
+        mainhand_weapon,
+        area_id,
+        None,
+    )
+}
+
+/// [`player_kit_with_weapon`] for a character who has learned their abilities
+/// up to the level `learned`. One the package puts at a higher level is left
+/// out, except the basic attack, which nobody is without. `None` hands over
+/// every ability at once.
+#[allow(clippy::too_many_arguments)]
+pub fn player_kit_learned(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    kit: ClassKit,
+    discipline: Option<&str>,
+    level: u8,
+    combat_level: u8,
+    utility_slots: Option<&[u8; 8]>,
+    mainhand_weapon: Option<known::WeaponDamage>,
+    area_id: Option<u64>,
+    learned: Option<u8>,
+) -> Kit {
     let mut out = Kit::default();
     let mut packages = vec![];
     let discipline_id = discipline.and_then(|key| {
@@ -1189,6 +1222,11 @@ pub fn player_kit_with_weapon(
     );
     read.sort_by_key(|(a, e)| (e.level.unwrap_or(0), a.name.clone()));
     let basic = basic_attack(read.iter().map(|(a, _)| a)).map(|a| a.name.clone());
+    if let Some(learned) = learned {
+        read.retain(|(a, e)| {
+            Some(&a.name) == basic.as_ref() || e.level.is_none_or(|l| l <= i64::from(learned))
+        });
+    }
     let interrupt = interrupt_of(read.iter().map(|(a, _)| a)).map(|a| a.name.clone());
     let (mut attacks, mut rests, mut combat_heals, mut other_defensives) =
         (vec![], vec![], vec![], vec![]);
@@ -2693,6 +2731,31 @@ mod tests {
         assert_eq!(own.bar, held.bar);
         let hit = |kit: &Kit| kit.abilities.iter().map(|(d, _)| d.damage).max();
         assert!(hit(&held) < hit(&own), "{:?} {:?}", hit(&held), hit(&own));
+
+        // Learned by level: only the abilities up to that level are there,
+        // each level adds to the one before, and the basic attack always is.
+        let learned = |top| {
+            player_kit_learned(
+                &src, &tables, &keys, knight, None, 20, 20, None, None, None, top,
+            )
+        };
+        let ids =
+            |kit: &Kit| -> Vec<AbilityId> { kit.abilities.iter().map(|(d, _)| d.id).collect() };
+        let young = learned(Some(5));
+        assert_eq!(young.basic, Some(basic_id));
+        assert!(ids(&young).contains(&heal1), "level 5");
+        assert!(!ids(&young).contains(&heal2), "level 6");
+        assert_eq!(young.interrupt, None, "level 18");
+        assert!(young.bar.iter().all(|id| ids(&young).contains(id)));
+        let mut before = 0;
+        for level in 0..=20 {
+            let now = learned(Some(level));
+            assert_eq!(now.bar.first().copied(), Some(basic_id), "level {level}");
+            assert!(ids(&now).len() >= before, "level {level}");
+            before = ids(&now).len();
+        }
+        assert_eq!(ids(&learned(Some(20))), ids(&kit));
+        assert_eq!(learned(None).bar, kit.bar);
     }
 
     fn effect_record_fields(actions: Vec<Value>) -> Fields {

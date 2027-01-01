@@ -258,11 +258,17 @@ impl Wheel {
     /// Passes `dt` seconds of real time. A stick at rest for
     /// [`STICK_REST_SECS`] puts the pointer back in the middle.
     pub fn tick(&mut self, dt: f32) {
+        self.tick_for(dt, STICK_REST_SECS);
+    }
+
+    /// Does the same as [`Wheel::tick`], but the stick has to be at rest for
+    /// `rest` seconds. With 0 the pointer goes back at once.
+    pub fn tick_for(&mut self, dt: f32, rest: f32) {
         if !self.open || !self.by_stick || self.pushed {
             return;
         }
         self.rested += dt;
-        if self.rested >= STICK_REST_SECS {
+        if self.rested >= rest {
             self.by_stick = false;
             self.pointer = [0.0; 2];
             self.aim();
@@ -708,6 +714,15 @@ mod tests {
         w.tick(STICK_REST_SECS / 2.0);
         assert_eq!(w.lit, Some(1));
         w.tick(STICK_REST_SECS);
+        assert_eq!((w.lit, w.pointer), (None, [0.0; 2]));
+        // Another caller can choose the time, also none at all.
+        w.stick(0.6, 0.0);
+        w.stick(0.0, 0.0);
+        w.tick_for(STICK_REST_SECS, STICK_REST_SECS * 2.0);
+        assert_eq!(w.lit, Some(1));
+        w.stick(0.6, 0.0);
+        w.stick(0.0, 0.0);
+        w.tick_for(0.001, 0.0);
         assert_eq!((w.lit, w.pointer), (None, [0.0; 2]));
         // A stick at rest leaves the mouse's pointer alone.
         point_to(&mut w, 180.0, 0.12);

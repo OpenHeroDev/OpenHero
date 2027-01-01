@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::menu_focus::symbols::{self, Family};
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
@@ -144,13 +145,16 @@ pub(crate) enum KeyBindCategory {
     CombatQuickbar,
     MovementCamera,
     TargetingInterface,
+    /// The windows of the interface, all that the menu bar opens.
+    Menus,
 }
 
 impl KeyBindCategory {
-    pub(crate) const ALL: [Self; 3] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::CombatQuickbar,
         Self::MovementCamera,
         Self::TargetingInterface,
+        Self::Menus,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -158,6 +162,7 @@ impl KeyBindCategory {
             Self::CombatQuickbar => "COMBAT & QUICKBAR",
             Self::MovementCamera => "MOVEMENT & CAMERA",
             Self::TargetingInterface => "TARGETING & INTERFACE",
+            Self::Menus => "MENUS & WINDOWS",
         }
     }
 }
@@ -537,6 +542,9 @@ impl PreferencesDraft {
                 self.draft.pad_profile.invert_y = def_pad.invert_y;
             }
             SidebarItem::Game(GameCategory::UserInterface) => {
+                let def_gp = Gameplay::default();
+                self.draft.gameplay.reply_highlight = def_gp.reply_highlight;
+                self.draft.gameplay.reply_signs = def_gp.reply_signs;
                 self.draft.hud_profile = 0;
                 self.draft.hud_scale = 1.0;
                 self.draft.flytext_enabled = true;
@@ -640,9 +648,9 @@ impl PreferencesDraft {
                 gp.random_flurry = def.random_flurry;
                 gp.bolt_jolts = def.bolt_jolts;
                 gp.round_bolts = def.round_bolts;
-                gp.weapon_damage = def.weapon_damage;
-                gp.power_damage = def.power_damage;
-                gp.enemy_damage = def.enemy_damage;
+                if !self.at_select {
+                    gp.set_rules(def.rules());
+                }
                 gp.ability_wheel = def.ability_wheel;
                 gp.ability_wheel_slow = def.ability_wheel_slow;
             }
@@ -728,6 +736,7 @@ impl PreferencesDraft {
         gp.utilities = live.utilities;
         gp.god_mode = live.god_mode;
         gp.autoplay = live.autoplay;
+        gp.set_rules(live.rules());
         self.original.player_model = game.menu.player;
         self.draft.player_model = game.menu.player;
     }
@@ -779,6 +788,15 @@ impl PreferencesDraft {
             self.draft.gameplay.loadout = game.menu.gameplay.loadout;
             self.draft.gameplay.discipline = game.menu.gameplay.discipline;
             self.draft.gameplay.utilities = game.menu.gameplay.utilities;
+        } else if self.draft.gameplay.abilities_by_level != gameplay_before.abilities_by_level {
+            // The kit is put on again, with fewer or more abilities.
+            if let Some(reason) = super::super::commands::kit_locked(game) {
+                super::super::commands::warn_player(overlay, reason);
+                game.menu.gameplay.abilities_by_level = gameplay_before.abilities_by_level;
+                self.draft.gameplay.abilities_by_level = gameplay_before.abilities_by_level;
+            } else {
+                commands.insert_resource(crate::LoadoutRequest);
+            }
         }
 
         // The action style's switches reach the simulation here.
@@ -795,6 +813,9 @@ impl PreferencesDraft {
         }
         if game.menu.gameplay != gameplay_before {
             crate::config::save_gameplay(game);
+        }
+        if game.menu.gameplay.rules() != gameplay_before.rules() {
+            crate::charselect::save_loadouts(game);
         }
 
         if self.draft.require_class_trainer != self.original.require_class_trainer {
@@ -1007,27 +1028,35 @@ const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
     kb_row("Target Self", Action::TargetSelf),
     kb_row("Swap Focus Target", Action::FocusTarget),
     kb_row("Clear Target", Action::ClearTarget),
-    kb_row("Game Menu", Action::Menu),
-    kb_row("World Map", Action::Map),
-    kb_row("Inventory", Action::Inventory),
     kb_row("Hide / Show HUD", Action::ToggleHud),
-    kb_row("Character Sheet", Action::CharacterSheet),
-    kb_row("Abilities", Action::Abilities),
-    kb_row("Mission Log", Action::MissionLog),
-    kb_row("Companions", Action::Companions),
-    kb_row("Mail", Action::Mail),
-    kb_row("Codex", Action::Codex),
-    kb_row("Collections", Action::Collections),
-    kb_row("Crew Skills", Action::CrewSkills),
-    kb_row("Preferences", Action::Preferences),
-    kb_row("Window Ring", Action::WindowRing),
 ];
+
+/// Every window that a key or a button opens, in the order of the menu bar, and
+/// the ring of windows.
+fn menu_rows() -> &'static [KeyBindRowDef] {
+    static ROWS: std::sync::OnceLock<Vec<KeyBindRowDef>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut rows = vec![
+            kb_row("Game Menu", Action::Menu),
+            kb_row("Inventory", Action::Inventory),
+            kb_row("World Map", Action::Map),
+            kb_row("Window Ring", Action::WindowRing),
+        ];
+        rows.extend(
+            input::Window::ALL
+                .iter()
+                .map(|(window, _, label)| kb_row(label, Action::Window(*window))),
+        );
+        rows
+    })
+}
 
 pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {
     match cat {
         KeyBindCategory::CombatQuickbar => COMBAT_QUICKBAR_ROWS,
         KeyBindCategory::MovementCamera => MOVEMENT_CAMERA_ROWS,
         KeyBindCategory::TargetingInterface => TARGETING_INTERFACE_ROWS,
+        KeyBindCategory::Menus => menu_rows(),
     }
 }
 
@@ -1080,7 +1109,7 @@ pub(crate) fn action_slots(profile: &Profile, action: Action) -> [Option<Binding
 
 fn format_key_name(raw: &str) -> String {
     let mut parts = Vec::new();
-    let mut rest = raw;
+    let mut rest = raw.strip_prefix(input::ALSO).unwrap_or(raw);
     while let Some((prefix, tail)) = rest.split_once('+') {
         parts.push(prefix.to_ascii_uppercase());
         rest = tail;
@@ -1109,18 +1138,33 @@ fn format_key_name(raw: &str) -> String {
     parts.join(" + ")
 }
 
-/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill.
+/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill. A button has
+/// the name that is on the gamepad in use.
 pub(crate) fn format_binding(b: &Binding) -> String {
+    format_binding_on(symbols::family_in_words(), b)
+}
+
+fn format_binding_on(family: Family, b: &Binding) -> String {
+    let name = |button| match &*symbols::name(family, button) {
+        // Between two names these would look like the sign that joins them.
+        "+" => "PLUS".to_string(),
+        "-" => "MINUS".to_string(),
+        name => name.to_uppercase(),
+    };
     let mut out = String::new();
-    for (held, name) in [
-        (b.when.lt, "LT + "),
-        (b.when.rt, "RT + "),
-        (b.when.lb, "LB + "),
-        (b.when.rb, "RB + "),
+    for (held, button) in [
+        (b.when.lt, PadButton::LeftTrigger),
+        (b.when.rt, PadButton::RightTrigger),
+        (b.when.lb, PadButton::LeftBumper),
+        (b.when.rb, PadButton::RightBumper),
     ] {
         if held {
-            out.push_str(name);
+            out.push_str(&name(button));
+            out.push_str(" + ");
         }
+    }
+    if matches!(b.source, Source::PadHold(_)) {
+        out.insert_str(0, "HOLD ");
     }
     let src = match &b.source {
         Source::Key(k) => format_key_name(k),
@@ -1130,24 +1174,7 @@ pub(crate) fn format_binding(b: &Binding) -> String {
             2 => "MOUSE 3".to_string(),
             n => format!("MOUSE {}", n + 1),
         },
-        Source::Pad(pad) => match pad {
-            PadButton::South => "A / CROSS".to_string(),
-            PadButton::East => "B / CIRCLE".to_string(),
-            PadButton::West => "X / SQUARE".to_string(),
-            PadButton::North => "Y / TRIANGLE".to_string(),
-            PadButton::LeftBumper => "LB".to_string(),
-            PadButton::RightBumper => "RB".to_string(),
-            PadButton::LeftTrigger => "LT".to_string(),
-            PadButton::RightTrigger => "RT".to_string(),
-            PadButton::Select => "SELECT".to_string(),
-            PadButton::Start => "START".to_string(),
-            PadButton::LeftStick => "L-STICK".to_string(),
-            PadButton::RightStick => "R-STICK".to_string(),
-            PadButton::DPadUp => "D-UP".to_string(),
-            PadButton::DPadDown => "D-DOWN".to_string(),
-            PadButton::DPadLeft => "D-LEFT".to_string(),
-            PadButton::DPadRight => "D-RIGHT".to_string(),
-        },
+        Source::Pad(button) | Source::PadHold(button) => name(*button),
     };
     out.push_str(&src);
     out
@@ -1235,10 +1262,11 @@ pub(crate) fn capture_pad_binding(button: GamepadButton, when: Modifiers) -> Opt
     })
 }
 
-/// Whether the Start button leaves this capture. On the gamepad's Game Menu row
-/// it is bound instead, because that is the row it belongs to.
+/// Whether the Start button leaves this capture. On the gamepad's rows Game Menu
+/// and Window Ring it is bound instead, because those are what it does.
 pub(crate) fn start_cancels(capture: &KeyBindCapture) -> bool {
-    capture.profile == KeyBindProfileKind::KeyboardMouse || capture.action != Action::Menu
+    let own = [Action::Menu, Action::WindowRing].contains(&capture.action);
+    capture.profile == KeyBindProfileKind::KeyboardMouse || !own
 }
 
 /// Converts a gamepad press into a binding of `profile`. `held` is every
@@ -1271,6 +1299,7 @@ pub(crate) fn capture_pad_chord(
 
 /// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`.
 /// Returns a warning string if the key is reserved or overwrote another action.
+/// The ring of windows can share a gamepad button ([`Profile::put`]).
 pub(crate) fn assign_keybind(
     profile: &mut Profile,
     action: Action,
@@ -1283,23 +1312,28 @@ pub(crate) fn assign_keybind(
         return Some("Escape is reserved for closing menus.".to_string());
     }
 
-    let replaced = profile
-        .binds
-        .get(&new_binding)
-        .copied()
-        .filter(|&prev| prev != action);
-
     let existing = sorted_bindings_for_action(profile, action);
     if let Some(old_slot_binding) = existing.get(slot) {
         profile.binds.remove(old_slot_binding);
     }
-    profile.binds.insert(new_binding.clone(), action);
-
-    replaced.map(|prev| {
+    // A key that the player picks does that and nothing besides.
+    let besides = match &new_binding.source {
+        Source::Key(key) => profile.binds.remove(&Binding {
+            source: Source::Key(format!("{}{key}", input::ALSO)),
+            when: new_binding.when,
+        }),
+        _ => None,
+    };
+    let (new_binding, mut gone) = profile.put(new_binding, action);
+    if gone.is_empty() {
+        gone.extend(besides.filter(|prev| *prev != action));
+    }
+    let gone: Vec<String> = gone.into_iter().map(action_label).collect();
+    (!gone.is_empty()).then(|| {
         format!(
             "{} was unbound from {}.",
             format_binding(&new_binding),
-            action_label(prev)
+            gone.join(" and ")
         )
     })
 }
@@ -1640,6 +1674,45 @@ mod tests {
             d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
             assert_eq!(d.draft.gameplay.loadout, Gameplay::default().loadout);
             assert!(!d.draft.gameplay.god_mode);
+        });
+    }
+
+    #[test]
+    fn character_select_leaves_a_characters_difficulty_alone() {
+        use input::options::{Difficulty, Rules};
+        with_settings("select-rules", |_| {
+            let mut game = crate::config::new_game(false);
+            let hard = Rules::new(Difficulty::Hard, false);
+            game.menu.gameplay.set_rules(hard);
+            let mut d = draft_of(&game);
+            d.at_select = true;
+            let combat = SidebarItem::Feature(FeatureCategory::Combat);
+            d.reset_page(&combat, KeyBindProfileKind::KeyboardMouse);
+            assert_eq!(d.draft.gameplay.rules(), hard);
+            d.draft.gameplay.set_difficulty(Difficulty::Story);
+            d.keep_character(&game);
+            assert_eq!(d.draft.gameplay.rules(), hard);
+            // In the world the page belongs to the character being played.
+            d.at_select = false;
+            d.reset_page(&combat, KeyBindProfileKind::KeyboardMouse);
+            assert_eq!(d.draft.gameplay.rules(), Rules::default());
+        });
+    }
+
+    #[test]
+    fn the_replies_settings_belong_to_the_user_interface_page() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        with_settings("reply-settings", |_| {
+            let mut d = draft_of(&crate::config::new_game(false));
+            let (highlight, signs) = (BoolId::ReplyHighlight, BoolId::ReplySigns);
+            // The player has to ask for the gold words. SWTOR's signs are there.
+            assert!(!get_bool(&d.draft, &highlight) && get_bool(&d.draft, &signs));
+            toggle_bool(&mut d.draft, &highlight);
+            toggle_bool(&mut d.draft, &signs);
+            assert!(d.draft.gameplay.reply_highlight && !d.draft.gameplay.reply_signs);
+            let page = SidebarItem::Game(GameCategory::UserInterface);
+            d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+            assert!(!get_bool(&d.draft, &highlight) && get_bool(&d.draft, &signs));
         });
     }
 
@@ -2088,7 +2161,12 @@ mod tests {
         let caught = capture_pad_chord(&pad, GamepadButton::West, held).unwrap();
         // The left trigger blocks here, so it is no modifier.
         assert_eq!(caught.when, Modifiers::RB);
-        assert_eq!(format_binding(&caught), "RB + X / SQUARE");
+        let on_xbox = |b: &Binding| format_binding_on(Family::Xbox, b);
+        assert_eq!(on_xbox(&caught), "RB + X");
+        assert_eq!(
+            format_binding_on(Family::PlayStation, &caught),
+            "R1 + SQUARE"
+        );
         // A bumper alone waits for the button that goes with it.
         let alone = capture_pad_chord(&pad, GamepadButton::RightTrigger, Modifiers::RB);
         assert_eq!(alone, None);
@@ -2098,9 +2176,12 @@ mod tests {
             ..Modifiers::RB
         };
         let caught = capture_pad_chord(&pad, GamepadButton::RightTrigger, both).unwrap();
-        assert_eq!(format_binding(&caught), "LB + RB");
+        assert_eq!(on_xbox(&caught), "LB + RB");
         let caught = capture_pad_chord(&classic, GamepadButton::RightTrigger, Modifiers::RB);
-        assert_eq!(format_binding(&caught.unwrap()), "RB");
+        assert_eq!(on_xbox(&caught.unwrap()), "RB");
+        let start = capture_pad_chord(&classic, GamepadButton::Start, Modifiers::NONE).unwrap();
+        assert_eq!(on_xbox(&start), "MENU");
+        assert_eq!(format_binding_on(Family::Nintendo, &start), "PLUS");
     }
 
     #[test]
@@ -2171,6 +2252,13 @@ mod tests {
                 let (shown, names) = dropdown_options(&draft.draft, &DropdownId::MenuSymbols, None);
                 assert_eq!(names[shown], symbols.name());
             }
+            for (at, style) in opts::WindowRingStyle::ALL.into_iter().enumerate() {
+                let id = DropdownId::MenuWindowRing;
+                select_dropdown(&mut draft.draft, &id, at, None);
+                assert_eq!(draft.draft.gameplay.gamepad_menus.window_ring, style);
+                let (shown, names) = dropdown_options(&draft.draft, &id, None);
+                assert_eq!(names[shown], style.name());
+            }
             draft.recompute_dirty();
             assert!(draft.dirty);
 
@@ -2192,31 +2280,71 @@ mod tests {
 
     #[test]
     fn every_window_action_has_one_key_binding_row() {
-        let rows = keybind_rows(KeyBindCategory::TargetingInterface);
-        for action in [
-            Action::CharacterSheet,
-            Action::Abilities,
-            Action::MissionLog,
-            Action::Companions,
-            Action::Mail,
-            Action::Codex,
-            Action::Collections,
-            Action::CrewSkills,
-            Action::Preferences,
-            Action::WindowRing,
-        ] {
+        let rows: Vec<_> = KeyBindCategory::ALL
+            .into_iter()
+            .flat_map(keybind_rows)
+            .collect();
+        let windows = input::Window::ALL
+            .into_iter()
+            .map(|(window, ..)| Action::Window(window));
+        for action in windows.chain([Action::WindowRing]) {
             let mine: Vec<_> = rows.iter().filter(|r| r.kb_action == action).collect();
             assert_eq!(mine.len(), 1, "{action:?}");
             for style in CombatStyle::ALL {
                 for kind in KeyBindProfileKind::ALL {
                     assert_eq!(mine[0].action_for(kind, style), action);
                 }
-                // The player chooses the button, because no layout has one.
-                let (keys, pad) = opts::defaults(style);
-                assert!(!pad.has_action(action), "{style:?} {action:?}");
-                assert!(!keys.has_action(action), "{style:?} {action:?}");
+                // The player chooses the button of a window, because no layout
+                // has one. Only the ring has a button from the start.
+                let (_, pad) = opts::defaults(style);
+                let has = action == Action::WindowRing;
+                assert_eq!(pad.has_action(action), has, "{style:?} {action:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_ring_moves_to_the_hold_of_the_button_the_player_presses() {
+        let ring = Action::WindowRing;
+        let on = |button| capture_pad_binding(button, Modifiers::NONE).unwrap();
+        let on_xbox = |b: &Binding| format_binding_on(Family::Xbox, b);
+        let shown = |pad: &Profile, action| {
+            let slots = action_slots(pad, action);
+            slots.map(|b| b.as_ref().map_or(String::new(), on_xbox))
+        };
+        let (_, default) = opts::defaults(CombatStyle::Action);
+        let mut pad = default.clone();
+        assert_eq!(shown(&pad, ring), ["HOLD MENU", ""]);
+
+        // The camera stays on Select, so nothing was unbound.
+        let select = on(GamepadButton::Select);
+        assert_eq!(assign_keybind(&mut pad, ring, 0, select), None);
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);
+        assert_eq!(shown(&pad, Action::ToggleActionCamera)[0], "VIEW");
+        assert_eq!(shown(&pad, Action::Menu)[0], "MENU");
+
+        // Attacking takes the whole button, and the note names both actions.
+        let start = on(GamepadButton::Start);
+        assert_eq!(assign_keybind(&mut pad, ring, 1, start.clone()), None);
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", "HOLD MENU"]);
+        let note = assign_keybind(&mut pad, Action::Attack, 1, start);
+        let note = note.unwrap();
+        assert!(note.contains(" was unbound from Game Menu and Window Ring"));
+        assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);
+
+        let mut chord = on(GamepadButton::DPadRight);
+        chord.when = Modifiers::LB;
+        chord.source = chord.held().unwrap().source;
+        assert_eq!(on_xbox(&chord), "HOLD LB + D-PAD RIGHT");
+        assert_eq!(
+            format_binding_on(Family::PlayStation, &chord),
+            "HOLD L1 + D-PAD RIGHT"
+        );
+
+        for action in [Action::Attack, Action::Menu, ring] {
+            reset_action_to_default(&mut pad, &default, action);
+        }
+        assert_eq!(pad.binds, default.binds);
     }
 
     #[test]

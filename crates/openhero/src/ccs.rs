@@ -8,6 +8,8 @@
 //!
 //! What it offers is read from the install:
 //!
+//! - the difficulty and the way abilities are learned, which are OpenHero's
+//!   own and are kept with the character (`input::options::Rules`);
 //! - the game modes and the origins' lines and descriptions from the
 //!   creator's string table (`str/gui/charactercreate`), the origins' and
 //!   styles' names from `str/gui/classnames` and the styles' descriptions
@@ -30,6 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use bevy::prelude::*;
+use input::options::{Difficulty, Rules};
 use swtor_world::creator::{PARTS, Part, SPECIES, View};
 use swtor_world::pcs::{Draft, Sliders};
 
@@ -45,6 +48,10 @@ pub(crate) enum CcsStep {
     Origin = 3,
     Customize = 4,
 }
+
+/// Where the creator opens: the page with the difficulty and the way
+/// abilities are learned.
+const FIRST_STEP: CcsStep = CcsStep::GameMode;
 
 /// The genders (`CHR_GENDER_*`).
 pub(crate) const MALE: u32 = 1;
@@ -79,7 +86,7 @@ static SESSION: AtomicU32 = AtomicU32::new(0);
 /// Monotonically incremented whenever any observable field of [`CcsSnapshot`]
 /// changes, so `ccs_ui` only rebuilds or refreshes when needed.
 static REVISION: AtomicU64 = AtomicU64::new(1);
-static STEP: AtomicU8 = AtomicU8::new(CcsStep::Allegiance as u8);
+static STEP: AtomicU8 = AtomicU8::new(FIRST_STEP as u8);
 
 fn bump_revision() {
     REVISION.fetch_add(1, Ordering::Relaxed);
@@ -100,7 +107,7 @@ pub(crate) fn activate() {
     if let Ok(mut p) = PICKS.lock() {
         *p = None;
     }
-    STEP.store(CcsStep::Allegiance as u8, Ordering::Relaxed);
+    STEP.store(FIRST_STEP as u8, Ordering::Relaxed);
     if let Ok(mut a) = ACTIONS.lock() {
         a.clear();
     }
@@ -1069,6 +1076,8 @@ pub(crate) struct SliderInfo {
 pub(crate) struct CcsSnapshot {
     pub step: CcsStep,
     pub game_mode: u32,
+    pub difficulty: Difficulty,
+    pub abilities_by_level: bool,
     pub faction: u32,
     pub origin: usize,
     pub style: usize,
@@ -1092,6 +1101,8 @@ pub(crate) enum CcsAction {
     StepBack,
     Cancel,
     SetGameMode(u32),
+    SetDifficulty(Difficulty),
+    SetAbilitiesByLevel(bool),
     SetFaction(u32),
     SetOrigin(usize),
     SetStyle(usize),
@@ -1114,6 +1125,8 @@ pub(crate) enum CcsAction {
 struct Picks {
     step: CcsStep,
     mode: u32,
+    difficulty: Difficulty,
+    abilities_by_level: bool,
     faction: u32,
     origin: usize,
     style: usize,
@@ -1129,8 +1142,10 @@ struct Picks {
 impl Default for Picks {
     fn default() -> Self {
         Self {
-            step: CcsStep::Allegiance,
+            step: FIRST_STEP,
             mode: CAMPAIGN,
+            difficulty: Difficulty::Normal,
+            abilities_by_level: true,
             faction: REPUBLIC,
             origin: 0,
             style: 0,
@@ -1264,6 +1279,14 @@ pub(crate) fn push_action(action: CcsAction) {
                 with_picks(|p| p.mode = CAMPAIGN);
                 bump_revision();
             }
+        }
+        CcsAction::SetDifficulty(difficulty) => {
+            with_picks(|p| p.difficulty = *difficulty);
+            bump_revision();
+        }
+        CcsAction::SetAbilitiesByLevel(on) => {
+            with_picks(|p| p.abilities_by_level = *on);
+            bump_revision();
         }
         CcsAction::SetFaction(faction) => {
             if matches!(*faction, REPUBLIC | EMPIRE) {
@@ -1410,6 +1433,8 @@ pub(crate) fn snapshot() -> CcsSnapshot {
     CcsSnapshot {
         step: p.step,
         game_mode: p.mode,
+        difficulty: p.difficulty,
+        abilities_by_level: p.abilities_by_level,
         faction: p.faction,
         origin: p.origin,
         style: p.style,
@@ -1987,6 +2012,7 @@ pub(crate) fn act(
                     class,
                     STYLES[p.style].key,
                     p.mode,
+                    Rules::new(p.difficulty, p.abilities_by_level),
                     &look,
                 ) {
                     Ok(id) => {

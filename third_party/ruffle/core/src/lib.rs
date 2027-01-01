@@ -41,6 +41,7 @@ mod net_connection;
 mod orphan_manager;
 pub mod pixel_bender;
 mod player;
+pub mod reply_wheel;
 mod shared_object;
 pub mod shared_art;
 pub mod socket;
