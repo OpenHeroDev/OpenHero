@@ -848,6 +848,8 @@ pub struct ResolvedProjector {
     pub project_on_models_in_fx_only: bool,
     /// `_fxProjectOnCharacters`.
     pub project_on_characters: bool,
+    /// It paints the character the effect belongs to, such as a hologram.
+    pub project_on_caster: bool,
     pub project_on_objects: bool,
     pub project_on_heightmaps: bool,
     pub attach_target: AttachTarget,
@@ -3387,6 +3389,7 @@ where
             falloff_angle_stop: p.falloff_angle_stop.clone(),
             project_on_models_in_fx_only: p.project_on_models_in_fx_only,
             project_on_characters: p.project_on_characters,
+            project_on_caster: p.project_on_caster,
             project_on_objects: p.project_on_objects,
             project_on_heightmaps: p.project_on_heightmaps,
             attach_target,
