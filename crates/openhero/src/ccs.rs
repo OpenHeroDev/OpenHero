@@ -472,7 +472,7 @@ pub(crate) fn read_ahead(
     viewer::loaders::pool()
         .spawn(async move {
             let start = std::time::Instant::now();
-            crate::ccs_ui::cut_sprites_ahead(&install);
+            crate::flash::sheet_ui::small_pictures(&install);
             DATA.get_or_init(|| load(install, catalog));
             info!(
                 "perf: character creator read in {:.0} ms on a worker",

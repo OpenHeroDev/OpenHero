@@ -719,9 +719,8 @@ pub(super) fn update(
         return;
     };
     if state.sprites.is_none() {
-        state.sprites = Some(viewer_hud::uiart::load_sprites(
-            &install.0,
-            sheet_ui::SPRITES,
+        state.sprites = Some(viewer_hud::uiart::sprites(
+            sheet_ui::small_pictures(&install.0),
             &mut images,
         ));
     }

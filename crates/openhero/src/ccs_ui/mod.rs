@@ -33,7 +33,7 @@ use crate::menu_focus::{
 };
 
 pub(crate) use customize::update_customize;
-pub(crate) use icons::{CcsIconCache, cut_sprites_ahead};
+pub(crate) use icons::CcsIconCache;
 pub(crate) use sliders::update_sliders;
 
 /// Tracks the current Bevy character creation UI state across frames.
