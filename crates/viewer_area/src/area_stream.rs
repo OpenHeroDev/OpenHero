@@ -2571,11 +2571,38 @@ fn prefetched_parse(id: &str) -> Option<std::sync::Arc<swtor_world::areas::Parse
 
 /// The area's cover spots, when the worker found them for `id`. They are
 /// copied and not taken, because entering the same area again reuses this
-/// parse without running the worker.
+/// parse.
 fn prefetched_cover(id: &str) -> Option<Vec<sim::CoverPoint>> {
     let held = LIGHTING_PREFETCH.lock().ok()?;
     let held = held.as_ref().filter(|p| p.area_id == id)?;
     held.cover.clone()
+}
+
+/// How many areas [`start_lighting_prefetch`]'s workers are reading.
+static AREAS_BEING_READ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one read of an area for as long as it lives, so a read that stops
+/// half-way is no longer waited for.
+struct AreaRead;
+
+impl AreaRead {
+    fn begin() -> Self {
+        AREAS_BEING_READ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for AreaRead {
+    fn drop(&mut self) {
+        AREAS_BEING_READ.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether a worker still reads an area. The start-up work of an area waits
+/// for it, because it would otherwise read the area and decode the lighting
+/// textures a second time, in one frame.
+fn area_being_read() -> bool {
+    AREAS_BEING_READ.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
 /// The natural cover spots `parsed` places, as the simulation holds them.
@@ -2602,32 +2629,46 @@ fn prefetched_light(id: &str, kind: u8, name: &str) -> Option<LightDecode> {
 /// room's environment map, colour cube, ramps and cloud maps) on a worker
 /// while the loading screen waits for the catalog and the abilities, so
 /// `load_area_play` finds them ready: its frame was ~0.45 s.
+///
+/// This runs once for every loading. Loading the same area again keeps the
+/// parse, and only decodes the textures, which the loading before took.
 pub fn start_lighting_prefetch(
     load: Option<Res<AreaLoad>>,
     choice: Option<Res<AreaChoice>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
-    mut started: Local<Option<String>>,
+    mut started: Local<Option<(String, std::time::Instant)>>,
 ) {
-    let (Some(_), Some(choice), Some(install)) = (load, choice, shared_install) else {
+    let (Some(load), Some(choice), Some(install)) = (load, choice, shared_install) else {
         return;
     };
     let id = choice.id.trim().to_string();
-    if started.as_deref() == Some(id.as_str()) {
+    let this = (id.clone(), load.since);
+    if started.as_ref() == Some(&this) {
         return;
     }
-    *started = Some(id.clone());
-    if let Ok(mut held) = LIGHTING_PREFETCH.lock() {
-        *held = None;
-    }
+    *started = Some(this);
+    let known = LIGHTING_PREFETCH
+        .lock()
+        .ok()
+        .and_then(|mut held| held.take())
+        .filter(|held| held.area_id == id)
+        .and_then(|held| Some((held.parsed?, held.cover)));
     let install = install.0.clone();
-    bevy::tasks::AsyncComputeTaskPool::get()
+    let reading = AreaRead::begin();
+    viewer::loaders::pool()
         .spawn(async move {
+            let _reading = reading;
             let started = std::time::Instant::now();
-            let Ok(parsed) = swtor_world::areas::ParsedArea::read(&install, &id) else {
-                return;
+            let (parsed, cover) = match known {
+                Some(known) => known,
+                None => {
+                    let Ok(parsed) = swtor_world::areas::ParsedArea::read(&install, &id) else {
+                        return;
+                    };
+                    let cover = Some(cover_points_from(&parsed));
+                    (std::sync::Arc::new(parsed), cover)
+                }
             };
-            let parsed = std::sync::Arc::new(parsed);
-            let cover = Some(cover_points_from(&parsed));
             let profile = std::env::var("OPENHERO_LIGHT_PROFILE").ok();
             let mut wanted: Vec<swtor_world::lighting::Lighting> =
                 swtor_world::lighting::of_area_from(&parsed, profile.as_deref(), None)
@@ -3491,7 +3532,8 @@ pub fn run_area_startup(world: &mut bevy::ecs::world::World) {
     // the catalog is ready: with an install, wait for its answer.
     let (waiting_catalog, waiting_clips, waiting_arm, waiting_arm_ready) =
         (openhero_state::hooks().armory_wait_state)(world);
-    if waiting_catalog || waiting_clips || waiting_arm || waiting_arm_ready {
+    let waiting_area = area_being_read();
+    if waiting_catalog || waiting_clips || waiting_arm || waiting_arm_ready || waiting_area {
         if let Some(load) = world.get_resource::<AreaLoad>()
             && load.since.elapsed() >= std::time::Duration::from_secs(3)
         {
@@ -3502,12 +3544,13 @@ pub fn run_area_startup(world: &mut bevy::ecs::world::World) {
             {
                 *last = Some(std::time::Instant::now());
                 warn!(
-                    "loading screen waiting after {:.1}s: catalog={} clips={} arm={} arm_ready_missing={}",
+                    "loading screen waiting after {:.1}s: catalog={} clips={} arm={} arm_ready_missing={} area={}",
                     load.since.elapsed().as_secs_f32(),
                     waiting_catalog,
                     waiting_clips,
                     waiting_arm,
                     waiting_arm_ready,
+                    waiting_area,
                 );
             }
         }
@@ -16569,5 +16612,128 @@ mod med_center_tests {
         // Smaller authored skybox scales up to SKY_DEPTH.
         let up_scale = super::compute_sky_scale(100.0);
         assert!((up_scale - 70.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod area_read_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Both tests use what the workers share.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn made_up_area(id: &str) -> Arc<swtor_world::areas::ParsedArea> {
+        Arc::new(swtor_world::areas::ParsedArea {
+            area_id: id.into(),
+            area_bytes: vec![],
+            area: fmt_swtor::area::Area {
+                rooms: vec![],
+                assets: vec![],
+                paths: vec![],
+                name: id.into(),
+                id: 0,
+            },
+            rooms: vec![],
+            room_schemes: vec![],
+        })
+    }
+
+    fn wait_for_the_worker() {
+        let begun = Instant::now();
+        while area_being_read() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it never ends");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn every_loading_reads_its_area_once() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("openhero-area-read-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let mut app = App::new();
+        app.insert_resource(viewer::SharedInstall(install))
+            .add_systems(Update, start_lighting_prefetch);
+        let choose = |app: &mut App, id: &str| {
+            app.insert_resource(AreaChoice {
+                id: id.into(),
+                spawn: None,
+            })
+            .insert_resource(AreaLoad {
+                drawn: 0,
+                since: Instant::now(),
+            });
+        };
+        let parsed = made_up_area("made_up");
+        let hold_the_parse = || {
+            *LIGHTING_PREFETCH.lock().unwrap() = Some(LightingPrefetch {
+                area_id: "made_up".into(),
+                parsed: Some(parsed.clone()),
+                cover: Some(vec![]),
+                ..default()
+            });
+        };
+        let kept = || prefetched_parse("made_up").is_some_and(|p| Arc::ptr_eq(&p, &parsed));
+
+        // The area was loaded before, so its parse is there. Its lights were
+        // taken, and are read again.
+        hold_the_parse();
+        choose(&mut app, "made_up");
+        app.update();
+        wait_for_the_worker();
+        assert!(kept());
+        assert!(prefetched_fx_lights("made_up").is_some());
+        assert!(prefetched_zones("made_up").is_some());
+
+        // Nothing is read again while the same loading goes on.
+        app.update();
+        wait_for_the_worker();
+        assert!(prefetched_fx_lights("made_up").is_none());
+
+        // The next loading of the same area reads the lights again.
+        choose(&mut app, "made_up");
+        app.update();
+        wait_for_the_worker();
+        assert!(kept());
+        assert!(prefetched_fx_lights("made_up").is_some());
+
+        // Another area forgets this one. It is not in the install, so its
+        // read stops early, and nothing waits for it any more.
+        choose(&mut app, "another");
+        app.update();
+        wait_for_the_worker();
+        assert!(LIGHTING_PREFETCH.lock().unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_start_up_waits_until_the_area_is_read() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let drawn = viewer::drawn::DrawnFrames::default();
+        for _ in 0..LOADING_SCREEN_FRAMES {
+            drawn.add_one();
+        }
+        let mut world = World::new();
+        world.insert_resource(drawn);
+        world.insert_resource(bevy::diagnostic::FrameCount(7));
+        world.insert_resource(AreaLoad {
+            drawn: 0,
+            since: Instant::now(),
+        });
+        world.add_schedule(Schedule::new(AreaStartup));
+
+        let reading = AreaRead::begin();
+        run_area_startup(&mut world);
+        assert!(world.contains_resource::<AreaLoad>());
+        assert!(!world.contains_resource::<PendingAreaBuild>());
+
+        drop(reading);
+        run_area_startup(&mut world);
+        assert!(!world.contains_resource::<AreaLoad>());
+        assert!(world.contains_resource::<PendingAreaBuild>());
     }
 }

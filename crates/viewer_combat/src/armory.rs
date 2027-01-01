@@ -1205,19 +1205,17 @@ pub fn start_arm_build(
     let area = choice.map(|choice| choice.id.clone());
     follow_ability_setting(&game);
     info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
-    commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
-        async move {
-            prepare_arm(
-                install,
-                catalog,
-                loadout,
-                discipline,
-                Some(level),
-                area.as_deref(),
-                utilities,
-            )
-        },
-    )));
+    commands.insert_resource(ArmBuild(viewer::loaders::pool().spawn(async move {
+        prepare_arm(
+            install,
+            catalog,
+            loadout,
+            discipline,
+            Some(level),
+            area.as_deref(),
+            utilities,
+        )
+    })));
 }
 
 /// Hands [`ArmBuild`]'s answer to [`arm`].

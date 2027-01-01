@@ -164,7 +164,7 @@ pub fn start_spawner_walk(
     // The area's models and meshes, on a worker of their own.
     {
         let (parsed, catalog, install) = (parsed.clone(), catalog.clone(), install.clone());
-        let task = bevy::tasks::AsyncComputeTaskPool::get()
+        let task = viewer::loaders::pool()
             .spawn(async move { build_area_geometry(&parsed, &catalog, &install, sky) });
         commands.insert_resource(AreaGeometryBuild(task));
     }
@@ -172,7 +172,7 @@ pub fn start_spawner_walk(
         .as_deref()
         .map(|play| play.area.name.clone())
         .filter(|_| viewer_music::music_enabled());
-    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let started = std::time::Instant::now();
         let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
         let conversations = spawners
@@ -361,7 +361,7 @@ pub fn start_look_prefetch(
     arrival: Vec3,
 ) {
     let radius = npc_stream_radius() + 10.0;
-    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let started = std::time::Instant::now();
         let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
         let near: Vec<&viewer::model::Spawner> = spawners
@@ -827,5 +827,76 @@ mod tests {
             },
         );
         assert_eq!((a, b), (2, 2));
+    }
+
+    #[test]
+    fn an_area_loads_while_the_shared_threads_are_busy() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("openhero-busy-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+        let parsed = Arc::new(swtor_world::areas::ParsedArea {
+            area_id: "made_up".into(),
+            area_bytes: vec![],
+            area: fmt_swtor::area::Area {
+                rooms: vec![],
+                assets: vec![],
+                paths: vec![],
+                name: String::new(),
+                id: 0,
+            },
+            rooms: vec![],
+            room_schemes: vec![],
+        });
+
+        // Something else holds every shared thread.
+        let shared = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let (held, go_on) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let holding: Vec<_> = (0..shared.thread_num())
+            .map(|_| {
+                let (held, go_on) = (held.clone(), go_on.clone());
+                shared.spawn(async move {
+                    held.fetch_add(1, Ordering::SeqCst);
+                    while !go_on.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                })
+            })
+            .collect();
+        let begun = Instant::now();
+        while held.load(Ordering::SeqCst) < holding.len() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let mut app = App::new();
+        app.insert_resource(ParsedAreaCache(parsed))
+            .insert_resource(viewer::SharedCatalog(catalog))
+            .insert_resource(viewer::SharedInstall(install))
+            .add_systems(Startup, start_spawner_walk)
+            .add_systems(Update, (finish_spawner_walk, finish_area_geometry));
+        let begun = Instant::now();
+        let made = loop {
+            app.update();
+            let world = app.world();
+            if world.contains_resource::<SpawnerWalk>() && world.contains_resource::<AreaGeometry>()
+            {
+                break true;
+            }
+            if begun.elapsed() > Duration::from_secs(5) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        go_on.store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(made, "the area waits for a shared thread");
     }
 }

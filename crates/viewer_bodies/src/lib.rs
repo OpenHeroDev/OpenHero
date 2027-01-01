@@ -4371,16 +4371,16 @@ pub fn prefetch_body_sets(install: std::sync::Arc<tor_vfs::Install>, body_types:
     if body_types.is_empty() {
         return;
     }
-    let pool = bevy::tasks::AsyncComputeTaskPool::get();
     BODY_SETS_BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    pool.spawn(async move {
-        let _ = cached_clip_names(&install);
-        for body_type in body_types {
-            let _ = cached_body_set(&install, &body_type);
-        }
-        BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    })
-    .detach();
+    viewer::loaders::pool()
+        .spawn(async move {
+            let _ = cached_clip_names(&install);
+            for body_type in body_types {
+                let _ = cached_body_set(&install, &body_type);
+            }
+            BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .detach();
 }
 
 /// How many [`prefetch_body_sets`] builds are still running.
@@ -5119,7 +5119,7 @@ pub fn prefetch_cast_looks(
             .collect()
     };
     CAST_PREFETCH_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    bevy::tasks::AsyncComputeTaskPool::get()
+    viewer::loaders::pool()
         .spawn(async move {
             if !speakers.is_empty() {
                 records.extend(catalog.objects(&install, &speakers).names.into_values());

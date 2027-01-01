@@ -188,7 +188,7 @@ impl UiSounds {
 /// Starts reading the sound banks on a worker.
 pub(crate) fn start_ui_banks(mut commands: Commands, shared: Option<Res<viewer::SharedInstall>>) {
     let install = crate::armory::open_or_shared_install(&mut commands, shared.as_deref());
-    let task = AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let install = install.ok_or_else(|| "no game install found".to_string())?;
         SoundBanks::load_from_install(install)
     });

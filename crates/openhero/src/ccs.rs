@@ -469,7 +469,7 @@ pub(crate) fn read_ahead(
     };
     *asked = true;
     let (install, catalog) = (install.0.clone(), catalog.0.clone());
-    bevy::tasks::AsyncComputeTaskPool::get()
+    viewer::loaders::pool()
         .spawn(async move {
             let start = std::time::Instant::now();
             crate::ccs_ui::cut_sprites_ahead(&install);

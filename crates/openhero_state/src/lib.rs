@@ -623,7 +623,7 @@ pub struct CatalogBuild(
 );
 
 pub fn start_catalog_build(commands: &mut Commands, install: std::sync::Arc<tor_vfs::Install>) {
-    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let started = std::time::Instant::now();
         let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
             &install,
