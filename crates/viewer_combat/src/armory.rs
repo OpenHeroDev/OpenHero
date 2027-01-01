@@ -6658,6 +6658,73 @@ mod script_selection_tests {
         }
     }
 
+    /// What a raised guard shows for a blocked melee hit, from the install. The
+    /// action table has `Block` and `Parry` for each kind of lightsaber, and the
+    /// two differ in front. Bare hands have neither, and their folder still holds
+    /// parries. The parry clips mark the moment at which the weapons meet. Without
+    /// an install it does nothing.
+    #[test]
+    fn a_blocked_melee_hit_has_clips_for_every_weapon_that_can_block() {
+        use swtor_world::clipset::Weapon;
+        use viewer_bodies::action_anim::{BLOCK_CONTACT_SECS, find_block_clip};
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
+        for body in [
+            "bfanew", "bfbnew", "bfnnew", "bfsnew", "bmanew", "bmfnew", "bmnnew", "bmsnew",
+        ] {
+            let folder = format!("/resources/anim/humanoid/{body}");
+            let present: std::collections::BTreeSet<String> =
+                swtor_world::clips::library_clip_names(&install, &folder)
+                    .into_iter()
+                    .collect();
+            let library = swtor_world::clips::library(&install, &folder).unwrap();
+            let found = |action: &str, weapon: Weapon, bearing: f32| {
+                let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
+                swtor_combat_data::actions::resolve_action(
+                    &install,
+                    &folder,
+                    &table,
+                    action,
+                    &inputs,
+                    &mut |_| 0,
+                )
+                .map(|r| r.clip)
+                .ok()
+            };
+            for weapon in [Weapon::Saber, Weapon::DualSaber, Weapon::Staff] {
+                let tok = weapon.token();
+                let block = found("Block", weapon, 0.0).unwrap();
+                let parry = found("Parry", weapon, 0.0).unwrap();
+                assert_eq!(block, format!("cb_{tok}_block_high_right_1"), "{body}");
+                assert!(parry.starts_with(&format!("cb_{tok}_parry_high_right_")));
+                for (bearing, side) in [(90.0, "west"), (-90.0, "east")] {
+                    let clip = Some(format!("cb_{tok}_parry_{side}_right"));
+                    assert_eq!(found("Block", weapon, bearing), clip, "{body}");
+                    assert_eq!(found("Parry", weapon, bearing), clip, "{body}");
+                }
+                assert!(present.contains(&block) && present.contains(&parry));
+                // Every parry clip is 1.07 s long.
+                let hit = fmt_swtor::aam::RIGHT_WEAPON_HIT;
+                let at = library.event_start(&parry, hit).unwrap() * 1.07;
+                assert!((at - BLOCK_CONTACT_SECS).abs() < 0.05, "{parry}: {at}");
+            }
+            for action in ["Block", "Parry"] {
+                assert_eq!(found(action, Weapon::Unarmed, 0.0), None, "{body}");
+                for side in ["N", "E", "W"] {
+                    let clip = find_block_clip(&present, Weapon::Unarmed, action, side);
+                    assert!(clip.is_some(), "{body} {action} {side}");
+                }
+            }
+        }
+    }
+
     /// Resolves every target action named in the file `REACTION_LIST` (one
     /// per line) for eight weapons and four sides, and prints the actions
     /// whose walk stops at a node it cannot read or at a broken graph. Run by

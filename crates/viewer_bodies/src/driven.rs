@@ -825,7 +825,7 @@ pub enum Ask {
     SetCover(bool),
     /// Enters or exits stealth posture.
     SetStealth(bool),
-    /// Upper-body block/parry reaction on `Event::Blocked`. It follows the
+    /// The reaction on the raised guard to `Event::Blocked`. It follows the
     /// block rule.
     BlockReaction {
         by: EntityId,
@@ -1195,6 +1195,18 @@ fn is_defensive_reaction(action: &str) -> bool {
         || lower.contains("parry")
         || lower.contains("dodge")
 }
+
+/// Whether a reaction of this name plays on a raised guard.
+fn plays_on_guard(action: &str) -> bool {
+    ["Deflect", "Parry", "Block"]
+        .iter()
+        .any(|a| action.eq_ignore_ascii_case(a))
+}
+
+/// How long after a blocked blow the script of the attack does not add its own
+/// parry, in seconds. The scripts ask for it when the attack starts or when its
+/// swing lands (OpenHero's own).
+const SCRIPT_PARRY_SECS: f32 = 1.0;
 
 /// Asks a target's body to play a script's target action.
 pub fn push_target_action(action: TargetAction) {
@@ -2136,8 +2148,11 @@ pub struct Driven {
     id: u32,
     /// The basic attack variant played last, so the next one differs.
     last_variant: Option<String>,
-    /// The deflection clip played last over the guard, so the next one differs.
-    last_deflection: Option<String>,
+    /// The reaction clip played last over the guard, so the next one differs.
+    last_guard_reaction: Option<String>,
+    /// The attacks this body has just blocked, and the seconds left in which
+    /// their scripts' own parry is not played as well.
+    blocked: Vec<(EntityId, play::AbilityId, f32)>,
     /// The last line `OPENHERO_DRIVER_LOG=1` printed for this body.
     logged: Option<String>,
     /// When the blow of the last ability's clip lands, in seconds from the
@@ -2385,7 +2400,8 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
-            last_deflection: None,
+            last_guard_reaction: None,
+            blocked: Vec::new(),
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -2442,7 +2458,8 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
-            last_deflection: None,
+            last_guard_reaction: None,
+            blocked: Vec::new(),
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -2638,33 +2655,9 @@ impl Driven {
                 Ask::Stagger => Request::Stagger,
                 Ask::SetCover(on) => Request::SetCover(on),
                 Ask::SetStealth(on) => Request::SetStealth(on),
-                Ask::BlockReaction {
-                    by,
-                    ability,
-                    perfect,
-                } => {
-                    if self.action.rules().block {
-                        let action_name = if perfect { "Parry" } else { "OverlayBlock" };
-                        let ta = TargetAction {
-                            who: EntityId(self.id),
-                            by,
-                            ability,
-                            action: action_name.to_string(),
-                            overlay: true,
-                        };
-                        let bearing = self.target_bearing.unwrap_or(0.0);
-                        if self.react(&ta, bearing, bank, install, set).is_none()
-                            && let Some(clip) = crate::action_anim::find_guard_clip(
-                                &present,
-                                &self.sets,
-                                self.driver.weapon,
-                            )
-                        {
-                            self.overlay = Some((clip, 0.0, 0.25));
-                        }
-                    }
-                    return;
-                }
+                // It needs the attacker's side, so `animate_skinned_bodies` gives
+                // it to [`Self::turn_bolt`] or [`Self::block_hit`].
+                Ask::BlockReaction { .. } => return,
                 Ask::RollDodge { dir, duration_secs } => {
                     let roll_dir = self
                         .roll_dir
@@ -3159,66 +3152,21 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) -> Option<String> {
-        self.react_from(action, bearing, 0.0, bank, install, set)
-    }
-
-    /// Turns a blocked bolt of `ability` aside as it arrives. Most attack scripts
-    /// have already asked for a `Deflect` just before, and that movement then goes
-    /// on. A script without one, and a bolt of OpenHero's own, get the deflection
-    /// here, from the moment at which the blade meets the bolt. Answers the clip
-    /// that shows, or `None` when the body has none.
-    #[allow(clippy::too_many_arguments)]
-    pub fn turn_bolt(
-        &mut self,
-        by: EntityId,
-        ability: play::AbilityId,
-        bearing: f32,
-        bank: &mut ClipBank,
-        install: &tor_vfs::Install,
-        set: &AnimationSet,
-    ) -> Option<String> {
-        // The player let go of the block while the bolt flew. The script's own
-        // deflection then plays as an overlay.
-        if !self.action.guards()
-            && let Some((clip, ..)) = &self.overlay
-            && clip.contains("_deflect_")
-        {
-            return Some(clip.clone());
-        }
-        let action = TargetAction {
-            who: EntityId(self.id),
-            by,
-            ability,
-            action: "Deflect".into(),
-            overlay: true,
-        };
-        let into = crate::action_anim::DEFLECT_CONTACT_SECS;
-        self.react_from(&action, bearing, into, bank, install, set)
-    }
-
-    /// [`Self::react`], where a deflection over the guard starts `into` seconds
-    /// into its clip.
-    #[allow(clippy::too_many_arguments)]
-    fn react_from(
-        &mut self,
-        action: &TargetAction,
-        bearing: f32,
-        into: f32,
-        bank: &mut ClipBank,
-        install: &tor_vfs::Install,
-        set: &AnimationSet,
-    ) -> Option<String> {
         if self.driver.dead() {
             return None;
         }
-        // The raised guard lies over the overlay, so a deflection plays on the
-        // guard itself.
-        let on_guard = self.action.guards() && action.action.eq_ignore_ascii_case("Deflect");
-        if on_guard && self.action.deflection_covers(into) {
-            return self.action.deflection.as_ref().map(|d| d.now.clip.clone());
+        // The raised guard lies over the overlay, so a defence plays on the guard
+        // itself. A blocked attack has its own reaction, and its script's parry
+        // would be a second one.
+        if self.action.guards() && plays_on_guard(&action.action) {
+            let blocked =
+                |b: &(EntityId, play::AbilityId, f32)| b.0 == action.by && b.1 == action.ability;
+            if !action.action.eq_ignore_ascii_case("Deflect") && self.blocked.iter().any(blocked) {
+                return None;
+            }
+            return self.react_on_guard(&action.action, bearing, false, 1.0, bank, install, set);
         }
         if self.id == viewer::PLAYER.0
-            && !on_guard
             && is_defensive_reaction(&action.action)
             && (self.driver.swinging()
                 || self.activating
@@ -3226,33 +3174,10 @@ impl Driven {
         {
             return None;
         }
-        let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
-        else {
-            return None;
-        };
+        let (table, _) = (set.actions.as_deref()?, set.anim_path.as_deref()?);
         // Into the fight first, with the draw clip's length known.
         self.ask(Ask::Fight, bank, install, set);
-        let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
-        let found = {
-            let mut pick = weighted_pick(&mut self.seed);
-            swtor_combat_data::actions::resolve_action(
-                install,
-                anim_path,
-                table,
-                &action.action,
-                &inputs,
-                &mut pick,
-            )
-        };
-        let resolved = match found {
-            Ok(r) => r,
-            Err(e) => {
-                if driver_log_enabled() {
-                    eprintln!("react: #{} {}: {e}", self.id, action.action);
-                }
-                return None;
-            }
-        };
+        let resolved = self.resolve_reaction(&action.action, bearing, install, set)?;
         let folder = set.folder.as_str();
         let skeleton = &set.skeleton;
         let length = bank.length(install, folder, skeleton, &resolved.clip)?;
@@ -3272,19 +3197,6 @@ impl Driven {
                 resolved.network.as_deref().unwrap_or("table clip"),
                 action.by.0
             );
-        }
-        if on_guard {
-            let present = bank.folder_clips(install, folder);
-            let (clip, length) = vary(
-                resolved.clip,
-                length,
-                &present,
-                &mut |name: &str| bank.length(install, folder, skeleton, name),
-                &mut self.seed,
-                &mut self.last_deflection,
-            );
-            self.action.start_deflection(clip.clone(), length, into);
-            return Some(clip);
         }
         // A reaction the script plays as an overlay, such as a parry or a
         // dodge, plays on top of the body's own swing, so a body that is
@@ -3308,6 +3220,174 @@ impl Driven {
         };
         self.driver.request(request, &self.sets, &none);
         Some(resolved.clip)
+    }
+
+    /// The clip that `action` plays for an attacker at `bearing`, from the body's
+    /// own action table and networks.
+    fn resolve_reaction(
+        &mut self,
+        action: &str,
+        bearing: f32,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<swtor_combat_data::actions::ResolvedAction> {
+        let (table, anim_path) = (set.actions.as_deref()?, set.anim_path.as_deref()?);
+        let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
+        let found = {
+            let mut pick = weighted_pick(&mut self.seed);
+            swtor_combat_data::actions::resolve_action(
+                install, anim_path, table, action, &inputs, &mut pick,
+            )
+        };
+        if let Err(e) = &found
+            && driver_log_enabled()
+        {
+            eprintln!("react: #{} {action}: {e}", self.id);
+        }
+        found.ok()
+    }
+
+    /// Notes that this body blocked an attack, so the parry that the attack's own
+    /// script may ask for does not play as well.
+    pub fn note_block(&mut self, by: EntityId, ability: play::AbilityId) {
+        self.blocked.push((by, ability, SCRIPT_PARRY_SECS));
+    }
+
+    /// Turns a blocked bolt of `ability` aside as it arrives. Most attack scripts
+    /// have already asked for a `Deflect` just before, and that movement then goes
+    /// on. A script without one, and a bolt of OpenHero's own, get the deflection
+    /// here, from the moment at which the blade meets the bolt. Answers the clip
+    /// that shows, or `None` when the body has none.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_bolt(
+        &mut self,
+        by: EntityId,
+        ability: play::AbilityId,
+        bearing: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        if self.action.guards() {
+            return self.react_on_guard("Deflect", bearing, true, 1.0, bank, install, set);
+        }
+        // The player let go of the block while the bolt flew. The script's own
+        // deflection then plays as an overlay.
+        if let Some((clip, ..)) = &self.overlay
+            && clip.contains("_deflect_")
+        {
+            return Some(clip.clone());
+        }
+        let action = TargetAction {
+            who: EntityId(self.id),
+            by,
+            ability,
+            action: "Deflect".into(),
+            overlay: true,
+        };
+        self.react(&action, bearing, bank, install, set)
+    }
+
+    /// Shows a blocked blow on the raised guard: SWTOR's parry for a Perfect Block
+    /// and its block for any other. A blow that has `landed`, such as a shot that
+    /// waited for its bolt, shows from the moment of contact. Any other starts
+    /// early enough to meet the swing. Nothing plays once the guard is down.
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_hit(
+        &mut self,
+        perfect: bool,
+        landed: bool,
+        bearing: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        if !self.action.guards() || self.driver.stunned() {
+            return None;
+        }
+        let action = if perfect { "Parry" } else { "Block" };
+        let strength = if perfect || enemy_quadrant(bearing) == "N" {
+            1.0
+        } else {
+            crate::action_anim::SIDE_BLOCK_STRENGTH
+        };
+        self.react_on_guard(action, bearing, landed, strength, bank, install, set)
+    }
+
+    /// Plays a deflection, a block or a parry over the raised guard, from its
+    /// start or, for a blow that has `landed`, from its contact. A blow close to
+    /// the last one shares its movement. Answers the clip that shows.
+    #[allow(clippy::too_many_arguments)]
+    fn react_on_guard(
+        &mut self,
+        action: &str,
+        bearing: f32,
+        landed: bool,
+        strength: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        use crate::action_anim::{
+            BLOCK_CONTACT_SECS, DEFLECT_CONTACT_SECS, ReactionClip, find_block_clip,
+        };
+        if self.driver.dead() {
+            return None;
+        }
+        let deflects = action.eq_ignore_ascii_case("Deflect");
+        let usual = if deflects {
+            DEFLECT_CONTACT_SECS
+        } else {
+            BLOCK_CONTACT_SECS
+        };
+        if self
+            .action
+            .reaction_covers(if landed { 0.0 } else { usual })
+        {
+            return self.action.reaction.as_ref().map(|d| d.now.clip.clone());
+        }
+        // Into the fight first, with the draw clip's length known.
+        self.ask(Ask::Fight, bank, install, set);
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
+        let present = bank.folder_clips(install, folder);
+        let clip = match self.resolve_reaction(action, bearing, install, set) {
+            Some(found) => found.clip,
+            None if deflects => return None,
+            None => find_block_clip(
+                &present,
+                self.driver.weapon,
+                action,
+                enemy_quadrant(bearing),
+            )?,
+        };
+        let length = bank.length(install, folder, skeleton, &clip)?;
+        let (clip, length) = vary(
+            clip,
+            length,
+            &present,
+            &mut |name: &str| bank.length(install, folder, skeleton, name),
+            &mut self.seed,
+            &mut self.last_guard_reaction,
+        );
+        let contact = bank
+            .facts(install, folder, &clip)
+            .and_then(|f| f.strike)
+            .unwrap_or(usual);
+        if driver_log_enabled() {
+            eprintln!(
+                "guard: #{} plays {action} as {clip}, attacker at {bearing:.0} degrees",
+                self.id
+            );
+        }
+        self.action.start_reaction(ReactionClip {
+            clip: clip.clone(),
+            time: if landed { contact.min(length) } else { 0.0 },
+            contact,
+            length,
+            strength,
+        });
+        Some(clip)
     }
 
     /// Drains all discrete clip events crossed on the active full-body and
@@ -3497,6 +3577,10 @@ impl Driven {
             motion.turn_rate = -turn / dt;
         }
         self.last_facing = facing;
+        self.blocked.retain_mut(|(.., left)| {
+            *left -= dt;
+            *left > 0.0
+        });
         if let Some((_, time, length)) = self.overlay.as_mut() {
             *time += dt;
             if *time >= *length {
@@ -3964,7 +4048,9 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                         ability,
                         perfect,
                     },
-                    NOW,
+                    // The block starts ahead of the swing, so that the weapons
+                    // meet.
+                    Wait::Before(by, crate::action_anim::BLOCK_CONTACT_SECS),
                 ));
                 if perfect && perfect_staggered.contains(&by) {
                     let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
@@ -5299,6 +5385,118 @@ mod defeat_ragdoll_tests {
         driven.sets = Arc::new(Sets::from_clips(&names, Weapon::Rifle));
         bank.folders.insert("bfnnew".to_string(), Arc::new(names));
         (base, install, bank, driven)
+    }
+
+    /// A guarding body with a single lightsaber or none, whose folder holds the
+    /// block and parry clips of both.
+    fn guarding_body(
+        name: &str,
+        weapon: Weapon,
+    ) -> (Arc<AnimationSet>, Arc<tor_vfs::Install>, ClipBank, Driven) {
+        let base = empty_set();
+        let install = empty_install(name);
+        let mut bank = ClipBank::default();
+        let clips = [
+            ("cb_saber_block_high_right_1", 0.93, None),
+            ("cb_saber_block_high_right_2", 0.93, None),
+            ("cb_saber_parry_east_right", 1.07, Some(0.3)),
+            ("cb_saber_parry_high_right_1", 1.07, Some(0.3)),
+            ("cb_saber_parry_high_right_2", 1.07, Some(0.3)),
+            ("cb_unarmed_parry_high_right_1", 1.07, None),
+            ("cb_unarmed_parry_north_right_1", 1.07, None),
+        ];
+        let names: BTreeSet<String> = clips.iter().map(|(n, ..)| n.to_string()).collect();
+        bank.folders.insert("bfnnew".to_string(), Arc::new(names));
+        bank.facts.insert(
+            "bfnnew".to_string(),
+            clips
+                .iter()
+                .map(|&(n, length, strike)| (n.to_string(), Some(facts(length, strike, &[]))))
+                .collect(),
+        );
+        let mut d = Driven::new_for_test(&base, weapon, 7);
+        d.action.set_rules(sim::Rules::all_extras());
+        d.action.blocking = true;
+        for _ in 0..12 {
+            d.action.step(0.016);
+        }
+        (base, install, bank, d)
+    }
+
+    #[test]
+    fn a_perfect_block_parries_and_any_other_blocks() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_kinds", Weapon::Saber);
+        let mut hit = |d: &mut Driven, perfect, landed, bearing| {
+            d.action.reaction = None;
+            let clip = d.block_hit(perfect, landed, bearing, &mut bank, &install, &set);
+            let now = d.action.reaction.as_ref().map(|r| r.now.clone());
+            assert_eq!(clip, now.as_ref().map(|r| r.clip.clone()));
+            now.expect("a reaction")
+        };
+        let block = hit(&mut d, false, false, 0.0);
+        assert!(block.clip.starts_with("cb_saber_block_high_right_"));
+        assert_eq!((block.time, block.contact, block.strength), (0.0, 0.3, 1.0));
+        let parry = hit(&mut d, true, false, 0.0);
+        assert!(parry.clip.starts_with("cb_saber_parry_high_right_"));
+        // The next one is another clip, and a blow that has landed starts at its
+        // contact.
+        let next = hit(&mut d, true, true, 0.0);
+        assert_ne!(next.clip, parry.clip);
+        assert_eq!(next.time, 0.3);
+        // From the side both use one clip, and the plain block shows less of it.
+        let (plain, perfect) = (
+            hit(&mut d, false, false, -90.0),
+            hit(&mut d, true, false, -90.0),
+        );
+        assert_eq!(plain.clip, perfect.clip);
+        assert!(plain.strength < perfect.strength);
+        // No guard, no reaction.
+        d.action.reaction = None;
+        d.action.blocking = false;
+        let none = d.block_hit(true, false, 0.0, &mut bank, &install, &set);
+        assert!(none.is_none() && d.action.reaction.is_none() && d.overlay.is_none());
+    }
+
+    #[test]
+    fn bare_hands_block_over_the_guard_too() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_unarmed", Weapon::Unarmed);
+        let plain = d.block_hit(false, false, 0.0, &mut bank, &install, &set);
+        d.action.reaction = None;
+        let perfect = d.block_hit(true, false, 0.0, &mut bank, &install, &set);
+        assert_eq!(plain.as_deref(), Some("cb_unarmed_parry_north_right_1"));
+        assert_eq!(perfect.as_deref(), Some("cb_unarmed_parry_high_right_1"));
+    }
+
+    #[test]
+    fn a_blocked_attack_plays_one_reaction_and_not_its_scripts_parry_too() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_once", Weapon::Saber);
+        let (by, ability) = (EntityId(2), play::AbilityId(5));
+        let parry = |ability| TargetAction {
+            who: EntityId(7),
+            by,
+            ability,
+            action: "Parry".into(),
+            overlay: true,
+        };
+        d.note_block(by, ability);
+        // The script asks first, on the same frame.
+        let script = d.react(&parry(ability), 0.0, &mut bank, &install, &set);
+        assert!(script.is_none() && d.action.reaction.is_none() && d.overlay.is_none());
+        let block = d.block_hit(false, false, 0.0, &mut bank, &install, &set);
+        assert!(block.unwrap().contains("_block_"));
+        // It can also ask when the swing lands.
+        d.action.step(0.4);
+        d.react(&parry(ability), 0.0, &mut bank, &install, &set);
+        let shown = d.action.reaction.as_ref().unwrap();
+        assert!(shown.now.clip.contains("_block_"));
+        // A parry that is no block, such as a defence roll, shows on the guard.
+        d.action.step(0.4);
+        let other = d.react(&parry(play::AbilityId(6)), 0.0, &mut bank, &install, &set);
+        assert!(other.unwrap().contains("_parry_"));
+        assert!(d.overlay.is_none());
     }
 
     fn in_cover() -> CoverSeen {

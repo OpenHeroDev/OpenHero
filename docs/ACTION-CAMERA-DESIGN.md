@@ -73,8 +73,10 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 - A block lets 50% of the damage of a weapon attack through.
 - A block lets 65% of the damage of an instant single-target Force or tech attack through. It does nothing against Force and tech attacks with a cast time, against Force and tech area attacks, or against attacks on a patch of ground.
 - A lightsaber that blocks a blaster shot turns the bolt aside. The character plays the deflection that SWTOR's own Jedi and Sith use, which has separate movements for one lightsaber, two lightsabers and a double-bladed lightsaber. The bolt flies to the blade and bounces off it. The bounced bolt hurts nobody, and the block costs the same and lets the same damage through as any other blocked shot.
-- Bolts that arrive close together share one deflection. A later bolt starts the next deflection, which blends in over 0.1 seconds.
-- A blocked melee attack keeps its own block reaction.
+- A blocked melee attack plays a movement over the raised guard. An ordinary block plays SWTOR's block, and a Perfect Block plays SWTOR's parry. SWTOR has one clip for both when the attacker stands to the side, so an ordinary block shows that clip at 60% of its strength there. A character without a weapon uses the parries for bare hands.
+- The movement starts so that the weapons meet 0.3 seconds into it, when the attacker's swing lands. The parry that the attack's own script may ask for does not play as well.
+- Blows that arrive close together share one movement, whether they are bolts or melee attacks. A later blow starts the next movement, which blends in over 0.1 seconds.
+- The movement goes down with the guard when the player releases the button, bashes, is stunned or has the guard broken. It never delays any of these.
 - A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs nothing. It also builds 1 point for a class that uses Focus or Rage.
 - The time for a Perfect Block opens at most once a second, so tapping the block button quickly is not better than one well-timed block.
 - The character pays for at most one hit every 0.25 seconds, so a flurry does not empty the bar at once.

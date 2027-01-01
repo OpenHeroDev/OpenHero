@@ -8949,6 +8949,16 @@ pub fn animate_skinned_bodies(
         bank.set_install(a.install.clone());
         bank.drain_async(16);
     }
+    // The attacks that were blocked just now. Their reaction may wait, and their
+    // scripts can ask for a parry before it starts.
+    let blocked: Vec<_> = asks
+        .0
+        .iter()
+        .filter_map(|(who, ask, _)| match ask {
+            driven::Ask::BlockReaction { by, ability, .. } => Some((*who, *by, *ability)),
+            _ => None,
+        })
+        .collect();
     // Asks that wait (a blow's reaction until the swing lands) count down
     // here, and the ones that are due go to their bodies this frame.
     let asked = pending.due(std::mem::take(&mut asks.0), time.delta_secs());
@@ -9317,31 +9327,44 @@ pub fn animate_skinned_bodies(
                 .and_then(|u| struck.or(u.target))
                 .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(bearing_of);
+            // Whether the guard is up decides where a defence plays.
+            d.action.set_rules(game.world.rules);
+            if let Some(u) = id.and_then(|i| game.world.unit(i)) {
+                d.action.blocking = u.blocking;
+            }
+            for (_, by, ability) in blocked.iter().filter(|(who, ..)| Some(*who) == id) {
+                d.note_block(*by, *ability);
+            }
             for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);
             }
-            d.action.set_rules(game.world.rules);
             for (who, ask) in &asked {
                 if Some(*who) == id {
                     if let driven::Ask::RollDodge { dir, .. } = ask {
                         d.roll_dir = Some(action_anim::RollDir::from_sim_dir(*dir, my_fwd));
                     }
                     // A lightsaber that blocks a bolt turns it aside. Any other
-                    // block keeps its own reaction.
-                    if let driven::Ask::BlockReaction { by, ability, .. } = ask
-                        && game.world.rules.block
-                        && game.world.turns_bolt(*who, *ability)
-                        && d.turn_bolt(
-                            *by,
-                            *ability,
-                            bearing_of(*by).unwrap_or(0.0),
-                            &mut bank,
-                            install,
-                            &body.set,
-                        )
-                        .is_some()
+                    // blocked blow shows as a block or a parry.
+                    if let driven::Ask::BlockReaction {
+                        by,
+                        ability,
+                        perfect,
+                    } = ask
                     {
+                        let bearing = bearing_of(*by).unwrap_or(0.0);
+                        let turned = game.world.turns_bolt(*who, *ability)
+                            && d.turn_bolt(*by, *ability, bearing, &mut bank, install, &body.set)
+                                .is_some();
+                        if !turned {
+                            // A shot's reaction has waited for its bolt.
+                            let landed = fx::ability_launches_projectile(*ability)
+                                || game
+                                    .world
+                                    .ability(*ability)
+                                    .is_some_and(|def| def.attack == sim::resolve::Attack::Ranged);
+                            d.block_hit(*perfect, landed, bearing, &mut bank, install, &body.set);
+                        }
                         continue;
                     }
                     if let driven::Ask::Ability(ability_id) = ask
