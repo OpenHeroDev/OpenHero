@@ -27,7 +27,7 @@ pub use body::{
     Group, Joint, JointKind, JointPlan, Material, Node, Part, PartPlan, Plan, Rider, Shape,
     Skeleton, Solid, Template, Vertex, Way,
 };
-pub use world::{Id, Muscles, World};
+pub use world::{Id, Landing, Muscles, World};
 
 use glam::{Quat, Vec3};
 

@@ -3,7 +3,7 @@
 //!
 //! Adapted from KJK's `saber_marks` module (MIT, see
 //! `THIRD_PARTY_NOTICES.md`). No such effect was found in SWTOR, so its look is
-//! OpenHero's own, and the Lightsaber Effects page can turn it off.
+//! OpenHero's own, and the Lightsabers & Blasters page can turn it off.
 //!
 //! - Each frame, every lit blade is traced from its hilt to its tip against
 //!   the area's collision. A fast swing is traced at several places between

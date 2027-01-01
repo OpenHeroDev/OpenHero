@@ -261,6 +261,10 @@ pub struct NpcPatrol {
     pub owner_wait_secs: f32,
     pub owner_arrived: bool,
     pub owner_overdue_fired: bool,
+    /// The way the NPC turns once the route is done. One with such a way goes
+    /// to the exact spot, as a group's places can be little more than a metre
+    /// apart.
+    pub face: Option<Quat>,
 }
 
 impl NpcPatrol {
@@ -306,6 +310,7 @@ impl NpcPatrol {
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         }
     }
 
@@ -342,6 +347,7 @@ impl NpcPatrol {
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         }
     }
 
@@ -422,13 +428,19 @@ pub fn attach_npc_patrol(
 }
 
 /// Gives an NPC's body the idle its spawner, its room or its record names,
-/// with the effect and the weapon that go with it.
+/// with the effect and the weapon that go with it. The looks its record makes
+/// it always wear are read later, when the camera is near.
 pub fn attach_placed_idle(
     commands: &mut Commands,
     entity: Entity,
     spawner: &viewer::model::Spawner,
     (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
 ) {
+    if spawner.kind == viewer::model::SpawnerKind::Creature {
+        commands
+            .entity(entity)
+            .insert(viewer_bodies::idle_effects::StandingLook(spawner.clone()));
+    }
     let Some(idle) = catalog.idle_for_spawner(install, spawner) else {
         return;
     };
@@ -556,6 +568,16 @@ pub fn step_npc_patrols(
             || patrol.waypoints.is_empty()
         {
             loco.moving = false;
+            if patrol.finished
+                && let Some(face) = patrol.face
+            {
+                let turn = 1.0 - (-dt * 10.0).exp();
+                transform.rotation = transform.rotation.slerp(face, turn);
+                if transform.rotation.angle_between(face) < 0.02 {
+                    transform.rotation = face;
+                    patrol.face = None;
+                }
+            }
             continue;
         }
         let current_pos = area_to_bevy(patrol.motion.feet);
@@ -638,7 +660,12 @@ pub fn step_npc_patrols(
             other != entity
                 && (other_pos.x - goal.x).powi(2) + (other_pos.z - goal.z).powi(2) < 1.2 * 1.2
         });
-        let arrive_dist = if goal_occupied { 1.4 } else { 0.8 };
+        let player_at_goal = (origin.x - goal.x).hypot(origin.z - goal.z) < 1.2;
+        let arrive_dist = match (patrol.face.is_some(), goal_occupied) {
+            (true, _) if !player_at_goal => 0.1,
+            (true, _) | (false, true) => 1.4,
+            (false, false) => 0.8,
+        };
         if dist <= arrive_dist {
             let pause_secs = wp.pause_secs;
             let wp_script = patrol
@@ -706,8 +733,11 @@ pub fn step_npc_patrols(
                 }
             }
         };
+        // The others of a group stand close to one's own spot, so nobody gives
+        // way to them on the last steps to it.
+        let at_own_spot = patrol.face.is_some() && dist < 2.5;
         for &(other, other_pos) in positions.iter() {
-            if other != entity && (other_pos.y - current_pos.y).abs() < 2.0 {
+            if !at_own_spot && other != entity && (other_pos.y - current_pos.y).abs() < 2.0 {
                 check_avoid(&mut avoid, other_pos);
             }
         }
@@ -768,6 +798,33 @@ fn actor_matches_name(candidate: &str, needle: &str) -> bool {
             .is_some_and(|t| candidate.eq_ignore_ascii_case(t))
 }
 
+/// A body that a script can send somewhere, by its spawner and where that
+/// stands. One who can fight is moved by the fight alone.
+type ScriptedBody<'a> = (
+    Option<&'a viewer_bodies::NpcSpawner>,
+    Option<&'a move_points::NpcPlace>,
+    Has<viewer_bodies::Body>,
+);
+
+/// Whether a script's command for `needle` is for the body `label` names. The
+/// name of one placed character means its own body only.
+fn is_body_of(
+    label: &str,
+    (spawner, place, fights): (
+        Option<&viewer_bodies::NpcSpawner>,
+        Option<&move_points::NpcPlace>,
+        bool,
+    ),
+    needle: &str,
+) -> bool {
+    let (record, Some(wanted)) = crate::hydra_runner::owners::record_and_place(needle) else {
+        return actor_matches_name(label, needle);
+    };
+    !fights
+        && place.is_some_and(|place| place.0 == wanted)
+        && spawner.is_some_and(|spawner| spawner.0.eq_ignore_ascii_case(record))
+}
+
 fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
     let key = dest.trim().to_ascii_lowercase();
     if key.is_empty() {
@@ -784,12 +841,20 @@ fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
     {
         return Some(m.at);
     }
+    if let (record, Some(place)) = crate::hydra_runner::owners::record_and_place(dest)
+        && let Some(npc) = game
+            .npcs
+            .iter()
+            .find(|n| n.position == place && n.record.eq_ignore_ascii_case(record))
+    {
+        return Some(to_bevy(npc.stands_at()).to_array());
+    }
     if let Some(npc) = game
         .npcs
         .iter()
         .find(|n| actor_matches_name(&n.record, dest) || actor_matches_name(&n.name, dest))
     {
-        return Some(to_bevy(npc.position).to_array());
+        return Some(to_bevy(npc.stands_at()).to_array());
     }
     if let Some(item) = game
         .interactables
@@ -812,16 +877,16 @@ pub fn consume_hydra_movement_and_visibility(
     area_points: Option<Res<move_points::AreaMovePoints>>,
     movable: Query<move_points::Movable>,
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
-    mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
+    mut patrols: Query<(&mut NpcPatrol, &mut Transform, ScriptedBody)>,
     mut skinned: Query<
         (
             Entity,
-            &viewer_bodies::SkinnedBody,
             &mut Transform,
             &mut Visibility,
             Option<&Name>,
+            ScriptedBody,
         ),
-        Without<NpcPatrol>,
+        (With<viewer_bodies::SkinnedBody>, Without<NpcPatrol>),
     >,
     mut named_entities: Query<
         (&Name, &mut Visibility),
@@ -841,8 +906,8 @@ pub fn consume_hydra_movement_and_visibility(
                 };
                 let needle = target.as_deref().unwrap_or("");
                 let mut applied = false;
-                for (_, mut patrol, tf) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, tf, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         *patrol = NpcPatrol::single_destination(
                             patrol.spawner_fqn.clone(),
                             tf.translation.to_array(),
@@ -853,9 +918,9 @@ pub fn consume_hydra_movement_and_visibility(
                     }
                 }
                 if !applied {
-                    for (entity, _body, tf, _, name) in &skinned {
+                    for (entity, tf, _, name, body) in &skinned {
                         let label = name.map(|n| n.as_str()).unwrap_or("");
-                        let matches = needle.is_empty() || actor_matches_name(label, needle);
+                        let matches = needle.is_empty() || is_body_of(label, body, needle);
                         if matches {
                             commands.entity(entity).insert((
                                 NpcPatrol::single_destination(
@@ -894,8 +959,8 @@ pub fn consume_hydra_movement_and_visibility(
                         }
                     }
                 } else {
-                    for (_, patrol, mut tf) in &mut patrols {
-                        if actor_matches_name(&patrol.spawner_fqn, needle) {
+                    for (patrol, mut tf, body) in &mut patrols {
+                        if is_body_of(&patrol.spawner_fqn, body, needle) {
                             let dx = face_pos[0] - tf.translation.x;
                             let dz = face_pos[2] - tf.translation.z;
                             if dx * dx + dz * dz > 1e-4 {
@@ -903,8 +968,9 @@ pub fn consume_hydra_movement_and_visibility(
                             }
                         }
                     }
-                    for (_, _body, mut tf, _, name) in &mut skinned {
-                        if name.is_some_and(|n| actor_matches_name(n.as_str(), needle)) {
+                    for (_, mut tf, _, name, body) in &mut skinned {
+                        let label = name.map_or("", |n| n.as_str());
+                        if is_body_of(label, body, needle) {
                             let dx = face_pos[0] - tf.translation.x;
                             let dz = face_pos[2] - tf.translation.z;
                             if dx * dx + dz * dz > 1e-4 {
@@ -925,17 +991,16 @@ pub fn consume_hydra_movement_and_visibility(
                 };
                 let needle = target.as_deref().unwrap_or("");
                 let mut applied = false;
-                for (_, mut patrol, tf) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, tf, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         *patrol = NpcPatrol::from_route(&route, tf.translation.to_array());
                         applied = true;
                     }
                 }
                 if !applied {
-                    for (entity, _body, tf, _, name) in &skinned {
-                        if needle.is_empty()
-                            || name.is_some_and(|n| actor_matches_name(n.as_str(), needle))
-                        {
+                    for (entity, tf, _, name, body) in &skinned {
+                        let label = name.map_or("", |n| n.as_str());
+                        if needle.is_empty() || is_body_of(label, body, needle) {
                             commands.entity(entity).insert((
                                 NpcPatrol::from_route(&route, tf.translation.to_array()),
                                 viewer_bodies::NpcLocomotion::default(),
@@ -946,24 +1011,24 @@ pub fn consume_hydra_movement_and_visibility(
             }
             MovementCommand::PauseWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.paused = true;
                     }
                 }
             }
             MovementCommand::ResumeWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.paused = false;
                     }
                 }
             }
             MovementCommand::ClearWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.waypoints.clear();
                         patrol.finished = true;
                         patrol.paused = false;
@@ -976,10 +1041,13 @@ pub fn consume_hydra_movement_and_visibility(
                 near,
                 point,
             } => {
+                // One placed character goes to a point of its own.
+                let (record, place) =
+                    crate::hydra_runner::owners::record_and_place(target.as_deref().unwrap_or(""));
                 let request = move_points::ToPoint {
-                    target: target.as_deref().unwrap_or(""),
+                    target: record,
                     point: &point,
-                    near,
+                    near: place.map(|at| to_bevy(at).to_array()).or(near),
                 };
                 move_points::send_to_points(
                     &mut commands,
@@ -1010,7 +1078,7 @@ pub fn consume_hydra_movement_and_visibility(
                             npc.phased_out = !visible;
                         }
                     }
-                    for (_, _body, _, mut v, name) in &mut skinned {
+                    for (_, _, mut v, name, _) in &mut skinned {
                         if name.is_some_and(|n| actor_matches_name(n.as_str(), &target)) {
                             *v = vis;
                         }
@@ -3669,6 +3737,17 @@ fn is_placeable_room(room: &str) -> bool {
     room.starts_with(swtor_story::placeables::PLACEABLE_ROOM)
 }
 
+/// Whether something of `room` is in sight when `seen` are the rooms in sight.
+/// `None` stands for all of them. An object of every room, or of no known
+/// room, is always in sight.
+fn in_seen_room(room: &str, seen: Option<&std::collections::HashSet<String>>) -> bool {
+    seen.is_none_or(|seen| {
+        seen.contains(room)
+            || swtor_world::lighting::is_global_room(room)
+            || is_placeable_room(room)
+    })
+}
+
 /// A placeable's record and where its spawner stands, in centimetres. Every
 /// piece of one placed object shares it.
 fn placeable_spot(record: &str, at: [f32; 3]) -> (String, [i32; 3]) {
@@ -4203,7 +4282,18 @@ pub fn eval_spawner_client_visibility(
     cond_ctx: &swtor_combat_data::conditions::PlayerContext,
     cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
 ) -> Option<bool> {
-    let cid = remembered(cnd_id_cache, spawner_fqn, || {
+    let cid = spawner_condition(install, catalog, spawner_fqn, cnd_id_cache)?;
+    swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
+}
+
+/// The condition that says who can see what a spawner places, if it has one.
+pub fn spawner_condition(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    spawner_fqn: &str,
+    cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<u64> {
+    remembered(cnd_id_cache, spawner_fqn, || {
         let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
         fields.fields.iter().find_map(|f| {
             (f.id == 0x4000_0042_9b5d_2c09)
@@ -4213,23 +4303,22 @@ pub fn eval_spawner_client_visibility(
                 })
                 .flatten()
         })
-    })?;
-    swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
+    })
 }
 
-/// What the condition on the spawners of a rig says of the player:
+/// What the condition on the spawners of an object says of the player:
 /// `Some(false)` when every spawner that places the object is kept from them.
-/// The shuttles of both factions stand in one place this way. Only an object
-/// with a rig is asked about. The condition of other objects is not read yet.
-pub fn rig_client_visibility(
+/// The shuttles of both factions stand in one place this way. The speed boosts of
+/// the challenge characters are on most planets, and other characters never see
+/// them.
+pub fn object_client_visibility(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
-    meta: &swtor_story::placeables::PlaceableMeta,
     spawners: &[Vec<String>],
     cond_ctx: &swtor_combat_data::conditions::PlayerContext,
     cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
 ) -> Option<bool> {
-    if spawners.is_empty() || !meta.has_rig() {
+    if spawners.is_empty() {
         return None;
     }
     let kept_away = spawners.iter().all(|names| {
@@ -4262,6 +4351,12 @@ fn hide_at_spawn(
     if !never_seen {
         body.try_insert(HiddenAtSpawn);
     }
+}
+
+/// Whether a scene asked for the body of `spawner` and the area does not place
+/// it. Such a body waits under the floor until the scene puts it on its mark.
+fn waits_for_scene(spawner: &viewer::model::Spawner) -> bool {
+    spawner.path.is_empty() && spawner.fqn.starts_with("plc.")
 }
 
 /// Notes that the characters of a hidden `spawner` are out of sight. When a
@@ -4621,6 +4716,13 @@ pub fn show_area(
                 }
                 let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
                 info!("area exits: {}", exits.len());
+                game.object_scripts = infos
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, info)| {
+                        Some((FIRST_PLACEABLE_ID + i as u64, info.script.clone()?))
+                    })
+                    .collect();
                 game.interactables = infos
                     .into_iter()
                     .enumerate()
@@ -4988,10 +5090,9 @@ pub fn show_area(
                         area_id: &id,
                         record,
                         is_event_content: swtor_world::spawners::is_event_content(record),
-                        client_condition_result: rig_client_visibility(
+                        client_condition_result: object_client_visibility(
                             &install,
                             &catalog,
-                            meta,
                             spawners,
                             &pctx.cond_ctx,
                             &mut condition_ids.borrow_mut(),
@@ -5056,10 +5157,15 @@ pub fn show_area(
                             }
                             continue;
                         }
-                        // A mission can still take it away and bring it back.
-                        // One that no mission names stays as it is.
+                        // A mission or the condition of its spawner can still
+                        // take it away and bring it back. Any other stays as
+                        // it is.
                         let spawners = spawners_of(&p.record, p.spawner_position);
-                        if !rig && phase_of(&p.record, spawners).is_none() {
+                        let conditional = spawners.iter().filter_map(|s| s.first()).any(|name| {
+                            let ids = &mut condition_ids.borrow_mut();
+                            spawner_condition(&install, &catalog, name, ids).is_some()
+                        });
+                        if !rig && !conditional && phase_of(&p.record, spawners).is_none() {
                             continue;
                         }
                         let Some(pp) = phased_placeables.as_deref_mut() else {
@@ -5246,7 +5352,8 @@ pub fn show_area(
                         // What a mission can take away is drawn on its own. The
                         // leaves of a door and an object that is used up are
                         // already. So is every rig, because a scene can take
-                        // its place.
+                        // its place. An object the player can use glows, and a
+                        // model merged with others cannot.
                         let leaf = door
                             && matches!(
                                 p.role,
@@ -5257,7 +5364,12 @@ pub fn show_area(
                             && !gathered
                             && spot.is_none()
                             && !undrawn.contains(&placed_idx)
-                            && (p.rig || phase_of(&item.record, spawners).is_some())
+                            && (p.rig
+                                || phase_of(&item.record, spawners).is_some()
+                                || (meta.glow.piece_can_glow(&p.piece)
+                                    && (item.kind != play::interact::InteractableKind::Decoration
+                                        || missions_ref
+                                            .is_some_and(|m| !m.talks(&item.record).is_empty()))))
                         {
                             changing_visuals.entry(placed_idx).or_insert(shows);
                         }
@@ -5784,6 +5896,13 @@ pub fn show_area(
                 [i32; 3],
                 viewer::uber::SwtorRoomHandle,
             > = Default::default();
+            // The room whose file places each placeable, which hides it with
+            // the room's own models.
+            let placeable_rooms = parsed_area
+                .as_deref()
+                .filter(|parsed| parsed.0.area_id == id)
+                .map(|parsed| swtor_story::placeables::placeable_rooms(&parsed.0))
+                .unwrap_or_default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5943,6 +6062,17 @@ pub fn show_area(
                     }
                     continue;
                 }
+                // A placeable in a sky room is not part of the drawn sky, so it
+                // keeps its made-up room, which is never hidden.
+                let room_lower: &String = part
+                    .placement
+                    .checked_sub(first_placeable)
+                    .and_then(|i| placeable_placements.get(i))
+                    .and_then(|p| {
+                        placeable_rooms.get(&swtor_story::placeables::room_key(p.spawner_position))
+                    })
+                    .filter(|room| !sky_anchors.contains_key(*room))
+                    .unwrap_or(room_lower);
                 let built_part = &hs[part.index];
                 // A portal, an occluder, or a level its schema never reaches.
                 let Some((_, span)) = built_part.span else {
@@ -6046,6 +6176,7 @@ pub fn show_area(
                     if !moves {
                         ent.insert((
                             detail,
+                            PropRoom(room_lower.clone()),
                             bevy::camera::visibility::RenderLayers::layer(0),
                             viewer::uber::RoomLighting(room_ramp.clone()),
                         ));
@@ -6158,7 +6289,11 @@ pub fn show_area(
                     }
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
-                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                    ent.insert((
+                        detail,
+                        PropRoom(room_lower.clone()),
+                        bevy::camera::visibility::RenderLayers::layer(0),
+                    ));
                     caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
@@ -6204,7 +6339,11 @@ pub fn show_area(
                     }
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
-                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                    ent.insert((
+                        detail,
+                        PropRoom(room_lower.clone()),
+                        bevy::camera::visibility::RenderLayers::layer(0),
+                    ));
                     caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
@@ -7038,6 +7177,8 @@ pub fn show_area_people(
                         phased_out: false,
                         vendor_packages,
                         vendor_repair,
+                        encounter: spawner.encounter_instance,
+                        stands: None,
                     });
                 }
             }
@@ -8271,6 +8412,9 @@ pub struct PropOcclusionCache {
     pub room_names: Vec<String>,
     pub room_lookup: std::collections::HashMap<String, u32>,
     pub room_visible_mask: Vec<bool>,
+    /// The rooms the last full pass had in sight, in lower case. `None` when
+    /// it drew every room.
+    pub seen_rooms: Option<std::collections::HashSet<String>>,
     pub vis_states: Vec<PropVisState>,
     /// Pixels each prop covered in the last full pass, 0 out of the frame.
     pub screen_pixels: Vec<f32>,
@@ -8447,6 +8591,7 @@ pub fn occlude(
     mut lone_parts: Query<
         (
             &PropDetail,
+            Option<&PropRoom>,
             &mut bevy::camera::visibility::RenderLayers,
             Has<bevy::light::NotShadowCaster>,
             Has<NoLampShadow>,
@@ -8534,12 +8679,14 @@ pub fn occlude(
         cache.last_view = None;
     }
     let eye_at = transform.translation;
-    for (detail, mut layers, no_shadow, no_lamp_shadow) in &mut lone_parts {
-        let wanted = if detail.drawn(eye_at, detail_scale) {
+    for (detail, room, mut layers, no_shadow, no_lamp_shadow) in &mut lone_parts {
+        let near_enough = detail.drawn(eye_at, detail_scale);
+        let room_seen = room.is_none_or(|room| in_seen_room(&room.0, cache.seen_rooms.as_ref()));
+        let wanted = if near_enough && room_seen {
             bevy::camera::visibility::RenderLayers::layer(0)
         } else if !no_shadow
             && !no_lamp_shadow
-            && detail.too_small(eye_at, detail_scale)
+            && (near_enough || detail.too_small(eye_at, detail_scale))
             && ball_near_casting_lamp(&cache.casting_lamps, detail.centre, detail.radius)
         {
             shadow_layer.clone()
@@ -8578,6 +8725,7 @@ pub fn occlude(
         cache.last_view = None;
     }
     if !area.enabled && area.draw_distance <= 0.0 && area.prop_budget == 0 {
+        cache.seen_rooms = None;
         return;
     }
     let Projection::Perspective(perspective) = projection else {
@@ -8753,8 +8901,8 @@ pub fn occlude(
                 ));
                 cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
-                    // A placeable's room name is made up. No room lists it, so
-                    // no room hides it.
+                    // Without the room file of a placeable its room name is
+                    // made up. No room lists that name, so no room hides it.
                     Some(PropRoom(r))
                         if !swtor_world::lighting::is_global_room(r) && !is_placeable_room(r) =>
                     {
@@ -8932,6 +9080,10 @@ pub fn occlude(
                 visible_rooms_set.as_ref(),
                 &cache.open_rooms.outdoor,
             );
+        }
+        // The parts drawn on their own go by this from the next frame on.
+        if cache.seen_rooms != visible_rooms_set {
+            cache.seen_rooms.clone_from(&visible_rooms_set);
         }
         cache.room_visible_mask.clear();
         match &visible_rooms_set {
@@ -10133,6 +10285,15 @@ pub fn stream_area_npcs(
                 hide_at_spawn(&mut commands, entity, spawner, (install, catalog));
                 phase_out_npcs(&mut game, spawner, phase_state.as_deref());
             }
+            // A ship is larger than the way it waits below the floor, so it
+            // would reach into the room. The scene shows it when it places it,
+            // and hides it again at its end.
+            if waits_for_scene(spawner) {
+                commands
+                    .entity(entity)
+                    .try_insert(Visibility::Hidden)
+                    .try_remove::<HiddenAtSpawn>();
+            }
             steps.mark("whether it shows");
             if let Some(ramps) = room_ramps.as_deref() {
                 let handle = viewer_lighting::resolve_npc_room_handle(
@@ -10242,8 +10403,9 @@ pub struct NpcRoomZone(swtor_world::lighting::RoomTracker);
 /// boxes). When the room's lighting differs, it swaps the NPC's
 /// [`viewer::uber::RoomLighting`], reusing cached upgraded materials in place
 /// or marking the mesh for a one-time rebuild on cache miss.
-/// An NPC in hologram, Force ghost or stealth rendering is left until that
-/// effect ends, because those effects keep their own copy of the materials.
+/// An NPC in Force ghost or stealth rendering is left until that effect ends,
+/// because those effects keep their own copy of the materials. A hologram keeps
+/// its ordinary materials, so it takes the light of its room too.
 #[allow(clippy::type_complexity)]
 /// Cached upgraded character material handle keyed by `(SourceMaterial, RoomLighting)`
 /// so [`track_npc_rooms`] swaps `MeshMaterial3d` directly in place without
@@ -10288,7 +10450,6 @@ pub fn track_npc_rooms(
             &GlobalTransform,
             &mut viewer::uber::RoomLighting,
             Option<&mut NpcRoomZone>,
-            Has<viewer::hologram::HologramActor>,
             Has<viewer::force_ghost::ForceGhostActor>,
             Has<viewer::force_ghost::StealthActor>,
         ),
@@ -10342,7 +10503,7 @@ pub fn track_npc_rooms(
         }
         cache.room_sets_built = true;
     }
-    for (entity, tf, mut lighting, zone, holo, ghost, stealth) in &mut npcs {
+    for (entity, tf, mut lighting, zone, ghost, stealth) in &mut npcs {
         let pos = tf.translation();
         let floor_room =
             viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
@@ -10395,7 +10556,7 @@ pub fn track_npc_rooms(
             }
             continue;
         }
-        if holo || ghost || stealth {
+        if ghost || stealth {
             continue;
         }
         lighting.0 = handle;
@@ -12305,6 +12466,8 @@ mod m4_tests {
                 phased_out: s.name.starts_with("hidden") && s.position[0] != 30.0,
                 vendor_packages: vec![],
                 vendor_repair: false,
+                encounter: s.encounter_instance,
+                stands: None,
             })
             .collect();
         let pending = PendingAreaNpcs {
@@ -15070,7 +15233,7 @@ mod terrain_slice_tests {
 
 #[cfg(test)]
 mod placeable_room_tests {
-    use super::is_placeable_room;
+    use super::{in_seen_room, is_placeable_room, waits_for_scene};
     use swtor_story::placeables;
 
     #[test]
@@ -15085,6 +15248,36 @@ mod placeable_room_tests {
             assert!(is_placeable_room(room), "{room}");
         }
         assert!(!is_placeable_room("rep_command_bridge"));
+    }
+
+    #[test]
+    fn a_door_goes_out_of_sight_with_its_room() {
+        let seen = std::collections::HashSet::from(["rep_command_bridge".to_string()]);
+        assert!(in_seen_room("rep_command_bridge", Some(&seen)));
+        assert!(!in_seen_room("imp_tech_lower_room", Some(&seen)));
+        // The player is on open ground.
+        assert!(in_seen_room("imp_tech_lower_room", None));
+        // These belong to no single room.
+        assert!(in_seen_room("_everywhere_", Some(&seen)));
+        assert!(in_seen_room(placeables::PLACEABLE_ROOM, Some(&seen)));
+    }
+
+    #[test]
+    fn only_a_scenes_own_ship_waits_for_it_unseen() {
+        let body = |path: &str, fqn: &str| viewer::model::Spawner {
+            name: "glory".into(),
+            path: path.into(),
+            fqn: fqn.into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        assert!(waits_for_scene(&body("", "plc.test.glory")));
+        assert!(!waits_for_scene(&body("glory.spn_p", "plc.test.glory")));
+        assert!(!waits_for_scene(&body("", "npc.test.guard")));
     }
 }
 

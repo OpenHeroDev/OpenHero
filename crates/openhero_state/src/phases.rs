@@ -134,6 +134,9 @@ pub struct PhasedPlaceables {
     /// The names missions show and hide an entry by besides its own record, by
     /// the entry's index: one list for each spawner that places it.
     pub spawned_by: HashMap<usize, Vec<Vec<String>>>,
+    /// The state each entry is in, by the entry's index, as the last phasing
+    /// pass worked it out.
+    pub states_now: HashMap<usize, String>,
 }
 
 impl PhasedPlaceables {
@@ -183,12 +186,22 @@ impl PhasedPlaceables {
             .and_then(move |idx| self.entries.get_mut(idx))
     }
 
+    /// The state the entry `idx` is in: the one the phasing pass gave it, or
+    /// its record's own first state before that.
+    pub fn state_of(&self, idx: usize) -> Option<&str> {
+        self.states_now
+            .get(&idx)
+            .or_else(|| self.entries.get(idx)?.meta.start_state.as_ref())
+            .map(String::as_str)
+    }
+
     /// Clears all placeable entries and lookup indices on area unload.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.by_interactable_id.clear();
         self.by_record.clear();
         self.spawned_by.clear();
+        self.states_now.clear();
     }
 }
 

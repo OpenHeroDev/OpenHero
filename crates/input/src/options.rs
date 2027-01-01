@@ -82,10 +82,6 @@ pub enum Row {
     SubtitleBackground,
     /// One of [`SPEAKER_COLOURS`].
     SpeakerColour,
-    /// Opt-in Contrast Adaptive Sharpening on characters during conversations.
-    ConversationSharpen,
-    /// Opt-in CPU-side 2x deposterize + bicubic upscaling on character textures.
-    CharacterUpscale2x,
     /// Skin normal map strength multiplier (`Off`, `2x`, `4x`).
     SkinNormalStrength,
     /// Whether the ability wheel's key opens the wheel.
@@ -118,8 +114,12 @@ pub enum Row {
     QuickCastGround,
     /// Whether double-tapping WASD performs Roll Dodge in Action Mode.
     ActionDoubleTapDodge,
-    /// Whether holding Attack repeats Light Attacks instead of charging Heavy Attacks.
-    ActionHoldRepeatLight,
+    /// Whether the movement keys choose which way a melee swing goes.
+    ActionDirectionalSwings,
+    /// Whether one press of Attack makes one swing of a melee attack.
+    ActionOneSwingPerPress,
+    /// Whether a melee swing hurts every enemy it touches.
+    ActionBladeSweep,
     /// Action bar layout (`Full SWTOR Bars` or `ESO Dual 5+1 Bars`).
     ActionBarStyle,
     /// Action Mode center reticle opacity (`10%` to `100%`).
@@ -173,8 +173,6 @@ pub const ROWS: &[Row] = &[
     Row::SubtitleSize,
     Row::SubtitleBackground,
     Row::SpeakerColour,
-    Row::ConversationSharpen,
-    Row::CharacterUpscale2x,
     Row::SkinNormalStrength,
     Row::AbilityWheel,
     Row::AbilityWheelSlow,
@@ -199,7 +197,9 @@ pub const ROWS: &[Row] = &[
     Row::ActionFreeOrbitOoc,
     Row::QuickCastGround,
     Row::ActionDoubleTapDodge,
-    Row::ActionHoldRepeatLight,
+    Row::ActionOneSwingPerPress,
+    Row::ActionDirectionalSwings,
+    Row::ActionBladeSweep,
     Row::ActionBarStyle,
     Row::ActionReticleOpacity,
     Row::ActionInteractPrompt,
@@ -1443,10 +1443,21 @@ pub struct Gameplay {
     pub first_person_fov: f32,
     /// Ground-targeted ability placement mode in Action Mode.
     pub quick_cast_ground: QuickCastGround,
+    /// Whether damage and healing show as floating combat text.
+    pub flytext: bool,
+    /// The size of that text, from 0.5 to 2.
+    pub flytext_scale: f32,
     /// When true, double-tapping WASD performs Roll Dodge in Action Mode.
     pub action_double_tap_dodge: bool,
-    /// When true, holding Attack repeats Light Attacks instead of charging Heavy Attacks.
-    pub action_hold_repeat_light: bool,
+    /// When true, one press of Attack makes one swing of a melee character's
+    /// basic attack, and holding Attack makes all of them.
+    pub action_one_swing_per_press: bool,
+    /// When true, the movement keys held as a melee swing starts choose which
+    /// way it goes.
+    pub action_directional_swings: bool,
+    /// When true, a melee swing in the action camera hurts every enemy that the
+    /// weapon touches, and not only the target.
+    pub action_blade_sweep: bool,
     /// Action bar layout preference.
     pub action_bar_style: ActionBarStyle,
     /// Action Mode center reticle opacity (`0.1` to `1.0`).
@@ -1549,8 +1560,12 @@ impl Default for Gameplay {
             first_person: false,
             first_person_fov: 90.0,
             quick_cast_ground: QuickCastGround::Off,
+            flytext: true,
+            flytext_scale: 1.0,
             action_double_tap_dodge: true,
-            action_hold_repeat_light: false,
+            action_one_swing_per_press: false,
+            action_directional_swings: false,
+            action_blade_sweep: false,
             action_bar_style: ActionBarStyle::FullSwtor,
             action_reticle_opacity: 0.9,
             action_interact_prompt: true,
@@ -1966,6 +1981,11 @@ impl Gameplay {
             ));
         }
         rules.push_str(&format!(
+            "flytext {}\nflytext_scale {:.2}\n",
+            u8::from(self.flytext),
+            self.flytext_scale.clamp(0.5, 2.0)
+        ));
+        rules.push_str(&format!(
             "window_size_bars {}\n",
             u8::from(self.window_size_bars)
         ));
@@ -1978,7 +1998,7 @@ impl Gameplay {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_one_swing_per_press {}\naction_directional_swings {}\naction_blade_sweep {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -2010,7 +2030,9 @@ impl Gameplay {
             u8::from(self.action_free_orbit_ooc),
             self.quick_cast_ground.key(),
             u8::from(self.action_double_tap_dodge),
-            u8::from(self.action_hold_repeat_light),
+            u8::from(self.action_one_swing_per_press),
+            u8::from(self.action_directional_swings),
+            u8::from(self.action_blade_sweep),
             self.action_bar_style.key(),
             self.action_reticle_opacity.clamp(0.1, 1.0),
             u8::from(self.action_interact_prompt),
@@ -2038,6 +2060,7 @@ impl Gameplay {
         let mut shadow_maps_saved = false;
         let mut preset_saved = false;
         let mut occlusion_saved = false;
+        let mut light_heavy_off = false;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(key), Some(value)) = (words.next(), words.next()) else {
@@ -2234,8 +2257,25 @@ impl Gameplay {
                 "action_double_tap_dodge" => {
                     out.action_double_tap_dodge = value == "1" || value == "true";
                 }
-                "action_hold_repeat_light" => {
-                    out.action_hold_repeat_light = value == "1" || value == "true";
+                "action_directional_swings" => {
+                    out.action_directional_swings = value == "1" || value == "true";
+                }
+                "action_blade_sweep" => {
+                    out.action_blade_sweep = value == "1" || value == "true";
+                }
+                "action_one_swing_per_press" => {
+                    out.action_one_swing_per_press = value == "1" || value == "true";
+                }
+                // An option of older versions. It made Light and heavy attacks do
+                // nothing.
+                "action_hold_repeat_light" => light_heavy_off = value == "1" || value == "true",
+                "flytext" => out.flytext = value == "1" || value == "true",
+                "flytext_scale" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.flytext_scale = v.clamp(0.5, 2.0);
+                    }
                 }
                 "action_bar_style" => {
                     if let Some(s) = ActionBarStyle::from_key(value) {
@@ -2290,6 +2330,9 @@ impl Gameplay {
                 }
                 _ => {}
             }
+        }
+        if light_heavy_off {
+            out.action_light_heavy = false;
         }
         // A file from before the shadow map options keeps the map size and
         // cascades its shadow quality preset gave.
@@ -2356,10 +2399,6 @@ pub struct SubtitleStyle {
     pub background: f32,
     /// Index into [`SPEAKER_COLOURS`].
     pub speaker: usize,
-    /// Opt-in shader-side character sharpening during conversations.
-    pub conversation_sharpen: bool,
-    /// Opt-in CPU-side 2x character texture upscaling.
-    pub character_upscale_2x: bool,
     /// Index into [`SKIN_NORMAL_STRENGTH`].
     pub skin_normal_strength: usize,
 }
@@ -2374,8 +2413,6 @@ impl Default for SubtitleStyle {
             scale: 1.0,
             background: 0.0,
             speaker: 0,
-            conversation_sharpen: false,
-            character_upscale_2x: false,
             skin_normal_strength: 0,
         }
     }
@@ -2407,13 +2444,11 @@ impl SubtitleStyle {
     /// One line per setting, for the `subtitles.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "above {}\nscale {:.2}\nbackground {:.2}\nspeaker {}\nconversation_sharpen {}\ncharacter_upscale_2x {}\nskin_normal_strength {}\n",
+            "above {}\nscale {:.2}\nbackground {:.2}\nspeaker {}\nskin_normal_strength {}\n",
             u8::from(self.above),
             self.scale,
             self.background,
             self.speaker,
-            u8::from(self.conversation_sharpen),
-            u8::from(self.character_upscale_2x),
             self.skin_normal_strength,
         )
     }
@@ -2443,12 +2478,6 @@ impl SubtitleStyle {
                     if let Ok(v) = value.parse::<usize>() {
                         out.speaker = v.min(SPEAKER_COLOURS.len() - 1);
                     }
-                }
-                "conversation_sharpen" => {
-                    out.conversation_sharpen = value == "1" || value == "true";
-                }
-                "character_upscale_2x" => {
-                    out.character_upscale_2x = value == "1" || value == "true";
                 }
                 "skin_normal_strength" => {
                     if let Ok(v) = value.parse::<usize>() {
@@ -2484,6 +2513,11 @@ impl CombatStyle {
             Self::Action => "Action",
             Self::Tactical => "Tactical",
         }
+    }
+
+    /// The word for the style in the file of the interface presets.
+    pub fn key(self) -> String {
+        self.name().to_ascii_lowercase()
     }
 
     /// The style of that name in any case, as `style.txt` and the options
@@ -2578,6 +2612,13 @@ pub struct Menu {
     pub hud_profiles: Vec<String>,
     /// Index into [`Menu::hud_profiles`].
     pub hud_profile: usize,
+    /// The one that the combat styles without a layout of their own use. It is
+    /// an index into [`Menu::hud_profiles`] too.
+    pub hud_shared_profile: usize,
+    /// The layouts that the player chose for single combat styles, by
+    /// [`CombatStyle::key`]. One of them can be missing from
+    /// [`Menu::hud_profiles`].
+    pub hud_style_profiles: std::collections::BTreeMap<String, String>,
     /// GlobalScale for the SWTOR HUD (`0.0` means `1.0` default).
     pub hud_scale: f32,
     /// The windows that have a size of their own.
@@ -2981,22 +3022,6 @@ impl Menu {
                             .rem_euclid(n as isize)
                             as usize;
                     }
-                    Row::ConversationSharpen => {
-                        self.subtitle.conversation_sharpen = !self.subtitle.conversation_sharpen;
-                        self.note = if self.subtitle.conversation_sharpen {
-                            "Conversation character sharpen on.".into()
-                        } else {
-                            "Conversation character sharpen off.".into()
-                        };
-                    }
-                    Row::CharacterUpscale2x => {
-                        self.subtitle.character_upscale_2x = !self.subtitle.character_upscale_2x;
-                        self.note = if self.subtitle.character_upscale_2x {
-                            "Character 2x texture upscale on (conversations and creator).".into()
-                        } else {
-                            "Character 2x texture upscale off.".into()
-                        };
-                    }
                     Row::SkinNormalStrength => {
                         let n = SKIN_NORMAL_STRENGTH.len();
                         self.subtitle.skin_normal_strength =
@@ -3150,17 +3175,34 @@ impl Menu {
                             }
                         );
                     }
-                    Row::ActionHoldRepeatLight => {
-                        self.gameplay.action_hold_repeat_light =
-                            !self.gameplay.action_hold_repeat_light;
-                        self.note = format!(
-                            "Hold to repeat light attack: {}.",
-                            if self.gameplay.action_hold_repeat_light {
-                                "On"
-                            } else {
-                                "Off"
-                            }
-                        );
+                    Row::ActionDirectionalSwings => {
+                        self.gameplay.action_directional_swings =
+                            !self.gameplay.action_directional_swings;
+                        self.note = if self.gameplay.action_directional_swings {
+                            "The movement keys choose which way a melee swing goes."
+                        } else {
+                            "Melee swings come in SWTOR's own order."
+                        }
+                        .into();
+                    }
+                    Row::ActionBladeSweep => {
+                        self.gameplay.action_blade_sweep = !self.gameplay.action_blade_sweep;
+                        self.note = if self.gameplay.action_blade_sweep {
+                            "A melee swing hurts every enemy that the weapon touches."
+                        } else {
+                            "A melee swing hurts its target."
+                        }
+                        .into();
+                    }
+                    Row::ActionOneSwingPerPress => {
+                        self.gameplay.action_one_swing_per_press =
+                            !self.gameplay.action_one_swing_per_press;
+                        self.note = if self.gameplay.action_one_swing_per_press {
+                            "Each click makes one melee swing. Hold the button for all of them."
+                        } else {
+                            "Each click makes every swing of a melee attack."
+                        }
+                        .into();
                     }
                     Row::ActionBarStyle => {
                         self.gameplay.action_bar_style = self.gameplay.action_bar_style.toggle();
@@ -3257,8 +3299,6 @@ impl Menu {
                 | Row::AutoTargetClosest
                 | Row::GodMode
                 | Row::Autoplay
-                | Row::ConversationSharpen
-                | Row::CharacterUpscale2x
                 | Row::SkinNormalStrength
                 | Row::AbilityWheel
                 | Row::AbilityWheelSlow
@@ -3270,7 +3310,9 @@ impl Menu {
                 | Row::ActionFreeOrbitOoc
                 | Row::QuickCastGround
                 | Row::ActionDoubleTapDodge
-                | Row::ActionHoldRepeatLight
+                | Row::ActionOneSwingPerPress
+                | Row::ActionDirectionalSwings
+                | Row::ActionBladeSweep
                 | Row::ActionBarStyle
                 | Row::ActionInteractPrompt
                 | Row::ActionInteractCovers
@@ -3484,14 +3526,6 @@ impl Menu {
                 format!("{:.0}%", self.subtitle.background * 100.0),
             ),
             Row::SpeakerColour => ("Speaker colour".into(), self.subtitle.speaker_name().into()),
-            Row::ConversationSharpen => (
-                "Conversation sharpen".into(),
-                on_off(self.subtitle.conversation_sharpen).into(),
-            ),
-            Row::CharacterUpscale2x => (
-                "Character 2x upscale".into(),
-                on_off(self.subtitle.character_upscale_2x).into(),
-            ),
             Row::SkinNormalStrength => (
                 "Skin normal strength".into(),
                 self.subtitle.skin_normal_strength_name().into(),
@@ -3557,9 +3591,17 @@ impl Menu {
                 "Double-tap to dodge".into(),
                 on_off(self.gameplay.action_double_tap_dodge).into(),
             ),
-            Row::ActionHoldRepeatLight => (
-                "Hold to repeat light".into(),
-                on_off(self.gameplay.action_hold_repeat_light).into(),
+            Row::ActionDirectionalSwings => (
+                "Directional melee swings".into(),
+                on_off(self.gameplay.action_directional_swings).into(),
+            ),
+            Row::ActionBladeSweep => (
+                "Swings hit every enemy".into(),
+                on_off(self.gameplay.action_blade_sweep).into(),
+            ),
+            Row::ActionOneSwingPerPress => (
+                "One melee swing per click".into(),
+                on_off(self.gameplay.action_one_swing_per_press).into(),
             ),
             Row::ActionBarStyle => (
                 "Action bar style".into(),
@@ -4206,8 +4248,6 @@ mod tests {
             scale: 1.3,
             background: 0.25,
             speaker: 2,
-            conversation_sharpen: true,
-            character_upscale_2x: true,
             skin_normal_strength: 2,
         };
         assert_eq!(SubtitleStyle::from_text(&style.to_text()), style);
@@ -4535,8 +4575,12 @@ mod tests {
             first_person: true,
             first_person_fov: 75.0,
             quick_cast_ground: QuickCastGround::Automatic,
+            flytext: false,
+            flytext_scale: 1.35,
             action_double_tap_dodge: false,
-            action_hold_repeat_light: true,
+            action_one_swing_per_press: true,
+            action_directional_swings: true,
+            action_blade_sweep: true,
             action_bar_style: ActionBarStyle::EsoDual5Plus1,
             action_reticle_opacity: 0.6,
             action_interact_prompt: false,
@@ -4546,6 +4590,12 @@ mod tests {
             ..Gameplay::default()
         };
         assert_eq!(Gameplay::from_text(&g.to_text()), g);
+
+        // The option that made light and heavy attacks do nothing is gone. Who had
+        // it on goes on without them.
+        let old = "action_hold_repeat_light 1\naction_light_heavy 1\n";
+        assert!(!Gameplay::from_text(old).action_light_heavy);
+        assert!(Gameplay::from_text("action_light_heavy 1\n").action_light_heavy);
 
         let mut p = profiles();
         let qc_idx = ROWS

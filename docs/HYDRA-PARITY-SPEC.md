@@ -53,6 +53,8 @@ The `hydTriggerDeactivateFor` enum has four values, numbered from 1 to 4.
 
 When `hydTriggerReactivateAfterTimer` is true and `hydTriggerReactivateTime` is positive, the runtime records a reactivation deadline equal to the current area time plus `hydTriggerReactivateTime` seconds. Subsequent firings for the same trigger and event are ignored until the deadline passes.
 
+A trigger with a deactivation scope and no `hydTriggerReactivateAfterTimer` runs each group of its actions only once in an area visit. Doors name a timer, and one-time events such as the boarding pods of the Esseles do not. **Explicit inference:** a firing whose conditions fail does not use the trigger up, and another group of the same event can still run.
+
 For volume crossings (`On Enter` and `On Exit`), a player crossing fires the event if `hydTriggerInstigatedByPlayer` is true, or if neither `hydTriggerInstigatedByCompanion` nor `hydTriggerInstigatedByNpc` is true. A companion crossing fires the event only when `hydTriggerInstigatedByCompanion` is true and `hydTriggerCustomInstigators` is empty or matches the companion. An NPC crossing fires the event only when `hydTriggerInstigatedByNpc` is true.
 
 ### 1.3 Groups, Action Blocks, and Extra Fields
@@ -89,6 +91,7 @@ Each action block executes its commands in order while skipping any command mark
 
 - `Wait <seconds>` holds back every subsequent command in the same action block (including timers and state transitions) by the specified non-negative number of seconds.
 - `Transition to State` takes effect at the enclosing block's `hydActionTime` offset plus any preceding `Wait` delays.
+- When several placed objects share the target's record, the toolbox entry's reference holds the room instance id of the one that is meant. Only that object changes its state. An entry whose id is not placed in the area means every object of the record.
 - `Set Callback Timer <seconds>` schedules an `On Timer Callback` event on the command's target actor at `now + block_delay + seconds`. The scheduled callback sets `instigator = owner.self` and clears `targets`. One actor may have multiple callback timers pending at the same time; due timers fire in ascending deadline order.
 - `Clear All Callback Timers` cancels every pending `On Timer Callback` scheduled for the target actor, including timers still waiting on a block delay, while leaving `Wait`-delayed commands from already running groups intact.
 - `Clear Actions` cancels both pending callback timers and `Wait`-delayed commands for the target actor, and clears that actor's current `Set Target` binding.
@@ -131,7 +134,7 @@ For player-only commands (such as `Teleport To`, `Give Items`, `Take Items`, `Gr
 
 Room triggers (`\engine\trigger.trg`) have a world position, a yaw angle around the vertical axis, and full extents along their local axes. A point lies inside the trigger when, after rotating its offset from the trigger center by `-yaw`, each local coordinate lies within half of the corresponding extent. Movement must be tested as a line-segment sweep from the previous position to the new position so fast movement cannot skip across a thin volume. A segment that enters and exits a volume in a single step fires `On Enter` followed by `On Exit`.
 
-When a conversation or script modifies a mission variable watched by a volume's `On Enter` condition while the player is already standing inside that volume, the volume re-evaluates `On Enter` so the player does not have to walk out and back in.
+When a conversation or script modifies a mission variable watched by a volume's `On Enter` condition while the player is already standing inside that volume, the volume re-evaluates `On Enter` so the player does not have to walk out and back in. A group of actions that has already run during this stay does not run again, because the actions themselves often change the state that causes the re-evaluation. Every action block starts at its own `hydActionTime`.
 
 ### 4.2 Authoritative Event Table
 
@@ -161,7 +164,7 @@ When a conversation or script modifies a mission variable watched by a volume's 
 | `On Timed Run Timer Tick` | A phase timed run started by `Start Phase Timed Run` ticks or reaches its duration. | World / server |
 | `On Spinup` | A phase instance opens, fired before `On Enter`. | World / server |
 | `On Failure` | A phase gateway refuses entry, or a phase timed run fails. | World / server |
-| `On Phase Needs Continue` | The player is ready in an area and the loading screen has faded in. | World / server |
+| `On Phase Needs Continue` | The player is ready in an area and the loading screen has faded in. The script that the phase's record names gets it after `On Enter`. | World / server |
 | `On Custom`, `On Custom:<state>`, `On Custom:<from>-><to>` | Fired by `Execute Hydra Script` or by dynamic placeable state transitions. | World / server |
 | `On Mbn Scan Begin`, `On Mbn Scan End` | Server-side placeable events fired when the player starts and completes a macrobinocular scan (140 m range, line-of-sight and facing check, scan time from `mbnBinocularsDatatablePrototype`). Deferred until macrobinoculars are implemented. | World / server |
 | `On Heartbeat`, `On GlobalHeartbeat` | Periodic actor-level (`On Heartbeat`) and area-level (`On GlobalHeartbeat`) ticks. Retail cadence is not stored in archives and is not `hydTriggerReactivateTime`. **Explicit inference:** OpenHero may tick these at a configurable 1.0-second interval while respecting any `hydTriggerBlock` cooldown. | World / server (cadence inferred) |

@@ -239,6 +239,8 @@ struct Ragdoll {
     slow_for: f32,
     /// How long it has been let go and awake (s).
     limp_for: f32,
+    /// The speed that each part lately fell with (m/s).
+    fell: Vec<f32>,
     /// Each part's joint to its parent, while the joint holds.
     joints: Vec<Option<ImpulseJointHandle>>,
     /// Each part's joint as it was hung, after `eased`.
@@ -254,6 +256,16 @@ struct Ragdoll {
 impl Ragdoll {
     fn cut(&self, part: usize) -> bool {
         self.cut_off & 1 << part != 0
+    }
+
+    /// The uppermost part that still hangs together with `part`.
+    fn piece_of(&self, mut part: usize) -> usize {
+        while self.joints[part].is_some()
+            && let Some(up) = self.template.parts[part].parent
+        {
+            part = up;
+        }
+        part
     }
 }
 
@@ -271,6 +283,29 @@ struct WorldScratch {
     drive_pushes: Vec<Vec3>,
 }
 
+/// A part that falls slower than this (m/s) lands without a [`Landing`].
+const LANDS_AT: f32 = 1.2;
+/// What is left of the speed that a part lately fell with after each step.
+/// Half of it is gone after a fifth of a second.
+const FORGETS_FALL: f32 = 0.971;
+/// At most this many landings wait to be taken.
+const MAX_LANDINGS: usize = 64;
+
+/// A part of a ragdoll that fell on the floor, or on another ragdoll.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landing {
+    pub id: Id,
+    /// The uppermost part of the piece it belongs to. This is the root for the
+    /// body, and the part at the cut for a piece that was cut off.
+    pub piece: usize,
+    /// The mass of the part alone (kg).
+    pub mass: f32,
+    /// Where it was (world).
+    pub at: Vec3,
+    /// How fast it fell (m/s).
+    pub speed: f32,
+}
+
 /// Ragdolls and the level they fall in.
 pub struct World {
     physics: PhysicsWorld,
@@ -283,6 +318,8 @@ pub struct World {
     ground_patches: BTreeMap<u32, ColliderHandle>,
     /// Time not stepped yet (s).
     behind: f32,
+    /// Landings that nobody has taken yet.
+    landings: Vec<Landing>,
     scratch: WorldScratch,
 }
 
@@ -377,6 +414,7 @@ impl World {
             level_colliders: Vec::new(),
             ground_patches: BTreeMap::new(),
             behind: 0.0,
+            landings: Vec::new(),
             scratch: WorldScratch::default(),
         }
     }
@@ -563,6 +601,7 @@ impl World {
             still_places: Vec::with_capacity(places.len()),
             slow_for: 0.0,
             limp_for: 0.0,
+            fell: vec![0.0; places.len()],
             joints,
             hung,
             cut_off: 0,
@@ -908,6 +947,8 @@ impl World {
         for handle in ragdoll.bodies {
             self.physics.remove_body(handle);
         }
+        // Its slot may go to another ragdoll.
+        self.landings.retain(|l| l.id != id);
     }
 
     /// Whether part `part` of the ragdoll is cut off its body.
@@ -974,6 +1015,59 @@ impl World {
         (ragdolls, moving)
     }
 
+    /// Takes the landings since the last call, oldest first.
+    pub fn take_landings(&mut self) -> Vec<Landing> {
+        std::mem::take(&mut self.landings)
+    }
+
+    /// Notes the parts that stopped falling after a step: they touch something
+    /// that is not their own ragdoll, and lost at least half of the speed that
+    /// they lately fell with. A floor and the joints stop a part over several
+    /// steps. A part that an animation moves does not count.
+    fn note_landings(&mut self) {
+        let World {
+            physics,
+            ragdolls,
+            landings,
+            ..
+        } = self;
+        for (slot, ragdoll) in ragdolls.iter_mut().enumerate() {
+            let Some(ragdoll) = ragdoll else { continue };
+            for part in 0..ragdoll.bodies.len() {
+                let Some(body) = physics.bodies.get(ragdoll.bodies[part]) else {
+                    continue;
+                };
+                if body.is_sleeping() || (ragdoll.puppet && !ragdoll.cut(part)) {
+                    ragdoll.fell[part] = 0.0;
+                    continue;
+                }
+                let speed = -vec3(body.linvel()).z;
+                let fell = ragdoll.fell[part];
+                if speed >= fell {
+                    ragdoll.fell[part] = speed;
+                    continue;
+                }
+                if fell < LANDS_AT || speed > fell * 0.5 || !touches_another(physics, slot, body) {
+                    ragdoll.fell[part] = (fell * FORGETS_FALL).max(speed);
+                    continue;
+                }
+                ragdoll.fell[part] = speed.max(0.0);
+                if landings.len() >= MAX_LANDINGS {
+                    continue;
+                }
+                let piece = ragdoll.piece_of(part);
+                let mass = ragdoll.template.parts[part].mass * ragdoll.template.mass;
+                landings.push(Landing {
+                    id: Id(slot as u32),
+                    piece,
+                    mass,
+                    at: vec3(body.translation()),
+                    speed: fell,
+                });
+            }
+        }
+    }
+
     /// Runs the world on by `seconds`, in fixed steps.
     pub fn step(&mut self, seconds: f32) {
         let any_awake = self
@@ -1014,6 +1108,7 @@ impl World {
             }
             let hooks = Touching(&self.ragdolls);
             self.physics.step_with_events(&hooks, &());
+            self.note_landings();
             self.scratch.slept.clear();
             for (slot, ragdoll) in self.ragdolls.iter_mut().enumerate() {
                 if let Some(ragdoll) = ragdoll
@@ -1049,6 +1144,25 @@ impl World {
             }
         }
     }
+}
+
+/// Whether `body`, a part of ragdoll `slot`, touches the level or another
+/// ragdoll.
+fn touches_another(physics: &PhysicsWorld, slot: usize, body: &RigidBody) -> bool {
+    let own = |handle| {
+        physics.colliders.get(handle).is_some_and(|c| {
+            let data = c.user_data;
+            data != LEVEL && !is_ground_patch(data) && (data >> 8) as usize == slot
+        })
+    };
+    body.colliders().iter().any(|&collider| {
+        physics
+            .narrow_phase
+            .contact_pairs_with(collider)
+            .any(|pair| {
+                pair.has_any_active_contact() && !(own(pair.collider1) && own(pair.collider2))
+            })
+    })
 }
 
 /// Fills `out` with the sorted, unique slots of other ragdolls in active
@@ -2340,6 +2454,40 @@ mod tests {
             let over = place.translation.dot(up);
             assert!((-0.1..1.0).contains(&over), "{over} m over the slope");
         }
+    }
+
+    #[test]
+    fn a_body_and_a_piece_cut_off_it_each_land_and_then_lie_silent() {
+        let template = multi_limb_template();
+        let places: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|part| Frame::new(part.rest.translation + Vec3::Z, part.rest.rotation))
+            .collect();
+        let mut world = World::new();
+        let id = world.spawn(template, &places, Vec3::ZERO, false);
+        world.add_ground_slab(1, Vec3::ZERO, Vec3::Z, 8.0, Some(id));
+        world.step(1.0 / 60.0);
+        assert!(world.take_landings().is_empty(), "it is still in the air");
+        let head = 2;
+        let away = (
+            Vec3::new(8.0, 0.0, 0.0),
+            places[head].translation,
+            Vec3::ZERO,
+        );
+        assert!(world.sever(id, head, away, 0.0));
+        let mut landed = Vec::new();
+        for _ in 0..240 {
+            world.step(1.0 / 60.0);
+            landed.extend(world.take_landings());
+        }
+        let of = |piece| landed.iter().find(|l| l.piece == piece);
+        let (body, head) = (of(0).expect("the body"), of(head).expect("the head"));
+        assert!(body.speed > 2.0 && head.speed > 2.0, "{body:?} {head:?}");
+        for _ in 0..240 {
+            world.step(1.0 / 60.0);
+        }
+        assert!(world.take_landings().is_empty(), "it lies still");
     }
 
     #[test]

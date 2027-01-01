@@ -266,7 +266,7 @@ fn mark(
                 (e, kind)
             }),
         Some(Pick::Npc(i)) => game.npcs.get(i).and_then(|npc| {
-            let at = viewer::to_bevy(npc.position);
+            let at = viewer::to_bevy(npc.stands_at());
             bodies
                 .iter()
                 .filter(|(_, b, _)| b.is_none())

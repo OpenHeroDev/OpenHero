@@ -14,6 +14,7 @@ use crate::ext;
 use crate::game::{self, GameData};
 use crate::options::{OpenHeroOptions, option_description_data, serialize_profile_xml};
 use crate::presets::{self, InUse, Preset, Presets, Step, answer};
+use crate::style_presets::{SHARED, StyleLayout, Target};
 
 /// The question for the character's name.
 const CHARACTER: &str = "getsPlayerName";
@@ -40,6 +41,15 @@ pub(crate) struct Bridge {
     /// The interface presets, and the one in use.
     pub(crate) presets: Presets,
     pub(crate) preset: InUse,
+    /// The combat style whose preset the interface shows.
+    pub(crate) style: StyleLayout,
+    /// Whose preset is in use: [`SHARED`], or the style's own by its name.
+    pub(crate) slot: String,
+    /// The shared preset and the options of the interface, while the player
+    /// edits the style's own default preset in its place.
+    shared_before: Option<(InUse, presets::Options)>,
+    /// The style's own preset was deleted while it was in use.
+    own_is_gone: bool,
     /// What the movie has done with them since [`Bridge::preset_step`] looked.
     preset_was_saved: bool,
     preset_wanted: Option<String>,
@@ -162,6 +172,10 @@ impl Bridge {
                 name: presets::DEFAULT.to_string(),
                 options: presets::Options::new(),
             },
+            style: StyleLayout::default(),
+            slot: SHARED.to_string(),
+            shared_before: None,
+            own_is_gone: false,
             preset_was_saved: false,
             preset_wanted: None,
             presets_changed: false,
@@ -570,11 +584,18 @@ impl Bridge {
                 let shipped = self.presets.shipped();
                 let players = self.presets.players();
                 let mut out: Vec<Value> =
-                    Vec::with_capacity(2 + shipped.len() * 2 + players.len() * 2);
-                out.push(Value::Number(shipped.len() as f64));
+                    Vec::with_capacity(4 + shipped.len() * 2 + players.len() * 2);
+                // The style's own default preset is offered only in that style.
+                let default = self.style.has_default().then(|| &self.style.default_name);
+                let count = shipped.len() + usize::from(default.is_some());
+                out.push(Value::Number(count as f64));
                 for (display, file) in shipped {
                     out.push(Value::String(display.clone()));
                     out.push(Value::String(file.clone()));
+                }
+                if let Some(name) = default {
+                    out.push(Value::String(name.clone()));
+                    out.push(Value::String(name.clone()));
                 }
                 out.push(Value::Number(players.len() as f64));
                 for name in players {
@@ -587,6 +608,9 @@ impl Bridge {
                 let Some(Value::String(name)) = args.first() else {
                     return Value::Number(answer::CALL_ERROR);
                 };
+                if self.is_style_default(name) {
+                    return Value::Number(answer::SHIPPED);
+                }
                 Value::Number(match self.presets.find(name) {
                     Some(Preset::Shipped(_)) => answer::SHIPPED,
                     Some(_) => answer::PLAYERS,
@@ -620,10 +644,7 @@ impl Bridge {
                 _ => Value::Number(answer::CALL_ERROR),
             },
             "openhero_deleteGUIProfile" => match args.first() {
-                Some(Value::String(name)) => {
-                    self.presets_changed = true;
-                    Value::Number(self.presets.delete(name))
-                }
+                Some(Value::String(name)) => Value::Number(self.delete_preset(name)),
                 _ => Value::Number(answer::CALL_ERROR),
             },
             "openhero_decodeHyperlink" => match args.first() {
@@ -646,6 +667,9 @@ impl Bridge {
     /// use from then on. Returns what the movie is told.
     fn save_preset(&mut self, name: &str) -> f64 {
         let name = presets::tidy(name);
+        if self.is_style_default(&name) {
+            return answer::FILE_ERROR;
+        }
         let xml = serialize_profile_xml(&self.profile_edits, self.game.latest_profile_version());
         if let Err(error) = self.presets.save(&name, &xml) {
             eprintln!("SWTOR HUD interface preset: {name} was not saved: {error}");
@@ -657,11 +681,37 @@ impl Bridge {
         answer::OK
     }
 
+    /// Deletes one of the player's presets. Returns what the movie is told.
+    fn delete_preset(&mut self, name: &str) -> f64 {
+        // The movie then says that it cannot be changed.
+        if self.is_style_default(name) {
+            return answer::FILE_ERROR;
+        }
+        let in_use = self.slot != SHARED && self.is_in_use(name);
+        let answer = self.presets.delete(name);
+        self.own_is_gone |= in_use && answer == answer::OK;
+        self.presets_changed = true;
+        answer
+    }
+
+    /// Whether this is the name of the default preset that the combat style
+    /// has of its own.
+    pub(crate) fn is_style_default(&self, name: &str) -> bool {
+        self.style.has_default()
+            && presets::tidy(name).eq_ignore_ascii_case(&self.style.default_name)
+    }
+
+    fn is_in_use(&self, name: &str) -> bool {
+        self.shared_before.is_none()
+            && self.presets.find(name) == self.presets.find(&self.preset.name)
+    }
+
     /// The movie wants this preset. It gets it once its script has ended
     /// ([`Self::preset_step`]). Returns what the movie is told now.
     fn want_preset(&mut self, name: &str) -> f64 {
         let name = presets::tidy(name);
         let answer = match self.presets.find(&name) {
+            _ if self.is_style_default(&name) => answer::SHIPPED,
             Some(Preset::Shipped(_)) => answer::SHIPPED,
             Some(Preset::Own(file) | Preset::Client(file)) => {
                 let has_options = |xml: String| !game::parse_profile(&xml).is_empty();
@@ -680,14 +730,72 @@ impl Bridge {
         answer
     }
 
-    /// This preset is in use from now on, and holds the options there are now.
+    /// The player chose this preset, and it holds the options there are now. It
+    /// is written down for the combat style or as the shared one.
     pub(crate) fn use_preset(&mut self, name: &str) {
-        self.preset = InUse {
+        let slot = self.presets.choose_by_hand(&self.style, name);
+        self.show_preset(Target {
+            slot,
             name: name.to_string(),
+        });
+    }
+
+    /// This preset is in use from now on, and holds the options there are now.
+    pub(crate) fn show_preset(&mut self, target: Target) {
+        self.preset = InUse {
+            name: target.name,
             options: self.profile_edits.clone(),
         };
-        self.presets.note_used(name);
+        self.slot = target.slot;
+        self.shared_before = None;
         self.presets_changed = true;
+    }
+
+    /// Whether the interface is the combat style's own default preset, because
+    /// the player chose no other one for the style.
+    pub(crate) fn shows_style_default(&self) -> bool {
+        self.slot == SHARED && self.style.has_default()
+    }
+
+    /// The Interface Editor opens on the style's own default preset. That one
+    /// is laid over the shared preset, and what the player changes now must
+    /// not get into the shared one. So the two become one preset for as long as
+    /// the editor is open. Returns its name.
+    pub(crate) fn edit_style_default(&mut self) -> Option<String> {
+        if !self.shows_style_default() || self.shared_before.is_some() {
+            return None;
+        }
+        self.shared_before = Some((self.preset.clone(), self.profile_edits.clone()));
+        for option in &self.style.layout {
+            self.profile_edits.insert(
+                (option.bucket.clone(), option.option.clone()),
+                presets::text_of(&option.value),
+            );
+        }
+        let name = self.style.default_name.clone();
+        self.preset = InUse {
+            name: name.clone(),
+            options: self.profile_edits.clone(),
+        };
+        Some(name)
+    }
+
+    /// The editor is closed, and nothing was saved from the style's default
+    /// preset. The shared preset is in use again as it was. Returns its name.
+    pub(crate) fn end_style_default(&mut self) -> Option<String> {
+        let (preset, options) = self.shared_before.take()?;
+        self.preset = preset;
+        self.profile_edits = options;
+        Some(self.preset.name.clone())
+    }
+
+    /// Whether the movie did something with the presets that
+    /// [`Self::preset_step`] has not looked at.
+    pub(crate) fn step_is_due(&self) -> bool {
+        self.preset_was_saved
+            || self.preset_wanted.is_some()
+            || self.closed_by_x
+            || self.own_is_gone
     }
 
     /// What the movie has done with the presets since the last look.
@@ -701,10 +809,17 @@ impl Bridge {
         {
             return Some(Step::Back);
         }
+        // The movie asks for SWTOR's default preset after a deletion.
+        if std::mem::take(&mut self.own_is_gone) {
+            return Some(Step::OwnIsGone);
+        }
         match wanted {
-            Some(name) if self.presets.find(&name) == self.presets.find(&self.preset.name) => {
-                Some(Step::Back)
-            }
+            Some(name) if self.is_style_default(&name) => Some(if self.shared_before.is_some() {
+                Step::Back
+            } else {
+                Step::StyleDefault
+            }),
+            Some(name) if self.is_in_use(&name) => Some(Step::Back),
             Some(name) => Some(Step::Load(name)),
             None => saved.then_some(Step::Saved),
         }
@@ -720,7 +835,7 @@ impl Bridge {
         self.closed_by_x
     }
 
-    fn is_off(&self, part: &str) -> bool {
+    pub(crate) fn is_off(&self, part: &str) -> bool {
         let key = (part.to_string(), "enabled".to_string());
         self.profile_edits.get(&key).is_some_and(|v| v == "false")
     }
@@ -758,7 +873,9 @@ impl Bridge {
             return;
         }
         let name = match self.presets.find(&self.preset.name) {
-            Some(Preset::Own(_) | Preset::Client(_)) => self.preset.name.clone(),
+            Some(Preset::Own(_) | Preset::Client(_)) if self.shared_before.is_none() => {
+                self.preset.name.clone()
+            }
             _ => {
                 let character = crate::front_end::lookup_answer_map(&self.answers, CHARACTER, &[])
                     .or_else(|| crate::front_end::host_answer(CHARACTER, &[]));
@@ -1162,6 +1279,118 @@ mod preset_tests {
             xml.contains("<GlobalScale Type=\"3\" Value=\"1.2\" />"),
             "{xml}"
         );
+    }
+
+    /// A style, with a default preset that moves the first quickbar or without.
+    fn style(key: &str, default: bool) -> StyleLayout {
+        let option = game::ProfileOption {
+            bucket: "QuickBar1".into(),
+            option: "anchorXOffset".into(),
+            value: game::OptionValue::Number(-50.0),
+        };
+        StyleLayout {
+            key: key.into(),
+            default_name: if default { "Tactical Default" } else { "" }.into(),
+            layout: if default { vec![option] } else { Vec::new() },
+        }
+    }
+
+    #[test]
+    fn edits_of_a_styles_default_preset_become_the_styles_own() {
+        let (mut bridge, _) = bridge("style_default");
+        change(&mut bridge, 10.0);
+        call(&mut bridge, "saveGUIProfile", "Shared");
+        bridge.preset_step();
+        change(&mut bridge, 11.0);
+        bridge.style = style("tactical", true);
+        assert!(bridge.shows_style_default());
+
+        // Opened and closed again: the shared preset is as it was, with what
+        // was changed in it and not saved.
+        assert_eq!(
+            bridge.edit_style_default().as_deref(),
+            Some("Tactical Default")
+        );
+        assert_eq!(bridge.edit_style_default(), None, "only once");
+        assert_eq!(x_of(&bridge.profile_edits), Some("-50"));
+        bridge.keep_preset_changes();
+        assert_eq!(bridge.end_style_default().as_deref(), Some("Shared"));
+        assert_eq!(x_of(&bridge.profile_edits), Some("11"));
+        assert_eq!(x_of(&bridge.preset.options), Some("10"));
+        assert_eq!(bridge.presets.players(), ["Shared"]);
+
+        // The player cannot save over it or delete it.
+        bridge.edit_style_default();
+        assert_eq!(call(&mut bridge, "profileExist", "Tactical Default"), 1.0);
+        assert_eq!(call(&mut bridge, "saveGUIProfile", "tactical default"), 3.0);
+        assert_eq!(
+            call(&mut bridge, "deleteGUIProfile", "Tactical Default"),
+            3.0
+        );
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Tactical Default"), 1.0);
+        assert_eq!(bridge.preset_step(), Some(Step::Back));
+
+        // What is changed gets a name, and only this style uses it.
+        change(&mut bridge, -70.0);
+        bridge.keep_preset_changes();
+        assert_eq!(bridge.preset_step(), Some(Step::Saved));
+        assert_eq!(bridge.end_style_default(), None);
+        assert_eq!(bridge.preset.name, "Satele 1");
+        assert_eq!(bridge.slot, "tactical");
+        assert!(!bridge.shows_style_default());
+        assert_eq!(bridge.presets.of_style("tactical").name, "Satele 1");
+        assert_eq!(bridge.presets.of_style("classic").name, "Shared");
+        let Some(Preset::Own(file)) = bridge.presets.find("Shared") else {
+            panic!("it is the player's own");
+        };
+        let saved = game::parse_profile(&std::fs::read_to_string(file).unwrap());
+        assert_eq!(saved[0].value, game::OptionValue::Number(10.0));
+
+        // The editor still offers the default one.
+        call(&mut bridge, "loadGUIProfile", "Tactical Default");
+        assert_eq!(bridge.preset_step(), Some(Step::StyleDefault));
+    }
+
+    #[test]
+    fn a_styles_default_preset_is_offered_only_in_that_style() {
+        let (mut bridge, _) = bridge("style_offer");
+        let offers = |bridge: &mut Bridge| {
+            let Value::List(list) = bridge.answer("openhero_enumerateProfiles", &[]) else {
+                panic!("a list");
+            };
+            let shipped = bridge.presets.shipped().len() as f64;
+            let named = list.contains(&text("Tactical Default"));
+            assert_eq!(
+                list[0],
+                Value::Number(shipped + if named { 1.0 } else { 0.0 })
+            );
+            named
+        };
+        bridge.style = style("tactical", true);
+        assert!(offers(&mut bridge));
+        bridge.style = style("classic", false);
+        assert!(!offers(&mut bridge));
+        assert_eq!(call(&mut bridge, "profileExist", "Tactical Default"), 6.0);
+        assert_eq!(call(&mut bridge, "loadGUIProfile", "Tactical Default"), 3.0);
+    }
+
+    #[test]
+    fn deleting_a_styles_own_preset_keeps_the_choice_and_shows_the_shared_one() {
+        let (mut bridge, _) = bridge("style_delete");
+        change(&mut bridge, 1.0);
+        call(&mut bridge, "saveGUIProfile", "Shared");
+        bridge.presets.styles.choose("action", Some("Shared"));
+        bridge.style = style("action", false);
+        call(&mut bridge, "saveGUIProfile", "Mine");
+        bridge.preset_step();
+        assert_eq!(bridge.slot, "action");
+        call(&mut bridge, "deleteGUIProfile", "Mine");
+        // The movie then asks for SWTOR's.
+        call(&mut bridge, "loadGUIProfile", "default");
+        assert_eq!(bridge.preset_step(), Some(Step::OwnIsGone));
+        assert_eq!(bridge.preset_step(), None);
+        assert_eq!(bridge.presets.styles.preset("action"), Some("Mine"));
+        assert_eq!(bridge.presets.of_style("action").name, "Shared");
     }
 
     #[test]

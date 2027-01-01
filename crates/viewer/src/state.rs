@@ -169,6 +169,9 @@ pub struct Game {
     pub hover: Option<play::interact::HoverResult>,
     /// Interactive placeables (doors, terminals, consoles) in the current area.
     pub interactables: Vec<play::interact::Interactable>,
+    /// The script each of them runs, by its id. The same record can have
+    /// another script at each place, because a spawner can give it one.
+    pub object_scripts: std::collections::HashMap<u64, std::sync::Arc<swtor_story::hydra::Script>>,
     /// Active timed placeable interaction channel, if any.
     pub interact_channel: Option<play::interact::InteractChannel>,
     /// The bag item being used over time, if any.
@@ -211,6 +214,9 @@ pub struct Game {
     /// playing: played to its end, the use counts for the missions naming
     /// it, as the scene moves the mission rather than the click.
     pub talk_object: Option<String>,
+    /// The object the player used last, if its script has yet to play a
+    /// conversation to its end, and the quest log as the use found it.
+    pub object_use: Option<(String, sim::quests::Log)>,
     /// Where the way back puts the player: the area's entrance, or the
     /// practice arena's starting place.
     pub return_to: [i32; 3],
@@ -654,6 +660,20 @@ pub struct Npc {
     pub vendor_packages: Vec<String>,
     /// Whether this NPC repairs equipment (`npcVendorRepair`).
     pub vendor_repair: bool,
+    /// The placed encounter this NPC belongs to, by its instance in the area's
+    /// files. The members of one placed group share it.
+    pub encounter: Option<u64>,
+    /// Where the NPC's body is while that is not at `position`: it walks a
+    /// route, or a script sent it somewhere.
+    pub stands: Option<[i32; 3]>,
+}
+
+impl Npc {
+    /// Where the NPC is now, in sim centimetres. `position` stays the place
+    /// the area data gives it, which tells the copies of one record apart.
+    pub fn stands_at(&self) -> [i32; 3] {
+        self.stands.unwrap_or(self.position)
+    }
 }
 
 /// Live cutscene state for the open conversation: actor snapshots restored
@@ -963,6 +983,7 @@ impl Game {
             self.holocall = None;
             self.holocall_caller = None;
             self.talk_object = None;
+            self.object_use = None;
             if let Some(start) = self.scene.start.take() {
                 self.world.quests = start.quests;
                 self.alignment_flash.truncate(start.alignment_flash);

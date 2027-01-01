@@ -21,6 +21,7 @@ pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
 pub mod skin_hit;
+mod skin_points;
 pub mod surface_marks;
 
 use bevy::prelude::*;
@@ -40,6 +41,7 @@ impl Plugin for FxPlugin {
         app.add_plugins(MaterialPlugin::<fx::SoftParticleMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::SaberBladeMaterial>::default())
+            .add_plugins(MaterialPlugin::<saber_smear::SmearMaterial>::default())
             .init_resource::<fx::RoundBlades>()
             .init_resource::<fx::ReadyBlades>()
             .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
@@ -111,6 +113,10 @@ impl Plugin for FxPlugin {
             )
             .add_systems(
                 PostUpdate,
+                body_marks::hit_swept.after(body_marks::mark_bodies),
+            )
+            .add_systems(
+                PostUpdate,
                 saber_hits::sound_hits
                     .after(body_marks::mark_bodies)
                     .after(fx::step_fx_instances),
@@ -124,6 +130,8 @@ impl Plugin for FxPlugin {
                     fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
                     fx::ready_blades.before(fx::step_fx_instances),
                     skin_hit::find_sight.before(fx::step_fx_instances),
+                    fx::place_on_skin.before(fx::step_fx_instances),
+                    fx::meet_blades,
                     (
                         fx::step_fx_instances,
                         fx::keep_apart,

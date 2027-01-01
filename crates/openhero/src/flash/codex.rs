@@ -120,6 +120,16 @@ impl Greeting {
 }
 
 impl Codex {
+    /// Whether the character could still be given the entry called `name`.
+    pub(crate) fn lacks(&self, name: &str) -> bool {
+        self.character.is_some()
+            && !self.found.has(name)
+            && self
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.entry(name).is_some())
+    }
+
     /// Takes the entries waiting to be granted that are the character's to
     /// find and that they do not have yet.
     fn take_new(&mut self, catalog: &Catalog) -> Vec<Entry> {
@@ -407,6 +417,8 @@ mod tests {
             phased_out,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         g.npcs = vec![
             npc("spn.far", "trainer", 900, false),
