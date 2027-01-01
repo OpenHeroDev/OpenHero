@@ -226,6 +226,9 @@ pub(super) fn spawn_model_node(
     commands: &mut Commands,
     inst: &mut FxInstance,
     m: &ResolvedModel,
+    // Whether the effect budget lets the model draw. Other nodes may hang
+    // from the node or start at it, so the node is placed either way.
+    drawn: bool,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
     meshes: &mut Assets<Mesh>,
@@ -256,6 +259,9 @@ pub(super) fn spawn_model_node(
     }
     if !m.name.is_empty() {
         inst.events.push(FxEvent::Started(m.name.clone()));
+    }
+    if !drawn {
+        return;
     }
 
     // Invisible/dummy/test-axis/zero-scale models (e.g. `fx_dummy_cube.gr2`,
@@ -737,6 +743,9 @@ pub(super) fn spawn_emitter_node(
     // The entity `inst` is on.
     inst_entity: Entity,
     e: &ResolvedEmitter,
+    // Whether the effect budget lets the emitter make particles. Other nodes
+    // may hang from the node or start at it, so the node is placed either way.
+    drawn: bool,
     lifespan_override: Option<f32>,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
@@ -765,6 +774,9 @@ pub(super) fn spawn_emitter_node(
     };
     if super::particle_sim::simulated_kind(tree).is_none() {
         start_spin(inst, placed.entity, tree.spec.delta_rotation_3d.as_ref());
+        return;
+    }
+    if !drawn {
         return;
     }
     // The crystal colour of the caster's weapon picks a texture when the

@@ -4520,8 +4520,10 @@ pub fn arm_area_enemies(
                     &record,
                     &mut combat_hydra_cache,
                 );
-            let stages = swtor_world::catalog::spawner_script_from(&source, &spawner)
-                .filter(|id| crate::staged_show::is_show(install, &armory.catalog, *id));
+            let script = swtor_world::catalog::spawner_script_from(&source, &spawner);
+            let own = script.filter(|_| viewer_area::hydra_runner::owners::RUN_SCRIPTS);
+            let stages =
+                script.filter(|id| crate::staged_show::is_show(install, &armory.catalog, *id));
             // Whom a mission has the player defeat stays peaceful until then.
             let names = [
                 spawner.fqn.clone(),
@@ -4619,6 +4621,9 @@ pub fn arm_area_enemies(
             // peaceful (talkable) until it does.
             if !fights && mission_target {
                 pending.dormant.push((entity, spawner.clone(), names));
+            }
+            if spec.is_none() {
+                keep_script(install, &armory.catalog, &spawner, own, None, false);
             }
             if spec.is_some() && !attitude.0 {
                 info!("foes: {} fights as a combatant", spawner.fqn);
@@ -4840,6 +4845,7 @@ pub fn arm_area_enemies(
                         is_event_content: is_event,
                         missions_phase,
                         default_visible: true,
+                        place: Some(area_stream::move_points::NpcPlace::of(&spawner).0),
                         ..Default::default()
                     };
                     let rules = viewer_area::area_stream::cached_phase_rules();
@@ -4888,6 +4894,8 @@ pub fn arm_area_enemies(
                 let rules = PostRules::new(values, encounter.refill_ms);
                 let first = ledger.arm(id, &post_key, rules, extra + 1);
                 ledger.place(id, spawner.position, stages);
+                let scene = stages.is_some();
+                keep_script(install, &armory.catalog, &spawner, own, Some(id), scene);
                 // A full encounter has no room for more. Without a limit or a
                 // world encounter, more would come after everyone was defeated.
                 if first && extra + 1 == values.first_wave() && (values.limit.is_some() || respawns)
@@ -4934,6 +4942,37 @@ pub fn arm_area_enemies(
         println!("{line}");
         game.log.push(line);
     }
+}
+
+/// Keeps the script `script` that the spawner gives its character, so that the
+/// character runs it. `unit` is the character's unit when it can fight, and
+/// `stages` tells whether the unit's staged scenes play.
+pub(crate) fn keep_script(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    spawner: &viewer::model::Spawner,
+    script: Option<u64>,
+    unit: Option<EntityId>,
+    stages: bool,
+) {
+    use viewer_area::hydra_runner::owners;
+    let Some(id) = script else {
+        return;
+    };
+    let name = catalog.name_by_id(install, id).or_else(|| {
+        let read = catalog.fields_and_name_by_id(install, id);
+        read.ok().map(|(name, _)| name)
+    });
+    let Some(script) = name.filter(|name| name.starts_with("hyd.")) else {
+        return;
+    };
+    owners::register(owners::Owner {
+        record: spawner.fqn.clone(),
+        place: area_stream::move_points::NpcPlace::of(spawner).0,
+        script,
+        unit,
+        stages,
+    });
 }
 
 /// The faction a mission's target fights the player under. The sim asks the
@@ -6728,6 +6767,161 @@ mod script_selection_tests {
             "{:?}",
             slash(31, "OverlayDamage")
         );
+    }
+
+    /// The enemies' common blaster attack against a blocking lightsaber, from the
+    /// install: a deflected shot goes to the blade, asks for `Deflect` just before
+    /// it arrives and then comes back off the blade, and a parried one does not.
+    /// `Deflect` has clips for each kind of lightsaber on every body type. Without
+    /// an install it does nothing.
+    #[test]
+    fn a_blocked_bolt_is_deflected_by_each_kind_of_lightsaber() {
+        use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run};
+        use swtor_world::clipset::Weapon;
+        let Some(plans) = plans("abl.flurry.npc.ranged") else {
+            return;
+        };
+        let plan = find(&plans, "epp.flurry.npc.ranged").expect("the blaster attack");
+        let script = &plan.script;
+        let ctx = Context {
+            target_exists: true,
+            caster_weapons: swtor_combat_data::appearance_script::weapon_slots("Rifle"),
+            ..Default::default()
+        };
+        let shown = |result: EffResult| {
+            let mut run = Run::new(script);
+            run.add_result(result);
+            let mut out = run.start(script, &ctx);
+            out.extend(run.caster_note(script, &ctx, 7));
+            let early = out.len();
+            out.extend(run.projectile_near(script, &ctx, "parryBolt"));
+            let near = out.len();
+            out.extend(run.projectile_collide(script, &ctx, "parryBolt"));
+            let names = |out: &[Output]| -> Vec<String> {
+                out.iter()
+                    .filter_map(|o| match *o {
+                        Output::Effect(i) => script.effects[i].projectile_name.clone(),
+                        Output::Action(i) => Some(script.actions[i].action.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            [
+                names(&out[..early]),
+                names(&out[early..near]),
+                names(&out[near..]),
+            ]
+        };
+        let [fired, near, landed] = shown(EffResult::DEFLECT);
+        assert!(fired.contains(&"parryBolt".to_string()), "{fired:?}");
+        assert!(!fired.contains(&"attackBolt".to_string()), "{fired:?}");
+        assert_eq!(near, ["Deflect"]);
+        assert!(landed.contains(&"reflectBolt".to_string()), "{landed:?}");
+        let [fired, ..] = shown(EffResult::PARRY);
+        assert!(fired.contains(&"attackBolt".to_string()), "{fired:?}");
+
+        let root = tor_vfs::Install::find().unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
+        for body in [
+            "bfanew", "bfbnew", "bfnnew", "bfsnew", "bmanew", "bmfnew", "bmnnew", "bmsnew",
+        ] {
+            let folder = format!("/resources/anim/humanoid/{body}");
+            for weapon in [Weapon::Saber, Weapon::DualSaber, Weapon::Staff] {
+                let tok = weapon.token();
+                for (bearing, side) in [
+                    (0.0, "high_right_1"),
+                    (90.0, "west_right"),
+                    (-90.0, "east_right"),
+                ] {
+                    let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
+                    let clip = swtor_combat_data::actions::resolve_action(
+                        &install,
+                        &folder,
+                        &table,
+                        "Deflect",
+                        &inputs,
+                        &mut |_| 0,
+                    )
+                    .map(|r| r.clip)
+                    .unwrap_or_else(|e| panic!("{body} {weapon:?} {bearing}: {e}"));
+                    assert_eq!(clip, format!("cb_{tok}_deflect_{side}"), "{body}");
+                    let path = format!("{folder}/{clip}.jba");
+                    assert!(install.read(&path).is_some_and(|f| f.is_ok()), "{path}");
+                }
+            }
+        }
+    }
+
+    /// What a raised guard shows for a blocked melee hit, from the install. The
+    /// action table has `Block` and `Parry` for each kind of lightsaber, and the
+    /// two differ in front. Bare hands have neither, and their folder still holds
+    /// parries. The parry clips mark the moment at which the weapons meet. Without
+    /// an install it does nothing.
+    #[test]
+    fn a_blocked_melee_hit_has_clips_for_every_weapon_that_can_block() {
+        use swtor_world::clipset::Weapon;
+        use viewer_bodies::action_anim::{BLOCK_CONTACT_SECS, find_block_clip};
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
+        for body in [
+            "bfanew", "bfbnew", "bfnnew", "bfsnew", "bmanew", "bmfnew", "bmnnew", "bmsnew",
+        ] {
+            let folder = format!("/resources/anim/humanoid/{body}");
+            let present: std::collections::BTreeSet<String> =
+                swtor_world::clips::library_clip_names(&install, &folder)
+                    .into_iter()
+                    .collect();
+            let library = swtor_world::clips::library(&install, &folder).unwrap();
+            let found = |action: &str, weapon: Weapon, bearing: f32| {
+                let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
+                swtor_combat_data::actions::resolve_action(
+                    &install,
+                    &folder,
+                    &table,
+                    action,
+                    &inputs,
+                    &mut |_| 0,
+                )
+                .map(|r| r.clip)
+                .ok()
+            };
+            for weapon in [Weapon::Saber, Weapon::DualSaber, Weapon::Staff] {
+                let tok = weapon.token();
+                let block = found("Block", weapon, 0.0).unwrap();
+                let parry = found("Parry", weapon, 0.0).unwrap();
+                assert_eq!(block, format!("cb_{tok}_block_high_right_1"), "{body}");
+                assert!(parry.starts_with(&format!("cb_{tok}_parry_high_right_")));
+                for (bearing, side) in [(90.0, "west"), (-90.0, "east")] {
+                    let clip = Some(format!("cb_{tok}_parry_{side}_right"));
+                    assert_eq!(found("Block", weapon, bearing), clip, "{body}");
+                    assert_eq!(found("Parry", weapon, bearing), clip, "{body}");
+                }
+                assert!(present.contains(&block) && present.contains(&parry));
+                // Every parry clip is 1.07 s long.
+                let hit = fmt_swtor::aam::RIGHT_WEAPON_HIT;
+                let at = library.event_start(&parry, hit).unwrap() * 1.07;
+                assert!((at - BLOCK_CONTACT_SECS).abs() < 0.05, "{parry}: {at}");
+            }
+            for action in ["Block", "Parry"] {
+                assert_eq!(found(action, Weapon::Unarmed, 0.0), None, "{body}");
+                for side in ["N", "E", "W"] {
+                    let clip = find_block_clip(&present, Weapon::Unarmed, action, side);
+                    assert!(clip.is_some(), "{body} {action} {side}");
+                }
+            }
+        }
     }
 
     /// Resolves every target action named in the file `REACTION_LIST` (one

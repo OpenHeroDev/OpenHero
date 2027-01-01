@@ -260,8 +260,9 @@ fn resolve_floor_names(
 /// The elevator panels among area `here`'s placeables (`infos`, in the
 /// order the area's interactables are made from them), each with its
 /// placeable's index in `infos`. A panel needs a package with at least two
-/// floors and a script. Reads the area's named markers for "Teleport To"
-/// as well, which [`set_markers`] takes.
+/// floors and a script. Reads the area's named markers for the "Teleport To"
+/// of every placeable's script as well, also where no panel stands: a shuttle
+/// or a switch can move the player too. [`set_markers`] takes them.
 pub fn read(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -286,7 +287,12 @@ pub fn read(
                 .then_some((i, info, package, script))
         })
         .collect();
-    if found.is_empty() {
+    let teleports: Vec<String> = infos
+        .iter()
+        .filter_map(|info| info.script.as_deref())
+        .flat_map(teleports_of)
+        .collect();
+    if found.is_empty() && teleports.is_empty() {
         return Default::default();
     }
     let owned;
@@ -299,20 +305,23 @@ pub fn read(
     };
     // The markers serve any "Teleport To" an elevator's script names:
     // every named instance, and the instance ids (`wb.<id>`) and map notes
-    // (`mpn.…`) the panels' floor events name.
+    // (`mpn.…`) the scripts name.
     let mut names = parsed.map(elevators::markers).unwrap_or_default();
     let notes = swtor_world::map_notes::load(install, catalog, here);
     if let Some(parsed) = parsed {
-        let args: Vec<String> = found
-            .iter()
-            .flat_map(|(_, _, _, script)| floor_teleports(script))
-            .collect();
-        let extra =
-            elevators::resolve_targets(parsed, &names, &notes, args.iter().map(String::as_str));
+        let extra = elevators::resolve_targets(
+            parsed,
+            &names,
+            &notes,
+            teleports.iter().map(String::as_str),
+        );
         names.extend(extra);
     }
     info!("elevators: {} markers in {here}", names.len());
     let markers = names;
+    if found.is_empty() {
+        return (Vec::new(), markers);
+    }
     let ids: HashSet<u64> = found
         .iter()
         .flat_map(|(_, _, p, _)| p.floors.iter().filter_map(|f| f.panel))
@@ -449,9 +458,12 @@ fn floor_actions(script: &Script) -> impl Iterator<Item = &Action> {
         .flat_map(|e| e.groups.iter().flat_map(|g| g.actions.iter()))
 }
 
-/// The "Teleport To" arguments of a script's floor events.
-fn floor_teleports(script: &Script) -> Vec<String> {
-    floor_actions(script)
+/// The "Teleport To" arguments of all of a script's events.
+fn teleports_of(script: &Script) -> Vec<String> {
+    script
+        .events
+        .iter()
+        .flat_map(|e| e.groups.iter().flat_map(|g| g.actions.iter()))
         .filter(|a| a.name.trim().eq_ignore_ascii_case("Teleport To"))
         .map(|a| a.arg.clone())
         .collect()
@@ -735,7 +747,7 @@ pub fn open_fallback(
         catalog.as_deref(),
         false,
         window.is_some(),
-        run.is_some(),
+        run.is_some_and(|run| run.busy()),
     );
 }
 

@@ -1039,3 +1039,61 @@ fn a_medium_attack_grows_over_its_own_weapons_charge_time() {
     };
     assert_eq!((struck(ab(1)), struck(ab(2))), (1_450, 1_380));
 }
+
+#[test]
+fn a_lightsaber_that_turns_bolts_changes_no_cost_and_no_damage() {
+    use crate::Blade;
+    // Three shots at a blocker with each kind of weapon, one of them in the time
+    // for a Perfect Block.
+    let fight = |blade: Blade| {
+        let mut w = action_world();
+        let me = w.unit_mut(ME).unwrap();
+        me.blade = blade;
+        me.resource = Pool::new(10_000, 10_000, 0, 0);
+        w.step(&[(ME, Intent::Block(true))]);
+        let mut blocks = Vec::new();
+        for _ in 0..3 {
+            let foe = w.unit_mut(FOE).unwrap();
+            foe.gcd_until = 0;
+            foe.resource = Pool::new(10_000, 10_000, 0, 0);
+            w.step(&[(
+                FOE,
+                Intent::Use {
+                    ability: ab(2),
+                    aim: Aim::Target(ME),
+                },
+            )]);
+            blocks.extend(w.events.iter().filter_map(|e| match *e {
+                Event::Blocked {
+                    amount, perfect, ..
+                } => Some((amount, perfect)),
+                _ => None,
+            }));
+            advance(&mut w, 400);
+        }
+        let (me, foe) = (w.unit(ME).unwrap(), w.unit(FOE).unwrap());
+        (blocks, me.hp, me.resource.current, foe.hp)
+    };
+    let saber = fight(Blade::Lightsaber);
+    assert_eq!(saber, fight(Blade::Melee));
+    assert_eq!(saber.0, [(250, true), (500, false), (500, false)]);
+    assert_eq!(saber.1, 100_000 - 1_250);
+    assert_eq!(saber.2, 10_000 - 2 * BLOCK_COST_SMALL_POOL);
+    assert_eq!(saber.3, 100_000, "a turned bolt does not hurt its shooter");
+}
+
+#[test]
+fn only_a_lightsaber_turns_a_bolt_and_nothing_else() {
+    use crate::Blade;
+    let mut w = action_world();
+    for (blade, ability, turns) in [
+        (Blade::Lightsaber, ab(2), true),
+        (Blade::Lightsaber, ab(10), false),
+        (Blade::Lightsaber, ab(12), false),
+        (Blade::Melee, ab(2), false),
+        (Blade::None, ab(2), false),
+    ] {
+        w.unit_mut(ME).unwrap().blade = blade;
+        assert_eq!(w.turns_bolt(ME, ability), turns, "{blade:?} {ability:?}");
+    }
+}

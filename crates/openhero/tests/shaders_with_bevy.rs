@@ -156,7 +156,6 @@ const MAIN_PASS_SHADERS: &[(&str, &[&[&str]])] = &[
     ("viewer/skydome", &[&[]]),
     ("viewer/opacity_fade", &[&[], &["VERTEX_COLORS"]]),
     ("viewer/force_ghost", &[&[]]),
-    ("viewer/hologram", &[&[]]),
     (
         "viewer/animated_flipbook",
         &[

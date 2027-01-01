@@ -60,6 +60,34 @@ Hovering over any targetable world entity resolves both a cursor action and a ra
 - **Short right click on a conversational NPC** selects the NPC and opens its conversation when within interaction range (`4.0` meters).
 - **Short right click or Interact key on a placeable** activates the placeable when within interaction range (`4.0` meters). Dynamic doors toggle open/closed and update their walking collision state; timed placeables run an interaction channel bar that cancels on movement or damage; mission placeables advance matching mission objectives.
 
+### Blue Glow on Usable Objects
+
+SWTOR draws a soft blue light on objects the player has a reason to use. The light is an extra additive draw over the object's own surfaces. It is not part of the object's material, and it is not an outline.
+
+Two effect files in `/resources/art/fx/fxspec/selections/` describe it.
+
+| Look | File | Colour | Strength | Fresnel at the edge | Fresnel facing the camera |
+| --- | --- | --- | --- | --- | --- |
+| Pulse | `selection_pulse` | .135, .311, .804 | 0.25 to 0.5 and back, 1 second each way | 3 | 0.25 |
+| Under the mouse | `selection_selected`, first projector | .135, .311, .804 | the same as the pulse | 3 | 0.25 |
+| Flash when the mouse arrives | `selection_selected`, second projector | .132, .312, .808 | 0 to 0.76 and back to 0 within 0.25 seconds | 2 | -1 |
+
+The Fresnel weight is `saturate(dot(normal, view) * (facing - edge) + edge)`. All three projectors use a plain white picture, light both sides of a surface and have no fade with distance. A third file, `selection_highlighted`, belongs to characters under the mouse.
+
+An object pulses when its record does not forbid it, no conversation is open, and one of these is true.
+
+- Everyone can use the object at any time. The value 4 in the record's `plcPropState` number says so.
+- The object offers a mission.
+- The player can use the object now, and a mission's current task needs it.
+- The player can use the object now, and it holds loot.
+- The player can use the object now, and it gives a codex entry that the character does not have.
+
+The record's `plcTemplateNoGlow` field forbids the pulse. Mailboxes set it. It does not stop the light under the mouse.
+
+An object that is a single model glows as a whole. An object with a `dyn.` record glows only with the rows whose number for the present state contains the value 64. The communications console of the Esseles has that value in its state `On` and not in its state `Off`.
+
+OpenHero draws each glowing model once more with the projector material (`crates/openhero/src/object_glow.rs`). The rules are in `crates/swtor_story/src/placeables/glow.rs`. All objects with the same look share one material, so they pulse together, while in SWTOR each object starts its pulse at its own moment. In the action camera, the object that the Interact key would use counts as the one under the mouse. Harvesting nodes do not pulse yet.
+
 ## Restored Camera Settings and How to Re-Enable the Binary-Pass Settings
 
 Interactive testing showed that vertical focus height smoothing (`HeightSmoother`) lagged behind the player during upward movement such as jumping and climbing stairs. To keep the camera locked to the character while moving upward, the gameplay camera settings below were restored to OpenHero's previous defaults while keeping `HeightSmoother`, `BoomState`, and `viewer::camera_view_smoothed` compiled and tested in place.

@@ -2,7 +2,7 @@
 // skin wrap and velvet (`paletteMask.g`), hair/fur anisotropic sheen
 // (`paletteMask.b`), `#usesFur`, and `*_fade` player dissolve.
 
-#import viewer::swtor_tex::{tex_sample}
+#import viewer::swtor_tex::{tex_level, tex_sample}
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
@@ -379,7 +379,7 @@ fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutp
         var hair_spec = vec3<f32>(0.0);
         if has_dir && hair_w > 0.01 {
             let dir_uv = vec2<f32>(clamp(ndotl_raw, 0.0, 1.0), clamp(ndotv, 0.0, 1.0));
-            let dir_s = tex_sample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
+            let dir_s = tex_level(direction_map_texture, direction_map_sampler, dir_uv, 0.0).rgb;
 #ifdef MINSPEC
             hair_spec = dir_s * gloss.rgb * eff_light_no_lift * ao;
 #else

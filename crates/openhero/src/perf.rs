@@ -795,7 +795,6 @@ impl Plugin for MaterialChangeLogPlugin {
             viewer::garment::GarmentMaterial,
             viewer::creature::CreatureMaterial,
             viewer::atlas_char::AtlasCharMaterial,
-            viewer::hologram::HologramMaterial,
             viewer_fx::fx::SoftParticleMaterial,
             viewer_fx::fx::ProjectorDecalMaterial,
             viewer_fx::blaster::BlasterBoltMaterial,

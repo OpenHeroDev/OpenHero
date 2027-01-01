@@ -1,4 +1,4 @@
-//! Starting the first two flashpoints over for testing, from the menu bar's
+//! Starting a flashpoint or a story chapter over for testing, from the menu bar's
 //! Debug group and the Testing page of the Preferences window.
 //!
 //! The mission log's Reset puts a held run back to its start. This forgets
@@ -33,11 +33,33 @@ const TYTHON: Flashpoint = Flashpoint {
 };
 const ALL: [Flashpoint; 3] = [ESSELES, BLACK_TALON, TYTHON];
 
+/// A story chapter these commands know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Chapter {
+    name: &'static str,
+    mission: &'static str,
+    area: u64,
+    /// The level its mission needs.
+    level: u8,
+}
+
+/// The first chapter of Knights of the Fallen Empire. Its area places the player
+/// at the airlock, and the script of the area then launches the chapter.
+const FALLEN_EMPIRE: Chapter = Chapter {
+    name: "Knights of the Fallen Empire",
+    mission: "qst.exp.seasons.01.ep_01_the_hunt",
+    area: 4_611_686_303_496_684_000,
+    level: 60,
+};
+
 /// What a menu item asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Request {
     /// Wipe one, take its mission afresh and load it from its start.
     Restart(&'static str, u64),
+    /// Wipe a chapter, lift the character to its level, take its mission afresh
+    /// and load it from its start.
+    Chapter(Chapter),
     /// Wipe them all and stay here.
     WipeAll,
 }
@@ -50,6 +72,7 @@ impl Request {
             "openhero_restart_esseles" => restart(ESSELES),
             "openhero_restart_black_talon" => restart(BLACK_TALON),
             "openhero_restart_assault_on_tython" => restart(TYTHON),
+            "openhero_start_fallen_empire" => Some(Request::Chapter(FALLEN_EMPIRE)),
             "openhero_wipe_flashpoints" => Some(Request::WipeAll),
             _ => None,
         }
@@ -102,6 +125,7 @@ impl Request {
         let targets = match self {
             Request::Restart(name, area) => vec![Flashpoint { name, area }],
             Request::WipeAll => ALL.to_vec(),
+            Request::Chapter(chapter) => return chapter.start(missions, game),
         };
         let mut wiped = vec![];
         for f in targets {
@@ -129,18 +153,53 @@ impl Request {
             );
             info!("flashpoint test: {given}");
             game.log.push(given);
-            // A defeated player starts over alive.
-            if game.defeat.take().is_some()
-                && let Some(at) = game.world.unit(crate::PLAYER).map(|u| u.position)
-            {
-                sim::defeat::revive(&mut game.world, crate::PLAYER, at);
-            }
-            game.cut_talk();
-            crate::area_exits::ask_trip(crate::area_exits::Trip {
-                area: area.to_string(),
-                path: None,
-            });
+            set_out(game, area);
         }
+        wiped
+    }
+}
+
+/// Sends the player to the start of `area`.
+fn set_out(game: &mut crate::Game, area: u64) {
+    // A defeated player starts over alive.
+    if game.defeat.take().is_some()
+        && let Some(at) = game.world.unit(crate::PLAYER).map(|u| u.position)
+    {
+        sim::defeat::revive(&mut game.world, crate::PLAYER, at);
+    }
+    game.cut_talk();
+    crate::area_exits::ask_trip(crate::area_exits::Trip {
+        area: area.to_string(),
+        path: None,
+    });
+}
+
+impl Chapter {
+    /// Answers the missions wiped. Without the chapter's mission nothing changes.
+    fn start(self, missions: &swtor_world::quests::Missions, game: &mut crate::Game) -> Vec<u64> {
+        let wiped = missions.chapter_missions(self.mission);
+        let Some(&own) = wiped.first() else {
+            let line = format!("{}: its mission was not found.", self.name);
+            info!("chapter test: {line}");
+            game.log.push(line);
+            return wiped;
+        };
+        for mission in &wiped {
+            game.world.quests.forget(*mission);
+        }
+        if crate::experience::raise_to_level(game, self.level) {
+            let line = format!("{}: you are now level {}.", self.name, self.level);
+            info!("chapter test: {line}");
+            game.log.push(line);
+        }
+        let given = missions.grant(&mut game.world.quests, own);
+        let given = match given.and_then(|_| missions.get(own)) {
+            Some(mission) => format!("New mission: {}", mission.label()),
+            None => format!("{}: its mission could not be taken.", self.name),
+        };
+        info!("chapter test: {given}");
+        game.log.push(given);
+        set_out(game, self.area);
         wiped
     }
 }
@@ -155,12 +214,52 @@ mod tests {
             "openhero_restart_esseles",
             "openhero_restart_black_talon",
             "openhero_restart_assault_on_tython",
+            "openhero_start_fallen_empire",
             "openhero_wipe_flashpoints",
         ] {
             assert!(flash_hud::menubar::find_item(id).is_some(), "{id}");
             assert!(Request::of(id).is_some(), "{id}");
         }
         assert_eq!(Request::of("openhero_reset_quests"), None);
+    }
+
+    #[test]
+    fn the_chapter_starts_afresh_at_its_level() {
+        use swtor_world::quests::{Mission, Missions};
+        let mission = |id: u64, name: &str| Mission {
+            id,
+            name: name.into(),
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![
+            mission(1, FALLEN_EMPIRE.mission),
+            mission(2, "qst.exp.seasons.01_bonuses.ep_01_escape"),
+            mission(3, "qst.location.tython.trial"),
+        ]);
+        let mut game = crate::new_game(false);
+        game.player_level = 7;
+        for quest in 1..=3 {
+            game.world.quests.take(quest);
+            game.world.quests.finish(quest);
+        }
+        let start = Request::Chapter(FALLEN_EMPIRE);
+        assert_eq!(start.apply(&missions, &mut game), [1, 2]);
+        assert_eq!(game.player_level, 60);
+        assert_eq!(game.world.quests.step(1), Some(1));
+        assert_eq!(game.world.quests.progress(2), None);
+        assert_eq!(game.world.quests.finished().collect::<Vec<_>>(), vec![3]);
+        // A character beyond that level keeps theirs.
+        game.player_level = 80;
+        start.apply(&missions, &mut game);
+        assert_eq!(game.player_level, 80);
+        // Without the mission the character and the log stay as they are.
+        game.player_level = 7;
+        assert!(
+            start
+                .apply(&Missions::from_list(vec![]), &mut game)
+                .is_empty()
+        );
+        assert_eq!(game.player_level, 7);
     }
 
     #[test]

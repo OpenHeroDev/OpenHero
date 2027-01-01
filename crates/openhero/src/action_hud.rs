@@ -1864,7 +1864,7 @@ fn update_key_marker(
             let spot = match target {
                 InteractTarget::Npc(i) => {
                     let npc = g.npcs.get(i)?;
-                    let post = viewer::to_bevy(npc.position);
+                    let post = viewer::to_bevy(npc.stands_at());
                     // An NPC who can fight has a unit of their own, and their
                     // nameplate hangs over that unit.
                     let fighter = g.world.units.iter().find(|u| {
@@ -2210,8 +2210,8 @@ fn update_compass(
     // once an NPC is near enough and in view.
     let posts = std::cell::OnceCell::new();
     for npc in g.npcs.iter().filter(|n| !n.phased_out) {
-        let dx = (npc.position[0] - me_pos[0]) as f32;
-        let dy = (npc.position[1] - me_pos[1]) as f32;
+        let dx = (npc.stands_at()[0] - me_pos[0]) as f32;
+        let dy = (npc.stands_at()[1] - me_pos[1]) as f32;
         let dist_m = (dx * dx + dy * dy).sqrt() / 100.0;
         if dist_m > 80.0 || dist_m < 0.5 {
             continue;

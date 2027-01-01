@@ -6,10 +6,8 @@ pub(crate) static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 fn ensure_temp_settings_dir() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero-live-trace-tests-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero-live-trace-tests-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         // SAFETY: Initialized once under `Once` while `LIVE_STATE_LOCK` serializes live tests.
         unsafe {
@@ -1307,6 +1305,8 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
             phased_out: false,
             vendor_packages: vec!["pkg.vendor.tier01.wpn.lightsabers".into()],
             vendor_repair: true,
+            encounter: None,
+            stands: None,
         };
         session.open_npc(&other_npc, 1, &install, &catalog, taxis.credits(), &thread);
         assert!(session.open);

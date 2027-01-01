@@ -170,8 +170,14 @@ impl Collection {
         }
     }
 
+    /// Whether the player can wear `style`. An addon's items are in no
+    /// vendor's stock or loot, so their looks are there from the start.
     pub(super) fn has(&self, style: &Style) -> bool {
         self.unlocked.contains(&style.key)
+            || style
+                .sources
+                .iter()
+                .any(|s| s.record.starts_with(tor_vfs::items::PREFIX))
     }
 }
 
@@ -208,6 +214,13 @@ mod tests {
             wardrobe: Wardrobe::from_text(&text).unwrap(),
             hues: vec![],
         }
+    }
+
+    #[test]
+    fn an_addons_looks_need_no_collecting() {
+        let text = "left_out\t0\nstyle\t64\tchest:1\nfrom\t1\t2\t\t\titm.addon.set.robe\ticon\tRobe\nend\n";
+        let wardrobe = Wardrobe::from_text(text).unwrap();
+        assert!(Collection::default().has(&wardrobe.styles[0]));
     }
 
     #[test]

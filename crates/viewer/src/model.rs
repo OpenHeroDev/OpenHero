@@ -1731,8 +1731,18 @@ pub struct LocalBone {
 impl LocalBone {
     /// Decomposes a row-vector `gr2::Mat4` local bone matrix into rotation and
     /// translation.
+    ///
+    /// The effect points on a body's left hip, knee and elbow are stored
+    /// mirrored along Y. A pose holds turns and moves only, so the mirror is
+    /// lost, and what is left has to keep the bone's own X and Z axes
+    /// (inferred). A Zakuul Knight's shield then lies along the outside of the
+    /// forearm. With the sign taken out of X, as the plain decomposition does,
+    /// it hangs behind the elbow.
     pub fn from_gr2_matrix(m: &gr2::Mat4) -> Self {
-        let mat = bevy::math::Mat4::from_cols_array_2d(m);
+        let mut mat = bevy::math::Mat4::from_cols_array_2d(m);
+        if mat.determinant() < 0.0 {
+            mat.y_axis = -mat.y_axis;
+        }
         let (_, rotation, translation) = mat.to_scale_rotation_translation();
         let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-6 {
             rotation.normalize()
@@ -2081,6 +2091,24 @@ pub fn npc_spawn_rotation(q: fmt_swtor::math::Quat) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mirrored_effect_point_keeps_its_x_and_z_axes() {
+        use bevy::math::{Mat4, Quat, Vec3};
+        let turn = Quat::from_euler(bevy::math::EulerRot::XYZ, 0.4, -1.1, 2.0);
+        let at = Vec3::new(0.1, -0.2, 0.3);
+        let plain = Mat4::from_rotation_translation(turn, at);
+        let mirrored = plain * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+        for m in [plain, mirrored] {
+            let bone = LocalBone::from_gr2_matrix(&m.to_cols_array_2d());
+            let whole = Mat4::from_quat(bone.rotation);
+            for axis in [Vec3::X, Vec3::Z] {
+                let off = whole.transform_vector3(axis) - m.transform_vector3(axis);
+                assert!(off.length() < 1e-5, "{axis} is off by {off}");
+            }
+            assert!((bone.translation - at).length() < 1e-5);
+        }
+    }
     use fmt_swtor::gr2::{Mesh as GMesh, Piece, Vertex};
 
     fn quad(indices: Vec<u16>) -> GMesh {

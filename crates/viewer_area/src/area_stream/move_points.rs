@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use fmt_swtor::area::{Instance, Prop};
+use fmt_swtor::math::Quat as Turn;
 use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, world_transform};
 use viewer_bodies::{Body, NpcLocomotion, NpcSpawner, SkinnedBody};
 
@@ -36,6 +37,16 @@ fn place_of(at: [f32; 3]) -> [i32; 3] {
     viewer::from_bevy(Vec3::from(at)).map(|x| x.round() as i32)
 }
 
+/// One of a spawner's move points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovePoint {
+    pub number: i32,
+    /// Where it is, in metres.
+    pub position: [f32; 3],
+    /// The way it faces, as a spawner's own turn does.
+    pub turn: Turn,
+}
+
 /// A placed spawner and its move points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnerPoints {
@@ -45,17 +56,13 @@ pub struct SpawnerPoints {
     pub npcs: Vec<String>,
     /// Where the spawner stands, in metres.
     pub position: [f32; 3],
-    /// Each point's number and place, in metres.
-    pub points: Vec<(i32, [f32; 3])>,
+    pub points: Vec<MovePoint>,
 }
 
 impl SpawnerPoints {
-    /// The place of the point with this number.
-    pub fn point(&self, number: i32) -> Option<[f32; 3]> {
-        self.points
-            .iter()
-            .find(|(own, _)| *own == number)
-            .map(|(_, at)| *at)
+    /// The point with this number.
+    pub fn point(&self, number: i32) -> Option<&MovePoint> {
+        self.points.iter().find(|point| point.number == number)
     }
 
     fn is_meant_by(&self, target: &str) -> bool {
@@ -91,11 +98,10 @@ impl AreaMovePoints {
 
 /// The move points in one room's instances: the path and place of the spawner
 /// each belongs to, with its points.
-#[allow(clippy::type_complexity)]
 fn points_in_room(
     assets: &HashMap<u64, &str>,
     instances: &[Instance],
-) -> Vec<(String, [f32; 3], Vec<(i32, [f32; 3])>)> {
+) -> Vec<(String, [f32; 3], Vec<MovePoint>)> {
     let is_point = |inst: &&Instance| {
         assets
             .get(&inst.asset)
@@ -107,10 +113,15 @@ fn points_in_room(
     }
     points.sort_by_key(|inst| inst.id);
     let objects: HashMap<u64, &Instance> = instances.iter().map(|i| (i.id, i)).collect();
-    let place = |id| world_transform(&objects, id).map(|(at, _)| (at * GR2_TO_METRES).to_array());
-    let mut of_spawner: Vec<(u64, Vec<(i32, [f32; 3])>)> = Vec::new();
+    let place = |id| {
+        world_transform(&objects, id).map(|(at, turn)| ((at * GR2_TO_METRES).to_array(), turn))
+    };
+    let mut of_spawner: Vec<(u64, Vec<MovePoint>)> = Vec::new();
     for inst in points {
-        let (Some(parent), Some(at)) = (inst.parent().filter(|p| *p != 0), place(inst.id)) else {
+        let Some(parent) = inst.parent().filter(|p| *p != 0) else {
+            continue;
+        };
+        let Some((position, turn)) = place(inst.id) else {
             continue;
         };
         let known = match of_spawner.iter().position(|(id, _)| *id == parent) {
@@ -126,13 +137,17 @@ fn points_in_room(
             Prop::Int(number) if *id == POINT_NUMBER => Some(*number),
             _ => None,
         });
-        own.push((number.unwrap_or(own.len() as i32 + 1), at));
+        own.push(MovePoint {
+            number: number.unwrap_or(own.len() as i32 + 1),
+            position,
+            turn,
+        });
     }
     of_spawner
         .into_iter()
         .filter_map(|(id, points)| {
             let path = assets.get(&objects.get(&id)?.asset)?;
-            Some((path.to_string(), place(id)?, points))
+            Some((path.to_string(), place(id)?.0, points))
         })
         .collect()
 }
@@ -233,7 +248,7 @@ pub fn send_to_points<'a>(
             info!("hydra_move: the {target} at {other:.1} has no move point");
             continue;
         }
-        let Some(dest) = spawner.point(number) else {
+        let Some(&MovePoint { position, turn, .. }) = spawner.point(number) else {
             info!(
                 "hydra_move: {} at {:.1?} has no move point {number}",
                 spawner.spawner, spawner.position
@@ -259,7 +274,7 @@ pub fn send_to_points<'a>(
             continue;
         }
         info!(
-            "hydra_move: {} at {:.1?} goes to move point {number} at {dest:.1?}",
+            "hydra_move: {} at {:.1?} goes to move point {number} at {position:.1?}",
             spawner.spawner, spawner.position
         );
         let record = record.0.clone();
@@ -272,7 +287,8 @@ pub fn send_to_points<'a>(
             };
             // It runs (inferred). The Padawans have five seconds for 40 to 67 m.
             let from = home.translation.to_array();
-            let leg = NpcPatrol::single_destination(record, from, dest, false);
+            let mut leg = NpcPatrol::single_destination(record, from, position, false);
+            leg.face = Some(viewer::model::npc_spawn_rotation(turn));
             let route = npc.take::<NpcPatrol>();
             if !moved {
                 npc.insert(LeftPlace { home, route });
@@ -326,6 +342,69 @@ pub fn return_hidden_to_places(
     }
 }
 
+/// How far a body is from the place of its spawner before it counts as being
+/// somewhere else, in centimetres.
+const AWAY_CM: i64 = 50;
+/// How far a body goes before its place is noted again, in centimetres.
+const NOTED_EVERY_CM: i64 = 20;
+
+fn apart_squared(a: [i32; 3], b: [i32; 3]) -> i64 {
+    (0..3)
+        .map(|i| (i64::from(a[i]) - i64::from(b[i])).pow(2))
+        .sum()
+}
+
+/// Notes where the characters are who walk or whom a script sent somewhere
+/// (`viewer::Npc::stands`). The player talks to them and points at them there,
+/// and not at the place their spawner has.
+#[allow(clippy::type_complexity)]
+pub fn note_where_npcs_stand(
+    mut game: ResMut<Game>,
+    moved: Query<(Entity, &NpcPlace, &NpcSpawner, &Transform), (Without<Body>, Changed<Transform>)>,
+    bodies: Query<(), (With<NpcPlace>, Without<Body>)>,
+    mut known: Local<HashMap<Entity, (usize, [i32; 3])>>,
+) {
+    // A scene moves its cast about, and puts them back when it closes.
+    if game.talk.is_some() {
+        return;
+    }
+    // Whoever has no body any more gets the next one at their own place. The
+    // body of one who fights is followed by the fight.
+    known.retain(|entity, (index, place)| {
+        let there = bodies.contains(*entity);
+        let stands = |npc: &viewer::Npc| npc.position == *place && npc.stands.is_some();
+        if !there && game.npcs.get(*index).is_some_and(stands) {
+            game.npcs[*index].stands = None;
+        }
+        there
+    });
+    for (entity, place, record, at) in &moved {
+        let is_it = |npc: &viewer::Npc| {
+            npc.position == place.0 && npc.record.eq_ignore_ascii_case(&record.0)
+        };
+        let index = match known.get(&entity) {
+            Some((index, _)) if game.npcs.get(*index).is_some_and(is_it) => *index,
+            _ => {
+                let Some(index) = game.npcs.iter().position(is_it) else {
+                    continue;
+                };
+                known.insert(entity, (index, place.0));
+                index
+            }
+        };
+        let now = place_of(at.translation.to_array());
+        let away = apart_squared(now, place.0) > AWAY_CM.pow(2);
+        let before = game.npcs[index].stands;
+        let news = match before {
+            Some(before) => !away || apart_squared(now, before) > NOTED_EVERY_CM.pow(2),
+            None => away,
+        };
+        if news {
+            game.npcs[index].stands = away.then_some(now);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,8 +454,8 @@ mod tests {
                 }
             })
             .collect();
-        let near = |at: Option<[f32; 3]>, wanted: [f32; 3]| {
-            at.is_some_and(|at| Vec3::from(at).distance(Vec3::from(wanted)) < 0.01)
+        let near = |at: Option<&MovePoint>, wanted: [f32; 3]| {
+            at.is_some_and(|at| Vec3::from(at.position).distance(Vec3::from(wanted)) < 0.01)
         };
         let points = AreaMovePoints(read);
         assert_eq!(points.of("npc.test.captive", None).len(), 2);
@@ -391,6 +470,10 @@ mod tests {
         let second = points.of("spn.test.captive", Some([49.0, 0.0, 0.0]));
         assert!(near(second[0].point(3), [50.0, 0.0, -10.0]));
         assert_eq!(second[0].point(1), None);
+        // It faces the way its spawner is turned.
+        let turned = second[0].point(3).expect("the point").turn;
+        let faces = viewer::model::npc_spawn_rotation(turned) * Vec3::Z;
+        assert!(faces.distance(Vec3::Z) < 0.01, "{faces}");
     }
 
     /// Only the captive of the opened cage walks, and it has no route before.
@@ -409,6 +492,8 @@ mod tests {
                 phased_out: false,
                 vendor_packages: vec![],
                 vendor_repair: false,
+                encounter: None,
+                stands: None,
             });
             world
                 .spawn((
@@ -425,7 +510,11 @@ mod tests {
                     spawner: "spn.test.captive".into(),
                     npcs: vec!["npc.test.captive".into()],
                     position: *at,
-                    points: vec![(1, [at[0], 0.0, 40.0])],
+                    points: vec![MovePoint {
+                        number: 1,
+                        position: [at[0], 0.0, 40.0],
+                        turn: Turn::IDENTITY,
+                    }],
                 })
                 .collect(),
         );
@@ -446,7 +535,64 @@ mod tests {
         assert!(world.get::<NpcPatrol>(bodies[0]).is_none());
         let leg = world.get::<NpcPatrol>(bodies[1]).expect("it walks");
         assert_eq!(leg.waypoints[0].position, [50.0, 0.0, 40.0]);
+        assert!(leg.face.is_some());
         assert!(world.get::<LeftPlace>(bodies[1]).is_some());
         assert!(world.get::<NpcLocomotion>(bodies[1]).is_some());
+    }
+
+    /// Commander Narlock runs 12 m from his spawner, and the player talks to
+    /// him where he is then.
+    #[test]
+    fn a_character_is_where_its_body_went() {
+        let mut app = App::new();
+        let mut game = crate::config::new_game(false);
+        let homes = [[10.0, 0.0, 0.0], [50.0, 0.0, 0.0]];
+        for at in homes {
+            game.npcs.push(viewer::Npc {
+                name: "guard".into(),
+                record: "enc.test.guards".into(),
+                position: place_of(at),
+                conversation: None,
+                screen_name: None,
+                phased_out: false,
+                vendor_packages: vec![],
+                vendor_repair: false,
+                encounter: None,
+                stands: None,
+            });
+        }
+        app.insert_resource(game);
+        app.add_systems(Update, note_where_npcs_stand);
+        let bodies = homes.map(|at| {
+            app.world_mut()
+                .spawn((
+                    NpcPlace(place_of(at)),
+                    NpcSpawner("enc.test.guards".into()),
+                    Transform::from_translation(Vec3::from(at)),
+                ))
+                .id()
+        });
+        let stands = |app: &App| -> Vec<Option<[i32; 3]>> {
+            let npcs = &app.world().resource::<Game>().npcs;
+            npcs.iter().map(|npc| npc.stands).collect()
+        };
+        app.update();
+        assert_eq!(stands(&app), [None, None]);
+
+        let went = [50.0, 0.0, 12.0];
+        app.world_mut()
+            .get_mut::<Transform>(bodies[1])
+            .expect("a body")
+            .translation = Vec3::from(went);
+        app.update();
+        assert_eq!(stands(&app), [None, Some(place_of(went))]);
+        let guard = app.world().resource::<Game>().npcs[1].clone();
+        assert_eq!(guard.stands_at(), place_of(went));
+        assert_eq!(guard.position, place_of(homes[1]));
+
+        // The next body stands at the spawner again.
+        app.world_mut().despawn(bodies[1]);
+        app.update();
+        assert_eq!(stands(&app), [None, None]);
     }
 }

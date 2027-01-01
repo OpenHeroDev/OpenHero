@@ -1,17 +1,31 @@
-//! Rearranges SWTOR's interface while the tactical style is on, after KOTOR:
-//! the player's frame in a lower corner, the round minimap at the top left and
-//! the menu bar at the top right. The target's frame and the first two
-//! quickbars go away, since the ability selector covers them. The player's
-//! own layout is not changed, and comes back with the other styles.
+//! The interface's arrangement in each combat style.
+//!
+//! The player can choose an interface preset for each style, and the HUD
+//! ([`flash_hud::StyleLayout`]) shows the one of the style being played. A
+//! style without a choice uses the shared preset.
+//!
+//! The tactical style has two default presets, after KOTOR, for a player who
+//! chose none for it: the player's frame in a lower corner, the round minimap
+//! at the top left and the menu bar at the top right. The target's frame and
+//! the first two quickbars go away, since the ability selector covers them. The
+//! HUD lays them over the shared preset, which does not change. No other style
+//! gets them.
 //!
 //! The ability wheel holds what is on the first two quickbars, so those go
 //! away in every style while the wheel is on.
 
+use flash_hud::StyleLayout;
 use flash_hud::game::{OptionValue, ProfileOption};
+use input::options::CombatStyle;
 
 use super::{Overlay, game_windows};
 
-/// What the player chose for the style.
+/// What the tactical style's two default presets are called, by whether the
+/// lower corners are swapped. SWTOR's Interface Editor lists the one in use,
+/// and only in that style.
+pub(super) const TACTICAL_DEFAULTS: [&str; 2] = ["Tactical Default", "Tactical Default Swapped"];
+
+/// What the player chose for the tactical style's default presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Wanted {
     /// Keep the first two quickbars up.
@@ -20,48 +34,131 @@ pub(super) struct Wanted {
     pub swapped: bool,
 }
 
+/// What the interface said of the preset it shows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shown {
+    /// It is one that the player chose for the style being played.
+    pub own: bool,
+    /// It has the first two quickbars switched off.
+    pub main_bars_off: bool,
+}
+
+/// What the interface has to be told.
+#[derive(Debug, Default, PartialEq)]
+struct Told {
+    overrides: Option<Vec<ProfileOption>>,
+    style: Option<StyleLayout>,
+}
+
 /// What was asked for, and what the interface was last told.
 #[derive(Debug, Default)]
 pub(super) struct Layout {
-    /// The tactical style's choices, while that style is on.
+    pub style: CombatStyle,
+    /// The choices for the default presets, while the tactical style is on.
     pub wanted: Option<Wanted>,
     /// The ability wheel stands in for the first two quickbars.
     pub wheel: bool,
-    told: Option<(Option<Wanted>, bool)>,
+    pub shown: Shown,
+    told_wheel: bool,
+    /// The style, its choices and whether its default preset has the first two
+    /// quickbars.
+    told_style: Option<(CombatStyle, Option<Wanted>, bool)>,
+    away: bool,
 }
 
 impl Layout {
     /// Whether the first two quickbars are away.
     pub(super) fn bars_away(&self) -> bool {
-        self.told.is_some_and(|(_, away)| away)
+        self.away
     }
 
-    /// The change to make now, if any. The Interface Editor needs the
-    /// player's own layout, and abilities are dragged from the Abilities
-    /// window to a quickbar.
-    fn tick(&mut self, editing: bool, dragging: bool) -> Option<Vec<ProfileOption>> {
-        let covered = self.wheel || self.wanted.is_some_and(|w| !w.quickbars);
-        let away = covered && !dragging;
-        let told = (!editing && (away || self.wanted.is_some())).then_some((self.wanted, away));
-        if told == self.told {
-            return None;
+    /// The changes to make now. The Interface Editor needs the player's own
+    /// layout, and abilities are dragged from the Abilities window to a
+    /// quickbar. The HUD itself sees to it that the style's preset does not
+    /// change while the editor is open.
+    fn tick(&mut self, editing: bool, dragging: bool) -> Told {
+        let mut told = Told::default();
+        let wheel = self.wheel && !editing && !dragging;
+        if wheel != self.told_wheel {
+            self.told_wheel = wheel;
+            told.overrides = Some(if wheel { bars_off() } else { Vec::new() });
         }
-        self.told = told;
-        Some(told.map_or_else(Vec::new, |(w, away)| changes(w, away)))
+        let default_bars = self.wanted.is_none_or(|w| w.quickbars || dragging);
+        let style = (self.style, self.wanted, default_bars);
+        // The quickbars that the editor shows do not depend on which window is
+        // open beside it.
+        let wait = editing
+            && self
+                .told_style
+                .is_some_and(|(s, w, _)| (s, w) == (self.style, self.wanted));
+        if self.told_style != Some(style) && !wait {
+            self.told_style = Some(style);
+            told.style = Some(StyleLayout {
+                key: self.style.key(),
+                default_name: self
+                    .wanted
+                    .map_or("", |w| TACTICAL_DEFAULTS[usize::from(w.swapped)])
+                    .to_string(),
+                layout: self
+                    .wanted
+                    .map_or_else(Vec::new, |w| changes(w, !default_bars)),
+            });
+        }
+        let preset_has_none = if self.shown.own {
+            self.wanted.is_some() && self.shown.main_bars_off
+        } else {
+            !default_bars
+        };
+        self.away = !editing && (wheel || preset_has_none);
+        told
     }
+}
+
+/// Takes over which style is played and what its arrangement depends on, and
+/// tells the interface.
+pub(super) fn follow(o: &mut Overlay, g: &viewer::Game) {
+    o.tactical_layout.style = g.style;
+    o.tactical_layout.wanted = (g.style == CombatStyle::Tactical).then_some(Wanted {
+        quickbars: g.menu.gameplay.tactical_quickbars,
+        swapped: g.menu.gameplay.tactical_swap_corners,
+    });
+    // Without a key for the wheel on the device in use, the quickbars are the only place that
+    // shows the abilities.
+    let device = match g.frame.last_device {
+        input::Device::Gamepad => input::options::PAD,
+        input::Device::KeyboardMouse => input::options::KEYBOARD,
+    };
+    let profile = g.mapper.profiles.get(device);
+    o.tactical_layout.wheel = g.menu.gameplay.ability_wheel
+        && profile.is_some_and(|p| p.has_action(input::Action::AbilityWheel));
+    sync(o);
 }
 
 /// Tells the interface when something about the arrangement has changed.
 pub(super) fn sync(o: &mut Overlay) {
     let dragging = game_windows::is_open(o, game_windows::Win::Abilities);
     let was_away = o.tactical_layout.bars_away();
-    if let Some(changes) = o.tactical_layout.tick(o.layout_editor_open, dragging) {
-        o.thread.set_layout_overrides(changes);
-        if was_away && !o.tactical_layout.bars_away() {
-            // A bar that was off may have missed a change: fill them again.
-            o.sent.bar.clear();
-        }
+    let told = o.tactical_layout.tick(o.layout_editor_open, dragging);
+    if let Some(overrides) = told.overrides {
+        o.thread.set_layout_overrides(overrides);
     }
+    if let Some(style) = told.style {
+        o.thread.set_style(style);
+    }
+    if was_away && !o.tactical_layout.bars_away() {
+        // A bar that was off may have missed a change: fill them again.
+        o.sent.bar.clear();
+    }
+}
+
+fn bars_off() -> Vec<ProfileOption> {
+    ["QuickBar1", "QuickBar2"]
+        .map(|bar| ProfileOption {
+            bucket: bar.into(),
+            option: "enabled".into(),
+            value: OptionValue::Bool(false),
+        })
+        .into()
 }
 
 /// How the interface counts a window's place (`docs/HUD.md`, "The profile,
@@ -95,8 +192,9 @@ const OVER_BUTTONS: f64 = 64.0;
 /// own side.
 const BUTTONS_SIDE: f64 = 9.0;
 
-fn changes(w: Option<Wanted>, bars_away: bool) -> Vec<ProfileOption> {
-    let mut out = Vec::new();
+/// What the tactical style's default preset changes on the shared one.
+fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
+    let mut out = if bars_away { bars_off() } else { Vec::new() };
     let mut set = |bucket: &str, option: &str, value| {
         out.push(ProfileOption {
             bucket: bucket.into(),
@@ -105,13 +203,6 @@ fn changes(w: Option<Wanted>, bars_away: bool) -> Vec<ProfileOption> {
         });
     };
     let on = OptionValue::Bool;
-    if bars_away {
-        set("QuickBar1", "enabled", on(false));
-        set("QuickBar2", "enabled", on(false));
-    }
-    // The rest belongs to the tactical style.
-    let Some(w) = w else { return out };
-
     for bucket in [
         "TargetPortrait",
         "TargetCastbar",
@@ -202,35 +293,57 @@ mod tests {
         value
     }
 
+    fn tactical(wanted: Wanted) -> Layout {
+        Layout {
+            style: CombatStyle::Tactical,
+            wanted: Some(wanted),
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn the_layout_changes_with_the_style_and_comes_back_after_it() {
+    fn only_the_tactical_style_has_default_presets() {
         let mut l = Layout::default();
-        assert_eq!(l.tick(false, false), None, "another style");
-        l.wanted = Some(PLAIN);
-        assert!(!l.tick(false, false).unwrap().is_empty());
-        assert!(l.bars_away());
-        assert_eq!(l.tick(false, false), None, "told once");
-        assert_eq!(l.tick(true, false), Some(vec![]), "the Interface Editor");
-        assert!(!l.bars_away());
-        assert!(l.tick(false, false).is_some());
+        for style in [CombatStyle::Classic, CombatStyle::Action] {
+            l.style = style;
+            let told = l.tick(false, false);
+            let layout = told.style.expect("another style");
+            assert_eq!(layout.key, style.name().to_lowercase());
+            assert!(layout.layout.is_empty() && layout.default_name.is_empty());
+            assert_eq!(told.overrides, None);
+            assert_eq!(l.tick(false, false), Told::default(), "told once");
+            assert!(!l.bars_away());
+        }
+        l.style = CombatStyle::Tactical;
+        let mut names = Vec::new();
+        for swapped in [false, true] {
+            l.wanted = Some(Wanted { swapped, ..PLAIN });
+            let layout = l.tick(false, false).style.expect("another preset");
+            assert_eq!(layout.key, "tactical");
+            assert!(!layout.layout.is_empty());
+            assert!(l.bars_away());
+            names.push(layout.default_name);
+        }
+        assert_eq!(names, TACTICAL_DEFAULTS);
+        l.style = CombatStyle::Classic;
         l.wanted = None;
-        assert_eq!(l.tick(false, false), Some(vec![]));
+        let layout = l.tick(false, false).style.expect("another style");
+        assert!(layout.layout.is_empty());
+        assert!(!l.bars_away());
     }
 
     #[test]
     fn the_quickbars_stay_for_the_option_and_for_dragging() {
         let off = Some(OptionValue::Bool(false));
-        let mut l = Layout {
-            wanted: Some(PLAIN),
-            ..Default::default()
-        };
-        let told = l.tick(false, false).unwrap();
+        let mut l = tactical(PLAIN);
+        let told = l.tick(false, false).style.unwrap().layout;
         assert_eq!(value(&told, "QuickBar1", "enabled"), off);
         assert_eq!(value(&told, "QuickBar2", "enabled"), off);
         assert_eq!(value(&told, "QuickBar3", "enabled"), None);
-        let told = l.tick(false, true).unwrap();
+        let told = l.tick(false, true).style.unwrap().layout;
         assert_eq!(value(&told, "QuickBar1", "enabled"), None);
         assert_eq!(value(&told, "TargetPortrait", "enabled"), off);
+        assert!(!l.bars_away());
         l.wanted = Some(Wanted {
             quickbars: true,
             ..PLAIN
@@ -240,38 +353,68 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_has_all_bars_and_a_style_is_told_while_it_is_open() {
+        let mut l = tactical(PLAIN);
+        l.tick(false, false);
+        assert!(l.bars_away());
+        assert_eq!(l.tick(true, false), Told::default());
+        assert!(!l.bars_away());
+        assert_eq!(l.tick(true, true), Told::default(), "the Abilities window");
+        // The HUD changes to it once the editor is closed.
+        l.style = CombatStyle::Classic;
+        l.wanted = None;
+        assert_eq!(l.tick(true, false).style.unwrap().key, "classic");
+    }
+
+    #[test]
+    fn a_preset_of_the_players_says_itself_which_quickbars_it_has() {
+        let mut l = tactical(PLAIN);
+        l.shown = Shown {
+            own: true,
+            main_bars_off: false,
+        };
+        l.tick(false, false);
+        assert!(!l.bars_away());
+        l.shown.main_bars_off = true;
+        l.tick(false, false);
+        assert!(l.bars_away());
+        // The other styles go on as before.
+        l.style = CombatStyle::Classic;
+        l.wanted = None;
+        l.tick(false, false);
+        assert!(!l.bars_away());
+    }
+
+    #[test]
     fn the_wheel_takes_the_quickbars_away_in_every_style() {
-        let off = Some(OptionValue::Bool(false));
         let mut l = Layout {
             wheel: true,
             ..Default::default()
         };
-        let told = l.tick(false, false).unwrap();
-        assert_eq!(value(&told, "QuickBar1", "enabled"), off);
-        assert_eq!(value(&told, "QuickBar2", "enabled"), off);
-        assert_eq!(told.len(), 2, "nothing else moves");
+        assert_eq!(l.tick(false, false).overrides, Some(bars_off()));
         assert!(l.bars_away());
         // They are back for the Abilities window and the Interface Editor.
-        assert_eq!(l.tick(false, true), Some(vec![]));
+        assert_eq!(l.tick(false, true).overrides, Some(vec![]));
         assert!(!l.bars_away());
-        assert!(l.tick(false, false).is_some());
-        assert_eq!(l.tick(true, false), Some(vec![]));
+        assert!(l.tick(false, false).overrides.is_some());
+        assert_eq!(l.tick(true, false).overrides, Some(vec![]));
         // The tactical style's own option does not keep them up.
+        l.style = CombatStyle::Tactical;
         l.wanted = Some(Wanted {
             quickbars: true,
             ..PLAIN
         });
-        assert!(l.tick(false, false).is_some());
+        assert!(l.tick(false, false).overrides.is_some());
         assert!(l.bars_away());
         l.wheel = false;
-        assert!(l.tick(false, false).is_some());
+        assert!(l.tick(false, false).overrides.is_some());
         assert!(!l.bars_away());
     }
 
     #[test]
     fn the_utility_buttons_make_room_for_the_cards() {
         let up = |swapped| {
-            let told = changes(Some(Wanted { swapped, ..PLAIN }), true);
+            let told = changes(Wanted { swapped, ..PLAIN }, true);
             value(&told, "utilityBar", "anchorYOffset")
         };
         let Some(OptionValue::Number(y)) = up(false) else {
@@ -284,7 +427,7 @@ mod tests {
     #[test]
     fn the_players_frame_changes_corners() {
         let at = |swapped, option| {
-            let told = changes(Some(Wanted { swapped, ..PLAIN }), true);
+            let told = changes(Wanted { swapped, ..PLAIN }, true);
             match value(&told, "PlayerPortrait", option) {
                 Some(OptionValue::Number(n)) => n,
                 other => panic!("{other:?}"),

@@ -188,6 +188,22 @@ impl AttackCharge {
         }
     }
 
+    /// Whether the button is down and the press is still short enough for a
+    /// light attack.
+    pub fn is_pending_tap(&self) -> bool {
+        matches!(self.phase, Phase::PendingTap { .. })
+    }
+
+    /// Makes the light attack of a tap that waited for the cooldown. Answers
+    /// whether it can be made now.
+    pub fn take_light(&mut self, now_ms: u64) -> bool {
+        let ready = self.light_ready(now_ms);
+        if ready {
+            self.light_ready_at_ms = now_ms.saturating_add(self.light_cooldown_ms);
+        }
+        ready
+    }
+
     /// Defensive cancel (Block, Dodge, Bash, BarSwap): aborts any pending tap or charge.
     pub fn cancel(&mut self) -> Option<AttackEvent> {
         let was_charging = self.is_charging();

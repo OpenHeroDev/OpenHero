@@ -38,30 +38,18 @@ const LEVEL_UP_SOUND: &str = "Play_gui_interface_next_level_unlock_shimmer";
 #[derive(Default)]
 struct AbilityUnlockState {
     unlocked: BTreeSet<play::AbilityId>,
-    pending_training: Vec<(play::AbilityId, String, u8)>,
     ability_book_dirty: bool,
 }
 
 static ABILITY_UNLOCKS: Mutex<AbilityUnlockState> = Mutex::new(AbilityUnlockState {
     unlocked: BTreeSet::new(),
-    pending_training: Vec::new(),
     ability_book_dirty: false,
 });
 
-/// Credit fee charged by a class trainer to learn an ability at `level`.
-pub(crate) fn training_fee(level: u8) -> u32 {
-    if level <= 1 { 0 } else { u32::from(level) * 25 }
-}
-
 /// Evaluates `abilities` (`(id, name, unlock_level)`) against `g.player_level`.
-/// When `require_trainer` is false (default), newly unlocked abilities are
-/// auto-granted immediately and marked dirty for Flash HUD sync; when true,
-/// they are held in `pending_training` until trained at a class trainer NPC.
-pub(crate) fn sync_abilities_for_level(
-    g: &mut Game,
-    abilities: &[(play::AbilityId, String, u8)],
-    require_trainer: bool,
-) {
+/// The character learns the abilities of their level at once, and the HUD's
+/// ability book is refreshed.
+pub(crate) fn sync_abilities_for_level(g: &mut Game, abilities: &[(play::AbilityId, String, u8)]) {
     let Ok(mut state) = ABILITY_UNLOCKS.lock() else {
         return;
     };
@@ -69,55 +57,11 @@ pub(crate) fn sync_abilities_for_level(
         if *unlock_level > g.player_level.max(1) || state.unlocked.contains(id) {
             continue;
         }
-        if require_trainer {
-            if !state.pending_training.iter().any(|(pid, _, _)| pid == id) {
-                state
-                    .pending_training
-                    .push((*id, name.clone(), *unlock_level));
-                let fee = training_fee(*unlock_level);
-                g.log.push(format!(
-                    "abilities: {name} ready to train at class trainer (level {unlock_level}, {fee} credits)"
-                ));
-            }
-        } else {
-            state.unlocked.insert(*id);
-            state.pending_training.retain(|(pid, _, _)| pid != id);
-            state.ability_book_dirty = true;
-            g.log
-                .push(format!("abilities: unlocked {name} (level {unlock_level})"));
-        }
+        state.unlocked.insert(*id);
+        state.ability_book_dirty = true;
+        g.log
+            .push(format!("abilities: unlocked {name} (level {unlock_level})"));
     }
-}
-
-/// Trains pending abilities in unlock-level order while `credits` covers each
-/// ability's [`training_fee`]. Returns `(id, name, fee)` for each trained ability.
-pub(crate) fn train_pending_abilities(
-    g: &mut Game,
-    credits: &mut i64,
-) -> Vec<(play::AbilityId, String, u32)> {
-    let Ok(mut state) = ABILITY_UNLOCKS.lock() else {
-        return Vec::new();
-    };
-    state.pending_training.sort_by_key(|(_, _, lvl)| *lvl);
-    let pending = std::mem::take(&mut state.pending_training);
-    let mut trained = Vec::new();
-    let mut remaining = Vec::new();
-    for (id, name, lvl) in pending {
-        let fee = training_fee(lvl);
-        if *credits >= i64::from(fee) {
-            *credits -= i64::from(fee);
-            state.unlocked.insert(id);
-            state.ability_book_dirty = true;
-            g.log.push(format!(
-                "abilities: trained {name} (level {lvl}) for {fee} credits"
-            ));
-            trained.push((id, name, fee));
-        } else {
-            remaining.push((id, name, lvl));
-        }
-    }
-    state.pending_training = remaining;
-    trained
 }
 
 /// Returns and clears whether the Flash HUD Ability Book needs a refresh.
@@ -176,6 +120,25 @@ pub(crate) fn grant(
         scaled = sim::progression::with_subscriber_bonus(scaled, g.player_level);
     }
     grant_with_needs(g, scaled, why, max, |lvl| level_needs(tables, lvl));
+}
+
+/// For testing: lifts the character to `level` at once, without the experience and
+/// the effects of the levels between. A character who is there already keeps theirs.
+/// Answers whether it changed.
+pub(crate) fn raise_to_level(g: &mut Game, level: u8) -> bool {
+    if g.player_level >= level {
+        return false;
+    }
+    g.player_level = level;
+    g.player_xp = 0;
+    // Not known yet: `load_toon_progress` reads it.
+    g.player_xp_needed = 0;
+    let combat_level = g.combat_level();
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.level = combat_level;
+        sim::progression::restore_unit_full(me);
+    }
+    true
 }
 
 /// The highest level a character reaches: the last one the game's mission
@@ -368,11 +331,7 @@ pub(crate) fn load_toon_progress(
                 )
             })
             .collect();
-        sync_abilities_for_level(
-            &mut game,
-            &bar_entries,
-            crate::config::require_class_trainer(),
-        );
+        sync_abilities_for_level(&mut game, &bar_entries);
         if let Some(install) = shared_install.as_deref() {
             let resolved = level_up_fx.get_or_insert_with(|| {
                 LEVEL_UP_FX_CANDIDATES
@@ -567,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_grant_vs_class_trainer_mode() {
+    fn a_level_gives_its_abilities_at_once() {
         reset_ability_unlocks_for_test();
         let mut g = crate::new_game(false);
         g.player_level = 4;
@@ -585,8 +544,7 @@ mod tests {
             ),
         ];
 
-        // Auto-grant mode unlocks level 1 and 2 abilities immediately.
-        sync_abilities_for_level(&mut g, &abilities, false);
+        sync_abilities_for_level(&mut g, &abilities);
         assert!(take_ability_book_dirty());
         assert!(!take_ability_book_dirty());
         {
@@ -595,27 +553,5 @@ mod tests {
             assert!(s.unlocked.contains(&play::AbilityId(1002)));
             assert!(!s.unlocked.contains(&play::AbilityId(1003)));
         }
-
-        // Trainer mode holds level 10 ability until trained at a trainer NPC.
-        reset_ability_unlocks_for_test();
-        g.player_level = 10;
-        sync_abilities_for_level(&mut g, &abilities, true);
-        assert!(!take_ability_book_dirty());
-        {
-            let s = ABILITY_UNLOCKS.lock().expect("lock");
-            assert!(s.unlocked.is_empty());
-            assert_eq!(s.pending_training.len(), 3);
-        }
-
-        let mut credits = 100; // Covers lvl 1 (0) + lvl 2 (50) = 50, not lvl 10 (250).
-        let trained = train_pending_abilities(&mut g, &mut credits);
-        assert_eq!(trained.len(), 2);
-        assert_eq!(credits, 50);
-        assert!(take_ability_book_dirty());
-
-        let mut more_credits = 300;
-        let trained_rest = train_pending_abilities(&mut g, &mut more_credits);
-        assert_eq!(trained_rest.len(), 1);
-        assert_eq!(more_credits, 50);
     }
 }

@@ -287,6 +287,8 @@ mod tests {
             phased_out,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         }
     }
 

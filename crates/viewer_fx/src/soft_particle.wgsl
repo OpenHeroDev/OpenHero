@@ -232,6 +232,15 @@ fn vertex(vertex_in: Vertex) -> Varyings {
     return out;
 }
 
+// The brightness of a linear colour as the game stores it. The game tests
+// stored colours against 1/128, which is almost black. The same number on linear
+// light is about a tenth of full brightness on the screen, and testing against
+// it cuts the soft edge off a faint glow.
+fn stored_luma(linear_rgb: vec3<f32>) -> f32 {
+    let stored = pow(max(linear_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return dot(stored, vec3<f32>(0.299, 0.587, 0.114));
+}
+
 fn eval_particle_hue(rgb: vec3<f32>, soft_ext: SoftParticleUniform) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
     let span0 = max(soft_ext.hue1.w - soft_ext.hue0.w, 0.0001);
@@ -352,8 +361,7 @@ fn fragment(
     if out.color.a < 0.0078125 {
         discard;
     }
-    let luma = out.color.r * 0.299 + out.color.g * 0.587 + out.color.b * 0.114;
-    if soft_ext.is_additive != 0u && luma < 0.0078125 {
+    if soft_ext.is_additive != 0u && stored_luma(out.color.rgb) < 0.0078125 {
         discard;
     }
 
@@ -381,8 +389,7 @@ fn fragment(
     // linear values by the light's own linear value.
     let light = ramp * key_colour * soft_ext.lit_intensity;
     let lit_rgb = out.color.rgb * pow(max(light, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let lit_stored = pow(max(lit_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-    if dot(lit_stored, vec3<f32>(0.299, 0.587, 0.114)) < 0.0078125 {
+    if stored_luma(lit_rgb) < 0.0078125 {
         discard;
     }
     out.color = vec4<f32>(lit_rgb, out.color.a);

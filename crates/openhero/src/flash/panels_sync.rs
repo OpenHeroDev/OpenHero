@@ -226,7 +226,9 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     g.menu.gameplay.action_free_orbit_ooc.hash(&mut h);
     format!("{:?}", g.menu.gameplay.quick_cast_ground).hash(&mut h);
     g.menu.gameplay.action_double_tap_dodge.hash(&mut h);
-    g.menu.gameplay.action_hold_repeat_light.hash(&mut h);
+    g.menu.gameplay.action_one_swing_per_press.hash(&mut h);
+    g.menu.gameplay.action_directional_swings.hash(&mut h);
+    g.menu.gameplay.action_blade_sweep.hash(&mut h);
     format!("{:?}", g.menu.gameplay.action_bar_style).hash(&mut h);
     g.menu
         .gameplay
@@ -244,7 +246,6 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     g.menu.gameplay.god_mode.hash(&mut h);
     g.menu.gameplay.autoplay.hash(&mut h);
     g.menu.gameplay.unlock_all_appearances.hash(&mut h);
-    crate::config::require_class_trainer().hash(&mut h);
     g.menu.gameplay.cloth_physics.hash(&mut h);
     g.menu.gameplay.sim_pop.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
@@ -260,8 +261,6 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     g.menu.subtitle.scale.to_bits().hash(&mut h);
     g.menu.subtitle.background.to_bits().hash(&mut h);
     g.menu.subtitle.speaker_name().hash(&mut h);
-    g.menu.subtitle.conversation_sharpen.hash(&mut h);
-    g.menu.subtitle.character_upscale_2x.hash(&mut h);
     g.menu.subtitle.skin_normal_strength_name().hash(&mut h);
     h.finish()
 }
@@ -385,7 +384,6 @@ pub(super) fn build_options(
         god_mode: g.menu.gameplay.god_mode,
         autoplay: g.menu.gameplay.autoplay,
         unlock_all_appearances: g.menu.gameplay.unlock_all_appearances,
-        require_class_trainer: crate::config::require_class_trainer(),
         cloth_physics: g.menu.gameplay.cloth_physics,
         sim_pop: g.menu.gameplay.sim_pop > 0,
         show_perf_overlay: g.menu.gameplay.graphics.show_perf_overlay,
@@ -405,8 +403,6 @@ pub(super) fn build_options(
         subtitle_scale: f64::from(g.menu.subtitle.scale),
         subtitle_bg: f64::from(g.menu.subtitle.background),
         speaker_colour: g.menu.subtitle.speaker_name().to_string(),
-        cnv_sharpen: g.menu.subtitle.conversation_sharpen,
-        char_upscale: g.menu.subtitle.character_upscale_2x,
         skin_normal_strength: g.menu.subtitle.skin_normal_strength_name().to_string(),
         nameplate_show_self: g.menu.gameplay.nameplate_show_self,
         nameplate_show_friendly_npcs: g.menu.gameplay.nameplate_show_friendly_npcs,
@@ -1936,7 +1932,7 @@ pub(super) fn sync_panels(
             );
             for n in &game.npcs {
                 if !n.phased_out {
-                    spots.push((n.record.as_str(), viewer::to_bevy(n.position)));
+                    spots.push((n.record.as_str(), viewer::to_bevy(n.stands_at())));
                 }
             }
             for (id, (spawner, encounter)) in &game.foe_spawners {

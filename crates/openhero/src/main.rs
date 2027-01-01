@@ -129,7 +129,7 @@ mod elevators {
             catalog.as_deref(),
             overlay.is_some(),
             window.is_some(),
-            run.is_some(),
+            run.is_some_and(|run| run.busy()),
         ) && let Some(overlay) = overlay
         {
             use flash_hud::Value;
@@ -241,6 +241,7 @@ mod launcher;
 mod look_choice;
 mod map_givers;
 mod menu_focus;
+mod object_glow;
 mod object_scripts;
 mod perf;
 #[cfg(feature = "flash_hud")]
@@ -293,7 +294,6 @@ fn register_openhero_hooks() {
         current_toon: story::current_toon,
         task_line: story::task_line,
         report_mission_changes: combat_input::report_mission_changes,
-        train_pending_abilities: experience::train_pending_abilities,
         settings_camera_components: graphics::settings_camera_components,
         armory_wait_state: |world| {
             let waiting_catalog = world.contains_resource::<CatalogBuild>();
@@ -759,6 +759,7 @@ fn main() {
             viewer_combat::script_requests::consume_hydra_commands,
             area_stream::consume_hydra_movement_and_visibility,
             area_stream::move_points::return_hidden_to_places,
+            area_stream::move_points::note_where_npcs_stand,
         )
             .chain(),
     )
@@ -873,6 +874,13 @@ fn main() {
             .in_set(Stage::Input),
     )
     .add_systems(Update, mission_markers::sync_phase_visibility.after(sync))
+    .init_resource::<object_glow::ObjectGlow>()
+    .add_systems(
+        Update,
+        (object_glow::choose, object_glow::pulse)
+            .chain()
+            .after(mission_markers::sync_phase_visibility),
+    )
     .init_resource::<area_stream::room_effects::RoomEffects>()
     .add_systems(
         Update,
@@ -970,6 +978,10 @@ fn main() {
         )
             .after(sync)
             .in_set(Stage::World),
+    )
+    .add_systems(
+        Update,
+        combat_input::show_block_contacts.after(viewer_bodies::animate_skinned_bodies),
     )
     // The characters and the camera stand where this frame draws them by then.
     .add_systems(

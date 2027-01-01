@@ -597,14 +597,6 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             .expect("validate animated_flipbook.wgsl");
     }
 
-    let holo_id = test_asset_id(104);
-    cache.set_shader(
-        holo_id,
-        Shader::from_wgsl(
-            include_str!("../../viewer/src/hologram.wgsl"),
-            "viewer/hologram.wgsl",
-        ),
-    );
     let ghost_id = test_asset_id(105);
     cache.set_shader(
         ghost_id,
@@ -617,9 +609,6 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
         ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
         ShaderDefVal::Bool("VERTEX_UVS".into(), true),
     ];
-    cache
-        .get(0, holo_id, char_defs)
-        .expect("validate hologram.wgsl");
     cache
         .get(0, ghost_id, char_defs)
         .expect("validate force_ghost.wgsl");
@@ -712,11 +701,6 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             "viewer/animated_flipbook.wgsl",
         ),
         (
-            holo_id,
-            include_str!("../../viewer/src/hologram.wgsl"),
-            "viewer/hologram.wgsl",
-        ),
-        (
             ghost_id,
             include_str!("../../viewer/src/force_ghost.wgsl"),
             "viewer/force_ghost.wgsl",
@@ -769,14 +753,6 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
                 ShaderDefVal::Bool("AFB_NORMAL".into(), true),
                 ShaderDefVal::Bool("AFB_UV0".into(), true),
                 ShaderDefVal::Bool("AFB_ALPHA_BLEND".into(), true),
-            ][..],
-        ),
-        (
-            holo_id,
-            "hologram.wgsl (BINDLESS)",
-            &[
-                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
-                ShaderDefVal::Bool("VERTEX_UVS".into(), true),
             ][..],
         ),
         (
@@ -1437,5 +1413,34 @@ fn character_palette_shaders_validate() {
                 .get(0, id, &defs)
                 .unwrap_or_else(|e| panic!("validate {name} (bindless={bindless}): {e:?}"));
         }
+    }
+}
+
+/// The game discards additive pixels by the brightness of their stored colour.
+/// Testing the linear colour cut the light shafts under a holocall into hard
+/// shapes.
+#[test]
+fn additive_discards_test_the_stored_brightness() {
+    for (name, wgsl) in [
+        (
+            "soft_particle",
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+        ),
+        (
+            "projector_decal",
+            include_str!("../../viewer_fx/src/projector_decal.wgsl"),
+        ),
+        (
+            "saber_blade",
+            include_str!("../../viewer_fx/src/saber_blade.wgsl"),
+        ),
+    ] {
+        assert!(wgsl.contains("vec3<f32>(1.0 / 2.2)"), "{name}");
+        assert!(
+            wgsl.contains("stored_luma(out.color.rgb) < 0.0078125")
+                || wgsl.contains("stored_luma(rgb) < 0.0078125"),
+            "{name}"
+        );
+        assert!(!wgsl.contains("luma < 0.0078125"), "{name}");
     }
 }
