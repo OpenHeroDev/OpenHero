@@ -395,6 +395,13 @@ Faces, shields, melee swings, interface presets and landing sounds were added la
 - **Landing sounds of bodies and of parts cut off them** always use SWTOR's sound of a body on stone, because OpenHero does not know what a floor is made of. The speed of 1.2 metres per second from which a fall is heard, the pause of 0.3 seconds between sounds and the loudness of small parts were chosen. Weapons that fall out of a hand make no new sound.
 - **Interface presets for each combat style** share the sizes of windows and the setup of the menu bar. Changes to a layout that were never saved are lost when the style changes to another preset.
 
+### Requests made after the second test
+
+- The corrected glow of the lightsaber smear was not seen in the game. The marks on bodies and walls that blend with the picture, the target ring and the mission markers still write their opacity as the amount of bloom.
+- With One Melee Swing per Click, the swings of an attack that landed no hit by its roll are now made and deal no damage.
+- Swings Hit Every Enemy works only for the player. It does not count for area attacks, for attacks with a cast time, or farther than 25 m from the camera. A touched enemy takes only the direct damage, without off-hand damage, stuns or lasting effects. Blades that cross do not stop each other. Bare fists touch nobody.
+- Inferred: a weapon that is no lightsaber reaches from the hand along the longest side of its model. A strike on the same enemy counts again after three quarters of the time between two swings.
+
 ### Scripts of characters and enemies
 
 The script that a spawner gives its character now runs. `RUN_SCRIPTS` in `crates/viewer_area/src/hydra/owners.rs` switches this on. A condition that OpenHero cannot work out no longer stops a script. The user decided this, because a block from a script that runs is preferred to one from a script that does not run. The log writes a line that starts with `scripts:` for each action that shows, hides or moves somebody, changes their side or changes a mission.
