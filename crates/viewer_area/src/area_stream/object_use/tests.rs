@@ -373,7 +373,7 @@ fn an_event_that_asks_for_its_own_change_does_not_queue_itself() {
     world.insert_resource(PhaseState::new());
     queued_for(script);
     let ctx = own_context(RECORD, Some([9.0, 0.0, 9.0]));
-    let ask = |from| request_transition(&world, RECORD, "Off", from, "test", &ctx);
+    let ask = |from| request_transition(&world, RECORD, None, "Off", from, "test", &ctx);
     assert!(!ask((Some(script), Some("On Custom:On-Off"))));
     assert!(queued_for(script).is_empty());
     // Another event of the script plays the change, but only once.
@@ -397,11 +397,70 @@ fn a_script_opens_an_object_whose_event_only_animates() {
     let ctx = ActorContext::default();
     let from = (Some("hyd.test.computer"), Some("On Use"));
     assert!(request_transition(
-        &world, RECORD, "Off", from, "test", &ctx
+        &world, RECORD, None, "Off", from, "test", &ctx
     ));
     // Both levers of the record: the event, and then the state.
     let one = ["On Custom:On-Off", "Off"];
     assert_eq!(queued_for(script), [one, one].concat());
+}
+
+/// A script's toolbox gives the room's id of the one object it means.
+#[test]
+fn a_script_changes_only_the_copy_it_names() {
+    use fmt_swtor::area::{Area, Instance, POSITION, Prop};
+
+    let _guard = crate::hydra_runner::test_guard();
+    let script = "hyd.test.one_of_two";
+    let (g, placeables) = two_levers(played_by(script, Some(HookEvent::default())));
+    let mut world = World::new();
+    world.insert_resource(g);
+    world.insert_resource(placeables);
+    world.insert_resource(PhaseState::new());
+    let instance = |id, at| Instance {
+        id,
+        asset: 1,
+        props: vec![(POSITION, Prop::Vec3(at))],
+    };
+    // Room files count in tens of metres.
+    let room = vec![
+        instance(70, [0.3, 0.0, 0.4]),
+        instance(71, [0.9, 0.0, 0.9]),
+    ];
+    world.insert_resource(openhero_state::ParsedAreaCache(std::sync::Arc::new(
+        swtor_world::areas::ParsedArea {
+            area_id: "test".into(),
+            area_bytes: Vec::new(),
+            area: Area {
+                rooms: vec!["room".into()],
+                assets: Vec::new(),
+                paths: Vec::new(),
+                name: "test".into(),
+                id: 1,
+            },
+            rooms: vec![("room".into(), Some(Ok(room)))],
+            room_schemes: vec![None],
+        },
+    )));
+    let term = |id| Term {
+        name: RECORD.into(),
+        id,
+        ..Default::default()
+    };
+    assert_eq!(named_copy(&world, Some(&term(Some(70)))), Some(1));
+    let second = named_copy(&world, Some(&term(Some(71))));
+    assert_eq!(second, Some(2));
+    // Without a placed id the record alone counts.
+    assert_eq!(named_copy(&world, Some(&term(Some(99)))), None);
+    assert_eq!(named_copy(&world, Some(&term(None))), None);
+    assert_eq!(named_copy(&world, None), None);
+
+    queued_for(script);
+    let ctx = ActorContext::default();
+    let from = (Some("hyd.test.volume"), Some("On Enter"));
+    assert!(request_transition(
+        &world, RECORD, second, "Off", from, "test", &ctx
+    ));
+    assert_eq!(queued_for(script), ["On Custom:On-Off", "Off"]);
 }
 
 #[test]

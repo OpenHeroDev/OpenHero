@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use openhero_state::phases::{PhaseState, PhasedPlaceableEntry, PhasedPlaceables};
 use play::EntityId;
 use play::interact::{Interactable, InteractableKind};
-use swtor_story::hydra::{ACTOR_OBJECT_SELF, Action};
+use swtor_story::hydra::{ACTOR_OBJECT_SELF, Action, Term};
 use swtor_story::phases::PlaceableTimer;
 use swtor_story::placeables::PlaceableMeta;
 use swtor_story::placeables::rules::{Hook, UsedAs, User, object_key, object_state};
@@ -410,7 +410,42 @@ pub fn own_object_key(
         })
 }
 
-/// Plays a script's "Transition to State" on every object `target` names.
+/// The one placed object a script means by `term`, by its interactable id.
+///
+/// Several placed objects can share a record. The script's toolbox then gives
+/// the id the room file has for the one that is meant. `None` when the record
+/// is placed only once, or when the area has nothing with that id. The caller
+/// then goes by the record alone.
+pub fn named_copy(world: &World, term: Option<&Term>) -> Option<u64> {
+    let term = term?;
+    let instance = term.id?;
+    let g = world.get_resource::<Game>()?;
+    let copies: Vec<&Interactable> = g
+        .interactables
+        .iter()
+        .filter(|item| item.record.eq_ignore_ascii_case(term.name.trim()))
+        .collect();
+    if copies.len() < 2 {
+        return None;
+    }
+    let area = world.get_resource::<openhero_state::ParsedAreaCache>()?;
+    let at = area
+        .0
+        .rooms
+        .iter()
+        .filter_map(|(_, placed)| placed.as_ref()?.as_ref().ok())
+        .flatten()
+        .find(|placed| placed.id == instance)?
+        .position()?;
+    let at = Vec3::from(at) * swtor_world::spawners::GR2_TO_METRES;
+    copies
+        .into_iter()
+        .find(|item| Vec3::from(item.position).distance_squared(at) < 1e-4)
+        .map(|item| item.id)
+}
+
+/// Plays a script's "Transition to State" on every object `target` names, or
+/// only on the one with the id `copy` ([`named_copy`]).
 /// `running` is the event the request comes from. Returns `false`, having done
 /// nothing, when one of the objects has no event for the change, or when the
 /// request comes from the event that plays this very change. The caller then
@@ -418,6 +453,7 @@ pub fn own_object_key(
 pub fn request_transition(
     world: &World,
     target: &str,
+    copy: Option<u64>,
     to: &str,
     (script, running): (Option<&str>, Option<&str>),
     area: &str,
@@ -440,9 +476,10 @@ pub fn request_transition(
         let Some(entry) = placeables.get_by_interactable(item.id) else {
             continue;
         };
-        let meant = match &own {
-            Some(key) => *key == object_key(&entry.record, item.id),
-            None => {
+        let meant = match (&own, copy) {
+            (Some(key), _) => *key == object_key(&entry.record, item.id),
+            (None, Some(copy)) => item.id == copy,
+            (None, None) => {
                 actors::target_matches(&item.record, target)
                     || actors::target_matches(&item.name, target)
             }

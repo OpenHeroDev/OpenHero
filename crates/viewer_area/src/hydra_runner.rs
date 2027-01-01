@@ -734,9 +734,12 @@ pub fn set_quest_state(world: &mut World, arg: &str) {
     });
 }
 
+/// `copy` is the one placed object of `target` that is meant, by its
+/// interactable id ([`object_use::named_copy`]). `None` means all of them.
 fn apply_placeable_state(
     world: &mut World,
     target: &str,
+    copy: Option<u64>,
     state: &str,
     script_name: Option<&str>,
     area: &str,
@@ -748,8 +751,16 @@ fn apply_placeable_state(
     }
     // An object's own transition script changes that one object only.
     let own = object_use::own_object_key(world, target, script_name, ctx);
-    let mut keys: Vec<String> = own.iter().cloned().collect();
-    if own.is_none()
+    let one = own.clone().or_else(|| {
+        let item = world
+            .get_resource::<Game>()?
+            .interactables
+            .iter()
+            .find(|item| Some(item.id) == copy)?;
+        Some(object_key(&item.record, item.id))
+    });
+    let mut keys: Vec<String> = one.iter().cloned().collect();
+    if one.is_none()
         && let Some(game) = world.get_resource::<Game>()
     {
         for item in &game.interactables {
@@ -779,7 +790,7 @@ fn apply_placeable_state(
     if let Some(mut pp) = world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>() {
         let lower = state_trimmed.to_ascii_lowercase();
         for entry in &mut pp.entries {
-            let meant = match &own {
+            let meant = match &one {
                 Some(key) => entry
                     .interactable_id
                     .is_some_and(|id| *key == object_key(&entry.record, id)),
@@ -809,7 +820,7 @@ fn apply_placeable_state(
             }
         }
     }
-    if own.is_some() {
+    if one.is_some() {
         // Other objects of the record may be in another state.
         object_use::tell_state_after_script(world, target);
     } else {
@@ -1364,6 +1375,7 @@ pub fn run(world: &mut World) {
                     if object_use::request_transition(
                         world,
                         resolved_subj.as_deref().or(raw_subj).unwrap_or(""),
+                        object_use::named_copy(world, action.subject.as_ref()),
                         &action.arg,
                         (thread.script_name.as_deref(), thread.event.as_deref()),
                         &here,
@@ -1371,9 +1383,11 @@ pub fn run(world: &mut World) {
                     ) => {}
                 "set state" | "set dynamic placeable state" | "transition to state" => {
                     let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
+                    let copy = object_use::named_copy(world, action.subject.as_ref());
                     apply_placeable_state(
                         world,
                         target,
+                        copy,
                         &action.arg,
                         thread.script_name.as_deref(),
                         &here,
@@ -2086,6 +2100,7 @@ mod tests {
         apply_placeable_state(
             &mut world,
             "plc.generic.door.impship_largedoor_basic",
+            None,
             "Open",
             None,
             "area1",
@@ -2147,7 +2162,15 @@ mod tests {
 
         let e0 = placeable_state_epoch();
         let ctx = ActorContext::default();
-        apply_placeable_state(&mut world, record, "Off", None, "4611686033507370314", &ctx);
+        apply_placeable_state(
+            &mut world,
+            record,
+            None,
+            "Off",
+            None,
+            "4611686033507370314",
+            &ctx,
+        );
         assert!(placeable_state_epoch() > e0);
         assert_eq!(
             world
