@@ -48,6 +48,9 @@ const LOWEST: f32 = 0.1;
 const OUTSIDE: f32 = 12.0;
 /// How far a hand without a weapon reaches ahead, in metres.
 const FIST: f32 = 0.3;
+/// The longest time that an impact waits for the weapon, in seconds. A few clips
+/// wind up for longer, and the hit must not seem to be lost.
+const LONGEST_WAIT: f32 = 1.0;
 
 /// What touched the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,6 +82,24 @@ pub struct OnSkin {
     /// The bones that the effect is meant for. Its parts keep the turn of the
     /// first one that the body has.
     pub(super) bones: Vec<String>,
+    /// The swing of this impact starts only now. The fight decides a blow as its
+    /// ability is used, so the impact waits for the weapon to arrive.
+    pub(super) fresh: bool,
+    /// How long it has waited, in seconds.
+    pub(super) waited: f32,
+}
+
+impl OnSkin {
+    /// Whether the impact still waits for the weapon. It does not start before.
+    pub(super) fn waits(&self) -> bool {
+        self.fresh && self.waited > 0.0
+    }
+}
+
+/// Whether a fresh impact goes on waiting. `touches` says that the weapon goes
+/// through the skin now, and `lands` is when the blow lands.
+fn still_waits(touches: bool, waited: f32, lands: f32) -> bool {
+    !touches && waited < lands.min(LONGEST_WAIT)
 }
 
 impl FxInstance {
@@ -141,7 +162,7 @@ fn trunk_bones(
     let (for_caster, for_target) = (list(named.0), list(named.1));
     let mut found: Option<Vec<String>> = None;
     for place in places {
-        if place.mover.is_some() {
+        if place.flies() {
             return None;
         }
         let Some((who, own)) = seat(place) else {
@@ -216,6 +237,8 @@ struct Contact {
     /// The way the weapon came from the attacker.
     way: Vec3,
     joint: Entity,
+    /// Whether the weapon goes through the skin where it is now.
+    touches: bool,
 }
 
 /// A body as the search needs it.
@@ -397,7 +420,8 @@ fn meant_for(body: &SkinnedBody, bones: &[String]) -> Option<(Entity, bool)> {
 /// impact without a contact stays at its bone.
 pub fn place_on_skin(
     mut commands: Commands,
-    mut impacts: Query<(Entity, &OnSkin, &mut FxInstance)>,
+    time: Res<Time>,
+    mut impacts: Query<(Entity, &mut OnSkin, &mut FxInstance)>,
     held: Held,
     bodies: Bodies,
     meshes: Res<Assets<Mesh>>,
@@ -406,18 +430,14 @@ pub fn place_on_skin(
 ) {
     // One hit plays several effects, and they share one search.
     let mut known: Vec<(EntityId, Touch, Option<Contact>)> = Vec::new();
-    for (ent, impact, mut inst) in &mut impacts {
-        commands.entity(ent).remove::<OnSkin>();
+    for (ent, mut impact, mut inst) in &mut impacts {
         // A blow that was blocked with the weapon did not reach the skin.
         let blocked = matches!(impact.touch, Touch::Blade { by, .. }
             if marks.as_ref().is_some_and(|m| m.was_blocked(by, impact.on)));
-        if blocked || inst.carrier.is_some() {
-            continue;
-        }
-        let Some((entity, body)) = held.body(impact.on) else {
-            continue;
-        };
-        let Ok(stands) = bodies.places.get(entity) else {
+        let body = held.body(impact.on);
+        let body = body.and_then(|(entity, body)| Some((body, bodies.places.get(entity).ok()?)));
+        let Some((body, stands)) = body.filter(|_| !blocked && inst.carrier.is_none()) else {
+            commands.entity(ent).remove::<OnSkin>();
             continue;
         };
         let bone = meant_for(body, &impact.bones);
@@ -442,6 +462,18 @@ pub fn place_on_skin(
                 found
             }
         };
+        if let Touch::Blade { by, .. } = impact.touch
+            && impact.fresh
+        {
+            impact.waited += time.delta_secs();
+            let lands = viewer_bodies::fx::blow_lands(by, inst.ability);
+            let lands = lands.unwrap_or(viewer_bodies::driven::HIT_DELAY);
+            let touches = contact.as_ref().is_some_and(|c| c.touches);
+            if still_waits(touches, impact.waited, lands) {
+                continue;
+            }
+        }
+        commands.entity(ent).remove::<OnSkin>();
         let Some(contact) = contact else {
             continue;
         };
@@ -473,6 +505,12 @@ pub fn place_on_skin(
             .id();
         inst.owned.push(point);
         inst.carrier = Some(point);
+        if inst.spec.turns_to_caster() {
+            // The point stands for the attacker too, so a part that looks at the
+            // attacker has to be turned here. It looks away from the skin.
+            let out = place::facing(contact.normal).to_array();
+            std::sync::Arc::make_mut(&mut inst.spec).turn_to(out);
+        }
         // The sparks of a shot are turned already (see [`super::script`]).
         if matches!(impact.touch, Touch::Blade { .. }) && inst.spec.has_sparks() {
             let fx = std::sync::Arc::make_mut(&mut inst.spec);
@@ -496,10 +534,10 @@ fn find(
     let joints = bodies.joints(skin)?;
     let skins = skins.of(&shown, meshes);
     let feet = stands.translation();
-    let (way, point) = match touch {
+    let (way, point, touches) = match touch {
         Touch::Line { from, to } => {
             let point = skin_points::on_line(&skins, &joints, (from, to))?;
-            ((to - from).try_normalize()?, point)
+            ((to - from).try_normalize()?, point, true)
         }
         Touch::Shot { by } => {
             let (shooter, by) = held.body(by)?;
@@ -507,7 +545,7 @@ fn find(
             let muzzle = muzzle.or_else(|| bodies.places.get(shooter).ok())?;
             let way = (aim - muzzle.translation()).try_normalize()?;
             let point = skin_points::on_line(&skins, &joints, (aim - way * LINE, aim))?;
-            (way, point)
+            (way, point, true)
         }
         Touch::Blade { by, left } => {
             let (attacker, by) = held.body(by)?;
@@ -532,7 +570,8 @@ fn find(
             let struck = blades
                 .into_iter()
                 .filter_map(|blade| body.struck(blade, from));
-            (way, struck.min_by_key(|(how, _)| *how)?.1)
+            let (how, point) = struck.min_by_key(|(how, _)| *how)?;
+            (way, point, how == 0)
         }
     };
     let held = joints.get(point.joint)?;
@@ -543,6 +582,7 @@ fn find(
         normal,
         way,
         joint: *skin.joints.get(point.joint)?,
+        touches,
     })
 }
 
@@ -554,6 +594,17 @@ mod tests {
     use crate::body_marks::tests::post;
     use fmt_swtor::aam::LEFT_WEAPON_HIT;
     use std::sync::Arc;
+
+    #[test]
+    fn an_impact_waits_for_the_weapon_and_not_for_ever() {
+        assert!(still_waits(false, 0.1, 0.4), "the swing has only begun");
+        assert!(!still_waits(true, 0.1, 0.4), "the blade is there");
+        assert!(
+            !still_waits(false, 0.4, 0.4),
+            "the blow lands beside the skin"
+        );
+        assert!(!still_waits(false, LONGEST_WAIT, 9.0));
+    }
 
     fn at_target(bones: &str) -> ResolvedFx {
         let mut fx = on_the_body();
@@ -584,6 +635,25 @@ mod tests {
         assert_eq!(blow_on_trunk(&hit(), &chest, ok, named), None);
         for result in [EffResult::PARRY, EffResult::DEFLECT, EffResult::MISS] {
             assert_eq!(blow_on_trunk(&hit(), &chest, result, none), None);
+        }
+        // A lightsaber's impact starts on the chest and looks at the attacker. An
+        // effect that flies there is no impact.
+        for (speed, moves) in [(0.0, true), (8.0, false)] {
+            let mut looks = at_target("");
+            let place = &mut looks.dummies[0].place;
+            (place.attach, place.start) = (NodeRef::None, NodeRef::Target);
+            place.start_bones = vec!["vfx_aim01".into()];
+            place.mover = Some(swtor_combat_data::fx::NodeMover {
+                speed,
+                target: NodeRef::Caster,
+                facing: true,
+                ..default()
+            });
+            assert_eq!(blow_on_trunk(&hit(), &looks, ok, none).is_some(), moves);
+            assert_eq!(looks.turns_to_caster(), moves);
+            looks.turn_to([0.0, 1.0, 0.0, 0.0]);
+            let turn = looks.dummies[0].place.turn;
+            assert_eq!(turn, moves.then_some([0.0, 1.0, 0.0, 0.0]));
         }
         // A parry plays at the target's weapon, a lasting effect stays where it
         // is, and a swing plays at the attacker.

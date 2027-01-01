@@ -104,7 +104,7 @@ pub(super) fn uses_caster(fx: &ResolvedFx) -> bool {
 /// Whether an effect goes from the caster to the target, as lightning, a beam
 /// and a thrown object do.
 fn reaches_out(fx: &ResolvedFx) -> bool {
-    !fx.lightning.is_empty() || fx.emitters.iter().any(|e| e.place.mover.is_some())
+    !fx.lightning.is_empty() || fx.emitters.iter().any(|e| e.place.flies())
 }
 
 /// Whether a part of the effect sits on the target.

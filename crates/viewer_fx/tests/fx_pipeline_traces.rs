@@ -5535,7 +5535,9 @@ fn trace_24_room_effects_stand_in_their_place_and_go() {
 // ---------------------------------------------------------------------------
 /// The cruiser's guns are about 4.5 km from the bridge, and each bolt is an
 /// effect of its own that a particle starts. The bridge door is the middle of
-/// the area, where the bolts stood while the budget refused their guns.
+/// the area, where the bolts stood while the budget refused their guns. SWTOR
+/// draws no particle more than 200 m from the camera, so the bolts themselves show
+/// only to a camera near the guns.
 #[test]
 #[ignore = "needs the SWTOR install"]
 fn trace_25_bolts_of_a_far_ship_stay_at_its_guns() {
@@ -5546,9 +5548,11 @@ fn trace_25_bolts_of_a_far_ship_stay_at_its_guns() {
         .unwrap_or_else(|| panic!("{name} resolves"));
     let fx = Arc::new(fx);
     let first_gun = Vec3::new(-3806.0, 366.0, -2338.0);
-    for in_room in [true, false] {
+    let bridge = Vec3::new(0.0, 3.0, 25.0);
+    let near = first_gun + Vec3::new(75.0, 20.0, 90.0);
+    for (in_room, camera) in [(true, near), (true, bridge), (false, bridge)] {
         let mut app = build_fx_app(env.install.clone());
-        spawn_camera(&mut app, Vec3::new(0.0, 3.0, 25.0));
+        spawn_camera(&mut app, camera);
         let mut commands = app.world_mut().commands();
         for gun in 0..16 {
             let at = first_gun + Vec3::X * (gun as f32 * 10.0);
@@ -5583,7 +5587,7 @@ fn trace_25_bolts_of_a_far_ship_stay_at_its_guns() {
             "in a room {in_room}: {drawn} points, {nearest:.0} m from the bridge door at the nearest, up to {farthest:.0} m from the first gun"
         );
         assert!(nearest > 1000.0, "no bolt is drawn near the bridge");
-        if in_room {
+        if camera == near {
             assert!(drawn > 0, "the bolts of a room's effect are drawn");
             assert!(farthest < 2000.0, "the bolts stay near their guns");
         }
@@ -5733,6 +5737,14 @@ fn trace_26_impacts_play_where_the_weapon_touched_the_droid() {
         let mut cues = app.world_mut().resource_mut::<FxCues>();
         cues.0.push(cue(false));
         cues.0.push(cue(true));
+        if !shoots {
+            // The swing begins in the same frame, after the cues were answered.
+            app.world_mut().resource_mut::<Asks>().0.push((
+                viewer::PLAYER,
+                Ask::Ability(abl),
+                Wait::Seconds(0.0),
+            ));
+        }
         if shoots {
             caster_action_started(viewer::PLAYER, abl);
             push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -5809,7 +5821,7 @@ fn trace_26_impacts_play_where_the_weapon_touched_the_droid() {
         let mut blades = Vec::new();
         for name in [
             "abl.jedi_knight.slash",
-            "abl.jedi_knight.sundering_strike",
+            "abl.flurry.npc.melee",
             "abl.jedi_knight.cyclone_slash",
         ] {
             for apart in [1.8, 3.8] {
@@ -5827,7 +5839,8 @@ fn trace_26_impacts_play_where_the_weapon_touched_the_droid() {
         if widest < 0.1 {
             failed.push(format!("every blow on {record} is in one place"));
         }
-        if run(record, "abl.trooper.hammer_shot", 10.0).is_empty() {
+        // The script sends some bolts at a limb, where they play at its bone.
+        if (0..8).all(|_| run(record, "abl.trooper.hammer_shot", 10.0).is_empty()) {
             failed.push(format!("the bolt on {record}"));
         }
     }
@@ -5991,7 +6004,12 @@ fn look_at_guard(app: &mut App, weapon: Weapon) -> GuardSeen {
             let clash = body
                 .weapon_attachments
                 .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("fx_clash"))
+                .find(|(name, _)| {
+                    // The blades of a double-bladed one have numbers.
+                    ["fx_clash", "fx_clash_01"]
+                        .iter()
+                        .any(|point| name.eq_ignore_ascii_case(point))
+                })
                 .expect("the blade's clash point")
                 .1;
             let hand = body
@@ -6071,7 +6089,13 @@ fn trace_27_a_blocking_lightsaber_turns_each_bolt_aside() {
             }
             step_app(&mut app, DT);
             let (clash, now, play) = look_at_guard(&mut app, weapon);
-            fastest = fastest.max(now.distance(hand));
+            let moved = now.distance(hand);
+            if moved > 0.3 {
+                println!(
+                    "[trace 27] {weapon:?} f{frame}: the hand moves {moved:.2} m from {hand} to {now}"
+                );
+            }
+            fastest = fastest.max(moved);
             hand = now;
             for p in app.world().resource::<ProjectileOracle>().in_flight() {
                 if p.caster != FOE && !p.shot.returning {
@@ -6079,9 +6103,20 @@ fn trace_27_a_blocking_lightsaber_turns_each_bolt_aside() {
                 }
                 if p.shot.returning {
                     if back.insert(p.tx_id.0) {
-                        let off = p.start.distance(clash);
-                        println!("[trace 27] {weapon:?} f{frame}: a bolt leaves {off:.2} m off");
-                        assert!(off < 0.6, "{weapon:?}: it leaves {off} m off the blade");
+                        // It may leave the blade anywhere, also at its hilt. Its
+                        // flight starts a little ahead of the blade.
+                        let blade = clash - now;
+                        let way = (p.target_pos - p.start).normalize();
+                        let off = (0..=40)
+                            .map(|i| p.start - (now + blade * (i as f32 / 20.0)))
+                            .filter(|from| (-0.2..0.8).contains(&from.dot(way)))
+                            .map(|from| from.reject_from_normalized(way).length())
+                            .fold(f32::MAX, f32::min);
+                        println!(
+                            "[trace 27] {weapon:?} f{frame}: a bolt leaves {off:.2} m off the blade, {:.2} m from its clash point",
+                            p.start.distance(clash)
+                        );
+                        assert!(off < 0.35, "{weapon:?}: it leaves {off} m off the blade");
                     }
                 } else {
                     to_blade.insert(p.tx_id.0);
@@ -6149,7 +6184,7 @@ fn trace_28_a_guard_shows_each_blocked_melee_hit_once() {
     const FOE: EntityId = EntityId(2802);
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
-    let name = "abl.flurry.npc.melee_flurry";
+    let name = "abl.flurry.npc.melee";
     let abl = ability_id(name);
     let me = viewer::PLAYER;
     let plans = load_ability_plans(env, &env.humanoid_table, name, "saber");

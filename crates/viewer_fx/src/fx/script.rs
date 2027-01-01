@@ -59,8 +59,18 @@ const SHOT_REMEMBERED: f32 = 8.0;
 /// The number of the next shot (see [`Shot::number`]).
 static NEXT_SHOT: AtomicU64 = AtomicU64::new(1);
 
+/// How long after the use of an ability the script that plays at its end can
+/// still show the blow, in seconds. The longest swings take less. The effects over
+/// time of most attacks last longer, and their end is no blow.
+const SWING_OVER: f32 = 3.0;
+/// How long after the use of an ability a hit is still the blow of that use, in
+/// seconds.
+const JUST_USED: f32 = 0.1;
+
 /// One live run of a script.
 pub(super) struct LiveRun {
+    /// Whether it shows a hit that came with the use of its ability.
+    swings: bool,
     plan: Arc<ScriptPlan>,
     run: Run,
     caster: EntityId,
@@ -281,6 +291,8 @@ pub struct FxScripts {
     recent: Vec<Note>,
     /// The hit scripts that the latest ranged events have started.
     events: Vec<Started>,
+    /// When each caster last used each ability.
+    uses: HashMap<(EntityId, AbilityId), f32>,
     /// When each caster's ability last started its end scripts.
     ends_started: Vec<(EntityId, AbilityId, f32)>,
     /// The casts and channels without a target that still run.
@@ -904,6 +916,10 @@ impl FxScripts {
         game: Option<&Game>,
         instances: &mut Query<(Entity, &mut FxInstance)>,
     ) {
+        if !cue.on_hit {
+            self.uses.retain(|_, used| now - *used <= SWING_OVER);
+            self.uses.insert((cue.caster, cue.ability), now);
+        }
         let debuff = game
             .and_then(|g| g.world.ability(cue.ability))
             .and_then(|d| d.debuff)
@@ -1223,7 +1239,14 @@ impl FxScripts {
                     plan.name, h.animation, h.projectile, h.buff
                 );
             }
+            let used = self.uses.get(&(cue.caster, cue.ability));
+            let since = match start {
+                Start::End => SWING_OVER,
+                _ => JUST_USED,
+            };
+            let swings = start != Start::Use && used.is_some_and(|used| now - used <= since);
             self.runs.push(LiveRun {
+                swings,
                 plan: plan.clone(),
                 run,
                 caster: cue.caster,
@@ -1480,7 +1503,15 @@ fn apply(
                         let named = (begun.caster_bone.as_deref(), begun.target_bone.as_deref());
                         let bones = blow_on_trunk(cmd, spec, begun.result, named)?;
                         let touch = touch_of(fx.game, r, &begun, fx.heard, flown)?;
-                        Some(OnSkin { on, touch, bones })
+                        // The note of a clip says that its blow lands now.
+                        let fresh = r.swings && fx.heard.is_none() && r.plan.start == Start::Hit;
+                        Some(OnSkin {
+                            on,
+                            touch,
+                            bones,
+                            fresh,
+                            waited: 0.0,
+                        })
                     })
                     .flatten();
                 // An effect on a body that a shot without a target reached plays
@@ -1902,15 +1933,19 @@ fn touch_of(
             .formula
             .is_some_and(|f| f.amount_modifier > -1.0 && f.amount_modifier != 0.0),
     };
-    // A bleed goes on after the swing that caused it.
-    if !swung || super::appearance::caster_action(by) != Some(r.ability) {
+    // A bleed goes on after the swing that caused it. A swing that starts in this
+    // frame has no clip yet.
+    let swings = r.swings || super::appearance::caster_action(by) == Some(r.ability);
+    if !swung || !swings {
         return None;
     }
     let left = match heard {
         // The begin, the end and the blend out of a clip are no blows.
         Some(Heard::Caster(0..=2) | Heard::Target(_)) => return None,
         Some(Heard::Caster(note)) => super::contact::hand_of_note(note),
-        None if r.plan.start == Start::Hit => None,
+        // Some impacts belong to the script that plays as the ability ends. An
+        // effect over time ends later, when the swing is over.
+        None if matches!(r.plan.start, Start::Hit | Start::End) => None,
         None => return None,
     };
     Some(Touch::Blade { by, left })

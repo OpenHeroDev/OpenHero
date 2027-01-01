@@ -1253,7 +1253,7 @@ pub fn step_fx_instances(
         ResMut<Assets<crate::distortion::DistortionMaterial>>,
     ),
     mut sound_queue: ResMut<FxSoundQueue>,
-    (cameras, bodies, places, children, skies): (
+    (cameras, bodies, places, children, skies, on_skin): (
         Query<
             (
                 &GlobalTransform,
@@ -1266,6 +1266,7 @@ pub fn step_fx_instances(
         Query<&GlobalTransform>,
         Query<&Children>,
         Query<&FxId, With<viewer::skydome::SkysceneFxRoot>>,
+        Query<&super::contact::OnSkin>,
     ),
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mesh_mats: Query<(
@@ -1360,6 +1361,11 @@ pub fn step_fx_instances(
     let volume = cache.volume_mesh(&mut meshes);
 
     for (inst_entity, mut inst, stop_now) in &mut instances {
+        // An impact starts when the weapon arrives. It stays away when its run is
+        // stopped before that.
+        if !stop_now && on_skin.get(inst_entity).is_ok_and(|impact| impact.waits()) {
+            continue;
+        }
         let prev_age = inst.age;
         // Nodes spawned last frame have their `GlobalTransform` now.
         inst.spawn_world.clear();

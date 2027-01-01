@@ -132,6 +132,15 @@ fn named_joint(skinned: &SkinnedBody, bone: &str) -> Option<Entity> {
         return Some(*ent);
     }
     let lower = bone.to_ascii_lowercase();
+    // The blades of a double-bladed lightsaber have numbers. The scripts name the
+    // point of a single blade, and the first blade stands for it.
+    if lower == "fx_clash" {
+        let first = skinned
+            .weapon_attachments
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("fx_clash_01"));
+        return first.map(|(_, point)| *point);
+    }
     (lower.starts_with("fx_muzzle") || lower.starts_with("fx_scope"))
         .then_some(skinned.muzzle)
         .flatten()

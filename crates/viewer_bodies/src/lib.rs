@@ -9374,8 +9374,9 @@ pub fn animate_skinned_bodies(
                         d.set_ability_offensive(*ability_id, driven::ability_is_attack(def));
                     }
                     d.ask(*ask, &mut bank, install, &body.set);
-                    if matches!(ask, driven::Ask::Ability(_)) {
+                    if let driven::Ask::Ability(ability_id) = ask {
                         pending.strike(*who, d.strike);
+                        fx::note_blow_lands(*who, *ability_id, d.strike);
                         if driven::driver_log_enabled() {
                             let clip = d.ability_clip.as_deref().unwrap_or("no clip");
                             match d.strike {

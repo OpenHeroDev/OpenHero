@@ -891,6 +891,29 @@ pub fn caster_action_finished(caster: EntityId, at_once: bool) {
     }
 }
 
+/// When the blow of the ability clip that each body started last lands, in
+/// seconds from the clip's start.
+static BLOWS_LAND: Mutex<Option<HashMap<EntityId, (AbilityId, f32)>>> = Mutex::new(None);
+
+/// Notes when the blow lands of the clip that `caster` started for `ability`.
+/// Some clips do not say it.
+pub fn note_blow_lands(caster: EntityId, ability: AbilityId, at: Option<f32>) {
+    let mut lands = BLOWS_LAND.lock().unwrap();
+    let map = lands.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => map.insert(caster, (ability, at)),
+        None => map.remove(&caster),
+    };
+}
+
+/// When the blow of the clip lands that `caster` started for `ability`, in
+/// seconds from the clip's start, if the clip says it.
+pub fn blow_lands(caster: EntityId, ability: AbilityId) -> Option<f32> {
+    let lands = BLOWS_LAND.lock().unwrap();
+    let (of, at) = lands.as_ref()?.get(&caster)?;
+    (*of == ability).then_some(*at)
+}
+
 /// Whether `caster` is playing an ability animation.
 pub fn caster_action_playing(caster: EntityId) -> bool {
     PLAYING
