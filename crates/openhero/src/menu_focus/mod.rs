@@ -145,7 +145,7 @@ pub(crate) mod symbols;
 mod targets;
 #[cfg(test)]
 mod tests;
-mod wheel_edit;
+pub(crate) mod wheel_edit;
 mod windows;
 
 use bevy::input::InputSystems;

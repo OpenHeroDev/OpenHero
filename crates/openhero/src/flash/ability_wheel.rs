@@ -40,6 +40,7 @@ pub(crate) use super::tactical_ui::Icons;
 use super::tactical_ui::{self, Point};
 use super::{GameUiFont, Overlay, ui_theme};
 use crate::menu_focus::symbols::{self, Family, Symbol};
+use crate::menu_focus::wheel_edit::quick_buttons;
 
 /// Design units in the screen's height, which is the wheel's unit of length.
 const TALL: f32 = 1080.0;
@@ -84,6 +85,16 @@ enum Entry {
     Ability(AbilityId),
     /// The different items of one kind, best first.
     Items(ConsumableKind, Vec<Item>),
+}
+
+impl Entry {
+    /// What it is among the wheel's places.
+    fn slot(&self) -> WheelSlot {
+        match self {
+            Entry::Ability(id) => WheelSlot::Ability(*id),
+            Entry::Items(kind, _) => WheelSlot::Items(*kind),
+        }
+    }
 }
 
 /// What the wheel holds. It stays as it was when the wheel opened, and only
@@ -169,6 +180,9 @@ pub(crate) struct View {
     rim: Vec<Face>,
     /// What the middle says while nothing is lit: a name, and a line under it.
     idle: Option<[String; 2]>,
+    /// The gamepad buttons of the lit entry's quick key. The middle shows them
+    /// under the name.
+    buttons: Option<(Family, Vec<PadButton>)>,
 }
 
 /// A ring on the screen.
@@ -252,6 +266,7 @@ pub(crate) fn names_view(
         entries: entries.collect(),
         rim: vec![],
         idle: None,
+        buttons: None,
         ring,
     }
 }
@@ -299,6 +314,7 @@ pub(crate) fn edit_view(
         entries: entries.collect(),
         rim: vec![],
         idle: Some(edit.idle.clone()),
+        buttons: None,
         ring,
     }
 }
@@ -675,7 +691,10 @@ pub(super) fn update(
     mut overlay: Option<ResMut<Overlay>>,
     inventory: Option<Res<PlayerInventory>>,
     (windows, ui_scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
-    install: Option<Res<viewer::SharedInstall>>,
+    (install, symbols): (
+        Option<Res<viewer::SharedInstall>>,
+        Option<Res<symbols::PadSymbols>>,
+    ),
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
     loading: Query<(), With<crate::LoadingScreen>>,
@@ -833,6 +852,14 @@ pub(super) fn update(
         _ => vec![],
     };
 
+    // A quick key uses the best item of a kind, and no other one in the rim.
+    let other_item = ring.rim.iter().any(|place| place.lit && place.index > 0);
+    let buttons = lit
+        .filter(|_| !other_item)
+        .and_then(|entry| quick_buttons(g, entry.slot()))
+        .zip(symbols)
+        .map(|(buttons, symbols)| (symbols.family, buttons));
+
     let view = View {
         screen,
         unit: unit_of(screen, g.menu.hud_scale_value(), ring.radius),
@@ -840,6 +867,7 @@ pub(super) fn update(
         entries,
         rim,
         idle: None,
+        buttons,
     };
     let fonts = [fonts.0.0.clone(), fonts.1.0.clone()];
     drawn
@@ -974,12 +1002,22 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
     });
 }
 
+/// The height of a gamepad button on the wheel, and the room between two.
+const TALL_BUTTON: f32 = 26.0;
+const BETWEEN: f32 = 3.0;
+
+/// Draws gamepad buttons into a row.
+fn draw_buttons(row: &mut Parent, paint: &Paint, family: Family, buttons: &[PadButton]) {
+    for button in buttons {
+        let symbol = Symbol::Button(*button);
+        let size = TALL_BUTTON * paint.scale;
+        symbols::draw(row, family, symbol, size, tactical_ui::bold(paint));
+    }
+}
+
 /// Draws what stands beside a place, on its outer side.
 fn beside(to: &mut Parent, paint: &Paint, c: f32, place: &Place, tag: &Tag) {
-    /// The height of a button, the room between two of them, and the room
-    /// between the square and the first one.
-    const TALL_BUTTON: f32 = 26.0;
-    const BETWEEN: f32 = 3.0;
+    /// The room between the square and the first button.
     const AWAY: f32 = 5.0;
     let size = match tag {
         Tag::Buttons(_, buttons) => {
@@ -1002,13 +1040,7 @@ fn beside(to: &mut Parent, paint: &Paint, c: f32, place: &Place, tag: &Tag) {
         ..paint.place(at.x, at.y, size.x, size.y)
     })
     .with_children(|b| match tag {
-        Tag::Buttons(family, buttons) => {
-            for button in buttons {
-                let symbol = Symbol::Button(*button);
-                let size = TALL_BUTTON * paint.scale;
-                symbols::draw(b, *family, symbol, size, tactical_ui::bold(paint));
-            }
-        }
+        Tag::Buttons(family, buttons) => draw_buttons(b, paint, *family, buttons),
         Tag::Number(number) => {
             b.spawn((
                 Text::new(format!("Q{number}")),
@@ -1049,8 +1081,8 @@ fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
     Some((name, note))
 }
 
-/// The middle of the wheel: the lit entry's name on a dark disc, and arrows
-/// over and under it when the ring turns.
+/// The middle of the wheel: the lit entry's name on a dark disc, the gamepad
+/// button of its quick key, and arrows over and under it when the ring turns.
 fn centre(to: &mut Parent, paint: &Paint, v: &View) {
     let c = middle(v.ring.radius);
     let label = label(v);
@@ -1074,7 +1106,7 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
     ))
     .with_children(|b| {
         let Some((name, note)) = label else { return };
-        let mut line = |text: String, size: f32, tone: Color| {
+        let line = |b: &mut Parent, text: String, size: f32, tone: Color| {
             b.spawn((
                 Text::new(text),
                 ui_theme::text_font(tactical_ui::bold(paint), size * paint.scale),
@@ -1087,14 +1119,23 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
                 },
             ));
         };
-        line(name, 19.0, ui_theme::TEXT_HEADER_GOLD);
+        line(b, name, 19.0, ui_theme::TEXT_HEADER_GOLD);
+        if let Some((family, buttons)) = &v.buttons {
+            let row = Node {
+                align_items: AlignItems::Center,
+                column_gap: paint.px(BETWEEN),
+                ..default()
+            };
+            b.spawn(row)
+                .with_children(|b| draw_buttons(b, paint, *family, buttons));
+        }
         if let Some((note, warns)) = note {
             let tone = if warns {
                 ui_theme::TEXT_DANGER
             } else {
                 ui_theme::TEXT_COUNT
             };
-            line(note, 15.0, tone);
+            line(b, note, 15.0, tone);
         }
     });
     if v.ring.turns {

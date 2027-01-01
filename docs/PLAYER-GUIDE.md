@@ -229,6 +229,10 @@ clockwise. The wheel does not have to be open for that. A quick key whose place
 holds items uses the best item of that kind. The first two quickbars are hidden.
 They come back while the Abilities window or the Interface Editor is open.
 
+In the open wheel, the middle shows the name of the ability that you highlight.
+Under the name it shows the gamepad button of that ability's quick key, if the
+quick key has one.
+
 To rearrange the wheel, open it and click the right stick. With a mouse, click
 the mouse wheel. The wheel then stays open without its key.
 

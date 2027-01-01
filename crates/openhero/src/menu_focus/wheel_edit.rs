@@ -11,7 +11,8 @@
 //!
 //! Each place that a quick key uses shows that key's gamepad button. It shows a
 //! number if no gamepad button has the key, or while the player uses the mouse
-//! and the keyboard. Only the edit mode shows them.
+//! and the keyboard. Outside the edit mode no place shows anything. The middle
+//! of the open wheel only shows the gamepad button of the lit entry.
 //!
 //! The edit mode is a window of the menus, as [`super::ring`] is. The menus have
 //! the gamepad while it is open, so its buttons do nothing in the game. It keeps
@@ -201,6 +202,16 @@ fn buttons_of(pad: &Profile, at: usize) -> Option<Vec<PadButton>> {
         Some(held.chain([button]).collect::<Vec<_>>())
     });
     buttons.min_by_key(|buttons| (buttons.len(), format!("{buttons:?}")))
+}
+
+/// The gamepad buttons of the quick key that uses `slot`, while the player uses
+/// the gamepad.
+pub(crate) fn quick_buttons(g: &crate::Game, slot: WheelSlot) -> Option<Vec<PadButton>> {
+    if g.frame.last_device != input::Device::Gamepad {
+        return None;
+    }
+    let at = g.wheel_places.now.iter().position(|place| *place == slot)?;
+    buttons_of(g.mapper.profiles.get(PAD)?, at)
 }
 
 /// What stands beside each of `count` places. `pad` is there while the player
@@ -538,6 +549,27 @@ mod tests {
         assert_eq!(found[12], None);
         // Without a gamepad there are only numbers.
         assert_eq!(tags(None, 14)[3], Some(Tag::Number(4)));
+    }
+
+    #[test]
+    fn the_open_wheel_knows_the_button_of_an_ability() {
+        let mut game = openhero_state::new_game(false);
+        let pad = game.mapper.profiles.get_mut(PAD).unwrap();
+        pad.binds.clear();
+        let (source, when) = (Source::Pad(PadButton::LeftBumper), Modifiers::NONE);
+        let fourth = Action::Slot { bar: 0, slot: 3 };
+        pad.binds.insert(Binding { source, when }, fourth);
+        game.wheel_places.now = slots(&[10, 20, 30, 40]);
+        let shown =
+            |game: &crate::Game, number| quick_buttons(game, WheelSlot::Ability(AbilityId(number)));
+        game.frame.last_device = input::Device::KeyboardMouse;
+        assert_eq!(shown(&game, 40), None);
+        game.frame.last_device = input::Device::Gamepad;
+        assert_eq!(shown(&game, 40), Some(vec![PadButton::LeftBumper]));
+        // The third place's quick key has no button, and the last ability is
+        // not on the wheel.
+        assert_eq!(shown(&game, 30), None);
+        assert_eq!(shown(&game, 50), None);
     }
 
     /// The game's menus with one gamepad.
