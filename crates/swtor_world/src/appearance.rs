@@ -502,7 +502,8 @@ pub fn weapon_stow_from_item(
 ) -> Option<WeaponStow> {
     let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
     let spec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields).weapon_appearance_spec?;
-    WeaponStow::from_row(catalog.weapon_row(install, &spec)?, off_hand)
+    let row = catalog.weapon_row(install, &spec)?;
+    WeaponStow::from_row(&row, off_hand)
 }
 
 impl WeaponMeshes {
@@ -869,7 +870,7 @@ pub fn weapon_fx_from_item(
 
     let fx_spec = [
         rec.fx_spec,
-        row.and_then(|r| r.fx_spec.clone()),
+        row.as_ref().and_then(|r| r.fx_spec.clone()),
         ipp.as_ref().and_then(|i| i.fx_spec.clone()),
     ]
     .into_iter()
@@ -878,7 +879,7 @@ pub fn weapon_fx_from_item(
     .or_else(|| is_saber.then(|| "all_lightsaber_dynamic".to_string()));
 
     let hue_name = item_weapon_colour(install, catalog, &fields)
-        .or_else(|| row.and_then(|r| r.default_color.clone()))
+        .or_else(|| row.as_ref().and_then(|r| r.default_color.clone()))
         .or_else(|| ipp.and_then(|i| i.fx_default_color));
 
     let bucket = hue_name
@@ -981,10 +982,15 @@ pub fn item_appearance_slot(
 /// The mesh path a weapon appearance name (`cbtWeaponAppearanceSpec`) gives,
 /// if the install has it.
 pub fn weapon_mesh_of_spec(install: &tor_vfs::Install, spec: &str) -> Option<String> {
+    // A weapon from an addon names its mesh itself.
+    if let Some(item) = install.new_item(spec) {
+        let mesh = format!("/resources{}", item.weapon.as_deref()?);
+        return install.has_file(&mesh).then_some(mesh);
+    }
     mesh_stems(spec)
         .into_iter()
         .map(|stem| format!("/resources/art/dynamic/weapon/model/{stem}.gr2"))
-        .find(|path| install.locate(path).is_some())
+        .find(|path| install.has_file(path))
 }
 
 /// Whether an item's row in the weapon appearance table says that it has no
@@ -995,7 +1001,7 @@ fn weapon_is_unseen(install: &tor_vfs::Install, catalog: &PrototypeCatalog, item
         let spec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields).weapon_appearance_spec?;
         catalog.weapon_row(install, &spec)
     };
-    row().is_some_and(names_no_model)
+    row().is_some_and(|row| names_no_model(&row))
 }
 
 fn names_no_model(row: &fmt_swtor::gom::outfits::WeaponAppearanceEntry) -> bool {
@@ -1028,8 +1034,8 @@ pub fn weapon_mesh_from_item(
     if let Some(spec) = rec.weapon_appearance_spec
         && let Some(path) = catalog
             .weapon_row(install, &spec)
-            .and_then(row_model_path)
-            .filter(|path| install.locate(path).is_some())
+            .and_then(|row| row_model_path(&row))
+            .filter(|path| install.has_file(path))
             .or_else(|| weapon_mesh_of_spec(install, &spec))
     {
         return Some(path);
@@ -1041,7 +1047,7 @@ pub fn weapon_mesh_from_item(
     for name in strings {
         for stem in mesh_stems(&name) {
             let path = format!("/resources/art/dynamic/weapon/model/{stem}.gr2");
-            if install.locate(&path).is_some() {
+            if install.has_file(&path) {
                 return Some(path);
             }
         }
@@ -1181,6 +1187,9 @@ pub fn listed(items: &BTreeSet<String>) -> String {
 #[derive(Default)]
 struct AppearanceXmlCache {
     slots: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<Index>>>,
+    /// The same with the models of addons' new items, for the set of items
+    /// they were made from.
+    with_new_items: HashMap<tor_vfs::ContentKey, WithNewItems>,
     colours: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<Colours>>>,
     dye_palettes: HashMap<tor_vfs::ContentKey, Option<fmt_swtor::mat::SurfacePalette>>,
     gom_palettes: HashMap<String, Option<fmt_swtor::mat::SurfacePalette>>,
@@ -1188,22 +1197,57 @@ struct AppearanceXmlCache {
     hide_rules: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<fmt_swtor::rules::TestRules>>>,
 }
 
+type WithNewItems = (
+    std::sync::Arc<tor_vfs::items::NewItems>,
+    std::sync::Arc<Index>,
+);
+
 fn xml_cache() -> &'static std::sync::RwLock<AppearanceXmlCache> {
     static CACHE: std::sync::OnceLock<std::sync::RwLock<AppearanceXmlCache>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::RwLock::new(AppearanceXmlCache::default()))
 }
 
+/// The index of the models for `slot`: the game's, and those of new items.
 fn cached_slot_index(install: &tor_vfs::Install, slot: &str) -> Option<std::sync::Arc<Index>> {
     let path = appearance::index_path(slot);
     let key = install.content_key(tor_vfs::hash::game_path_hash(&path))?;
+    let games = game_slot_index(install, slot, &path, key)?;
+    let Some(items) = install.new_items() else {
+        return Some(games);
+    };
+    if let Ok(guard) = xml_cache().read()
+        && let Some((made_from, index)) = guard.with_new_items.get(&key)
+        && std::sync::Arc::ptr_eq(made_from, &items)
+    {
+        return Some(index.clone());
+    }
+    let mut index = (*games).clone();
+    let folder = appearance::index_folder(slot);
+    let index = if crate::new_items::add_models(&mut index, folder, &items) {
+        std::sync::Arc::new(index)
+    } else {
+        games
+    };
+    if let Ok(mut guard) = xml_cache().write() {
+        guard.with_new_items.insert(key, (items, index.clone()));
+    }
+    Some(index)
+}
+
+fn game_slot_index(
+    install: &tor_vfs::Install,
+    slot: &str,
+    path: &str,
+    key: tor_vfs::ContentKey,
+) -> Option<std::sync::Arc<Index>> {
     if let Ok(guard) = xml_cache().read()
         && let Some(cached) = guard.slots.get(&key)
     {
         return cached.clone();
     }
     let folder_name = appearance::index_folder(slot);
-    let parsed = install.read(&path).and_then(Result::ok).and_then(|xml| {
+    let parsed = install.read(path).and_then(Result::ok).and_then(|xml| {
         let folder = format!("resources/art/dynamic/{folder_name}");
         Index::read(&folder, &String::from_utf8_lossy(&xml))
             .ok()
@@ -1340,7 +1384,7 @@ fn own_body_materials(install: &tor_vfs::Install, outfit: &mut Outfit) {
         return;
     }
     let swap = |path: &str, made_for: &str| -> Option<String> {
-        if install.locate(path).is_some() {
+        if install.has_file(path) {
             return None;
         }
         let lower = path.to_ascii_lowercase();
@@ -1367,7 +1411,7 @@ fn own_body_materials(install: &tor_vfs::Install, outfit: &mut Outfit) {
         } else {
             format!("{folder}/{swapped}")
         };
-        install.locate(&full).is_some().then_some(full)
+        install.has_file(&full).then_some(full)
     };
     for part in &mut outfit.parts {
         let file = part
