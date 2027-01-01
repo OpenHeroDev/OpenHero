@@ -255,7 +255,9 @@ pub struct VirtualRoomState {
     pub height: u32,
     pub active: bool,
     pub rtt_name: String,
-    /// Turntable orbit angle in radians relative to facing the front of the player.
+    /// How far the player has turned the character from facing them, in
+    /// radians. A positive turn takes the side that faces the player to the
+    /// right ([`room_camera_side`]).
     pub yaw: f32,
     /// Camera distance from the player in meters.
     pub zoom: f32,
@@ -1062,6 +1064,14 @@ fn aim(
     }
 }
 
+/// Which way the preview's camera lies from a character who faces `facing`,
+/// once the player has turned them by `yaw`. The character stands still and
+/// the camera goes round them the other way. So a turn to the right takes the
+/// side that faces the player to the right, as the hand does that drags it.
+fn room_camera_side(facing: Vec3, yaw: f32) -> Vec3 {
+    Quat::from_rotation_y(-yaw) * facing
+}
+
 /// Aims the full-body Virtual Room camera at the standalone preview rig
 /// while the Character Sheet or Dressing Room preview is open.
 fn aim_virtual_room(
@@ -1136,7 +1146,7 @@ fn aim_virtual_room(
     } else {
         Vec3::Z
     };
-    let orbit = Quat::from_rotation_y(vr.yaw) * base_facing;
+    let orbit = room_camera_side(base_facing, vr.yaw);
 
     let foot_y = root.translation().y;
     let head_y = head_joint(body)
@@ -1199,6 +1209,30 @@ pub fn faces(portraits: &Portraits, model: &mut hud::Model) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_turns_the_way_the_player_pushes() {
+        // Where the character's front is in the picture, to the right of its
+        // middle, whichever way they stand.
+        for facing in [Vec3::Z, Vec3::NEG_X, Vec3::new(0.6, 0.0, -0.8)] {
+            let front = |room: &VirtualRoomState| {
+                let eye = room_camera_side(facing, room.yaw) * room.zoom;
+                let view = Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+                (view.rotation.inverse() * facing).x
+            };
+            let mut room = VirtualRoomState::default();
+            assert!(front(&room).abs() < 1e-5);
+            room.rotate(0.3);
+            assert!(front(&room) > 0.2, "the stick or button to the right");
+            room.rotate(-0.6);
+            assert!(front(&room) < -0.2, "the stick or button to the left");
+            room.reset();
+            room.drag(20.0, 0.0);
+            assert!(front(&room) > 0.2, "a drag to the right");
+            room.drag(-40.0, 0.0);
+            assert!(front(&room) < -0.2, "a drag to the left");
+        }
+    }
 
     #[test]
     fn in_first_person_the_player_leaves_the_worlds_layers_only() {
