@@ -19,7 +19,7 @@ use super::actors::record_of;
 use super::queues::ActorContext;
 
 /// Whether characters run the script their spawner gives them.
-pub const RUN_SCRIPTS: bool = false;
+pub const RUN_SCRIPTS: bool = true;
 
 /// The events that start a staged scene or go on with it.
 const SCENE_EVENTS: [&str; 3] = ["On Spawn", "On Enter Idle", "On Timer Callback"];
