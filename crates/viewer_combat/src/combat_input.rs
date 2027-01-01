@@ -8261,12 +8261,6 @@ pub fn step(
                                 false,
                                 ctx.clone(),
                             );
-                            viewer_area::hydra_runner::enqueue_custom(
-                                &script,
-                                "On Survive Combat",
-                                area_id,
-                                false,
-                            );
                         }
                     }
                 }
@@ -8295,12 +8289,6 @@ pub fn step(
                                 area_id,
                                 false,
                                 ctx.clone(),
-                            );
-                            viewer_area::hydra_runner::enqueue_custom(
-                                &script,
-                                "On Survive Combat",
-                                area_id,
-                                false,
                             );
                         }
                     }
