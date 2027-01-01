@@ -10244,7 +10244,28 @@ pub fn assign_npc_room_lighting(
 
 /// The room tracker an [`AreaNpc`] is lit by, kept by [`track_npc_rooms`].
 #[derive(Component, Clone, Default)]
-pub struct NpcRoomZone(swtor_world::lighting::RoomTracker);
+pub struct NpcRoomZone {
+    tracker: swtor_world::lighting::RoomTracker,
+    /// Where the NPC stood when a look at their room changed nothing. While
+    /// they stand there, another look would change nothing either.
+    settled_at: Option<[f32; 3]>,
+}
+
+impl NpcRoomZone {
+    /// Puts this on the NPC `entity`, who has `before`.
+    fn keep(self, commands: &mut Commands, entity: Entity, before: Option<Mut<Self>>) {
+        if let Some(mut before) = before {
+            *before = self;
+        } else {
+            commands.entity(entity).insert(self);
+        }
+    }
+}
+
+/// In how many passes of [`track_npc_rooms`] each NPC who stands still is
+/// looked at once. A pass comes 4 times a second, so this is every 4 seconds.
+/// It finds out when the ground around an NPC changes.
+const SETTLED_NPC_PASSES: u32 = 16;
 
 /// Moves each [`AreaNpc`] to the lighting of the room it stands in.
 ///
@@ -10283,6 +10304,10 @@ pub struct NpcRoomMaterialCache {
     known_indoor_rooms: std::collections::HashSet<String>,
     room_sets_built: bool,
     generation: u32,
+    /// How many times [`track_npc_rooms`] has looked at the NPCs.
+    passes: u32,
+    /// The rooms or the ground are new, so the next pass looks at everybody.
+    look_at_all: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10332,6 +10357,8 @@ pub fn track_npc_rooms(
         cache.room_sets_built = false;
         cache.generation = cur_gen;
     }
+    cache.look_at_all |= area_lighting.as_ref().is_some_and(|a| a.is_changed())
+        || floor_rooms.as_ref().is_some_and(|f| f.is_changed());
     *since += time.delta_secs();
     if *since < 0.25 {
         return;
@@ -10343,6 +10370,8 @@ pub fn track_npc_rooms(
     if al.zones.is_empty() {
         return;
     }
+    cache.passes = cache.passes.wrapping_add(1);
+    let look_at_all = std::mem::take(&mut cache.look_at_all);
     if !cache.room_sets_built || area_lighting.as_ref().is_some_and(|a| a.is_changed()) {
         cache.outdoor_rooms.clear();
         cache.known_indoor_rooms.clear();
@@ -10358,9 +10387,15 @@ pub fn track_npc_rooms(
     }
     for (entity, tf, mut lighting, zone, holo, ghost, stealth) in &mut npcs {
         let pos = tf.translation();
+        let settled = zone.as_ref().and_then(|z| z.settled_at) == Some(pos.to_array());
+        let turn = entity.index_u32().wrapping_add(cache.passes) % SETTLED_NPC_PASSES;
+        if settled && turn != 0 && !look_at_all {
+            continue;
+        }
         let floor_room =
             viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
-        let mut tracker = zone.as_deref().map(|z| z.0.clone()).unwrap_or_default();
+        let before = zone.as_ref().map(|z| z.tracker.clone());
+        let mut tracker = before.clone().unwrap_or_default();
         let prev_zone = tracker.current_zone.filter(|&z| z < al.zones.len());
         let open_zone = viewer_lighting::open_ground_at(
             walk.as_deref(),
@@ -10388,36 +10423,38 @@ pub fn track_npc_rooms(
                 false,
             )
         }) else {
+            let settled = NpcRoomZone {
+                tracker: before.unwrap_or_default(),
+                settled_at: Some(pos.to_array()),
+            };
+            settled.keep(&mut commands, entity, zone);
             continue;
         };
         if prev_zone == Some(idx) {
-            if let Some(mut z) = zone {
-                z.0 = tracker;
-            } else {
-                commands.entity(entity).insert(NpcRoomZone(tracker));
-            }
+            let settled = before.as_ref() == Some(&tracker);
+            let room = NpcRoomZone {
+                tracker,
+                settled_at: settled.then_some(pos.to_array()),
+            };
+            room.keep(&mut commands, entity, zone);
             continue;
         }
         let handle = ramps.for_room(&al.zones[idx].zone.room);
         let old_lighting_id = lighting.0.lighting.id();
         let new_lighting_id = handle.lighting.id();
+        let room = NpcRoomZone {
+            tracker,
+            settled_at: None,
+        };
         if new_lighting_id == old_lighting_id {
-            if let Some(mut z) = zone {
-                z.0 = tracker;
-            } else {
-                commands.entity(entity).insert(NpcRoomZone(tracker));
-            }
+            room.keep(&mut commands, entity, zone);
             continue;
         }
         if holo || ghost || stealth {
             continue;
         }
         lighting.0 = handle;
-        if let Some(mut z) = zone {
-            z.0 = tracker;
-        } else {
-            commands.entity(entity).insert(NpcRoomZone(tracker));
-        }
+        room.keep(&mut commands, entity, zone);
         for child in children.iter_descendants(entity) {
             let Ok((
                 source,
@@ -15859,10 +15896,10 @@ mod med_center_tests {
         );
     }
 
-    #[test]
-    fn track_npc_rooms_swaps_cached_material_without_rebuild() {
+    /// A world with two rooms side by side. `room_a` ends and `room_b` begins
+    /// at x = 0.
+    fn two_rooms() -> (bevy::ecs::world::World, [viewer::uber::SwtorRoomHandle; 2]) {
         use super::*;
-        use bevy::ecs::schedule::SingleThreadedExecutor;
 
         let mut world = bevy::ecs::world::World::new();
         let mut time = Time::<()>::default();
@@ -15870,7 +15907,6 @@ mod med_center_tests {
         world.insert_resource(time);
 
         let mut images = Assets::<Image>::default();
-        let mut std_mats = Assets::<StandardMaterial>::default();
 
         let room_a = viewer::uber::SwtorRoomHandle {
             ramp: images.add(Image::default()),
@@ -15935,7 +15971,16 @@ mod med_center_tests {
             portal_quads: Vec::new(),
             sky_anchors: Default::default(),
         });
+        (world, [room_a, room_b])
+    }
 
+    #[test]
+    fn track_npc_rooms_swaps_cached_material_without_rebuild() {
+        use super::*;
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (mut world, [room_a, _]) = two_rooms();
+        let mut std_mats = Assets::<StandardMaterial>::default();
         let src_mat = std_mats.add(StandardMaterial::default());
         let skin_a: Handle<viewer::skin::SkinMaterial> = Handle::Uuid(
             bevy::asset::uuid::Uuid::from_u128(0x1001),
@@ -15957,10 +16002,13 @@ mod med_center_tests {
                 AreaNpc,
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
                 viewer::uber::RoomLighting(room_a.clone()),
-                NpcRoomZone(swtor_world::lighting::RoomTracker {
-                    current_zone: Some(0),
-                    last_pos: None,
-                }),
+                NpcRoomZone {
+                    tracker: swtor_world::lighting::RoomTracker {
+                        current_zone: Some(0),
+                        last_pos: None,
+                    },
+                    settled_at: None,
+                },
             ))
             .add_child(child)
             .id();
@@ -16033,6 +16081,61 @@ mod med_center_tests {
             skin_b.id(),
             "cached room transition A -> B must restore skin_b directly"
         );
+    }
+
+    #[test]
+    fn an_npc_who_stands_still_is_only_looked_at_every_four_seconds() {
+        use super::*;
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (mut world, [room_a, room_b]) = two_rooms();
+        let npc = world
+            .spawn((
+                AreaNpc,
+                GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                viewer::uber::RoomLighting(room_a.clone()),
+            ))
+            .id();
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(super::track_npc_rooms);
+        let mut look = |world: &mut bevy::ecs::world::World| {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            sched.run(world);
+            world.flush();
+            let lighting = world.get::<viewer::uber::RoomLighting>(npc).unwrap();
+            lighting.0.lighting.id()
+        };
+        let swap_rooms = |al: &mut AreaLighting| {
+            let (a, b) = al.zones.split_at_mut(1);
+            std::mem::swap(&mut a[0].zone.min, &mut b[0].zone.min);
+            std::mem::swap(&mut a[0].zone.max, &mut b[0].zone.max);
+        };
+        let (in_a, in_b) = (room_a.lighting.id(), room_b.lighting.id());
+        assert_eq!(look(&mut world), in_b);
+        assert_eq!(look(&mut world), in_b);
+
+        // Something around them changes, and nobody says so.
+        swap_rooms(
+            world
+                .resource_mut::<AreaLighting>()
+                .bypass_change_detection(),
+        );
+        let found = (1..=SETTLED_NPC_PASSES).filter(|_| look(&mut world) == in_b);
+        let passes = found.count() as u32;
+        assert!(passes < SETTLED_NPC_PASSES, "they were never looked at");
+        assert_eq!(look(&mut world), in_a);
+        assert_eq!(look(&mut world), in_a);
+
+        // New rooms are noticed at once, and so is a step into another room.
+        swap_rooms(&mut world.resource_mut::<AreaLighting>());
+        assert_eq!(look(&mut world), in_b);
+        assert_eq!(look(&mut world), in_b);
+        *world.get_mut::<GlobalTransform>(npc).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(-5.0, 0.0, 0.0));
+        assert_eq!(look(&mut world), in_a);
     }
 
     #[test]
