@@ -95,7 +95,7 @@ fn imports_of_one_file_share_its_bytes_but_not_its_movie() {
 
         let named = |name: &str| -> Vec<_> {
             ctx.library
-                .known_movies()
+                .known_movies(ctx.gc())
                 .filter(|m| m.url().to_ascii_lowercase().ends_with(name))
                 .collect()
         };
@@ -369,4 +369,172 @@ fn the_first_movie_to_export_a_name_provides_it() {
         assert_eq!(clip.expect("the clip").header_frames(), 7);
         assert!(find("neither").is_none());
     });
+}
+
+/// A player with a clip `holder` that windows are loaded into, as SWTOR's HUD
+/// does, and what runs its loads.
+fn window_player(
+    provide: impl Fn(&str) -> Option<Arc<Vec<u8>>> + Send + Sync + 'static,
+) -> (Arc<std::sync::Mutex<ruffle_core::Player>>, NullExecutor) {
+    let provider = move |path: &std::path::Path| provide(path.file_name()?.to_str()?);
+    let executor = NullExecutor::new();
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor)
+        .expect("navigator")
+        .with_local_files(Arc::new(provider));
+    let root = write(&[swf::Tag::ShowFrame]);
+    let root = SwfMovieData::from_data(&root, "file:///root.swf".into(), None, None).unwrap();
+    let player = PlayerBuilder::new()
+        .with_navigator(navigator)
+        .with_movie(root)
+        .with_autoplay(true)
+        .build();
+    {
+        let mut player = player.lock().unwrap();
+        player.preload(&mut ruffle_core::limits::ExecutionLimit::none());
+        player.run_frame();
+        on_clip(
+            &mut player,
+            "_root",
+            "createEmptyMovieClip",
+            vec!["holder".into(), 1.into()],
+        );
+    }
+    (player, executor)
+}
+
+/// Calls a method of a clip, as a script would.
+fn on_clip(
+    player: &mut ruffle_core::Player,
+    clip: &str,
+    method: &str,
+    args: Vec<ruffle_core::external::Value>,
+) {
+    player.mutate_with_update_context(|ctx| {
+        ruffle_core::external::call_avm1_path(ctx, clip, method, args)
+    });
+}
+
+/// The movies of `file` that are still in memory.
+fn kept(player: &mut ruffle_core::Player, file: &str) -> usize {
+    player.mutate_with_update_context(|ctx| {
+        ctx.library
+            .known_movies(ctx.gc())
+            .filter(|movie| movie.url().ends_with(file))
+            .count()
+    })
+}
+
+/// The map's window loads its movie each time it opens, and that movie imports
+/// others. When it closes they must all go, or each opening costs memory until
+/// the area changes.
+#[test]
+fn a_window_that_closes_takes_its_imports_with_it() {
+    let icons = Arc::new(library());
+    let (player, mut executor) = window_player(move |name| {
+        Some(match name {
+            "window.swf" => Arc::new(importer(&["panel.swf", "icons.swf"])),
+            "panel.swf" => Arc::new(importer(&["icons.swf"])),
+            "icons.swf" => icons.clone(),
+            _ => return None,
+        })
+    });
+    let imports = |player: &mut ruffle_core::Player| {
+        player.mutate_with_update_context(|ctx| ctx.library.import_cache().stats().imports)
+    };
+
+    const OPENED: usize = 60;
+    for opened in 1..=OPENED {
+        on_clip(
+            &mut player.lock().unwrap(),
+            "_root.holder",
+            "loadMovie",
+            vec!["window.swf".into()],
+        );
+        executor.run();
+        let mut player = player.lock().unwrap();
+        player.run_frame();
+        assert_eq!(imports(&mut player) as usize, 3 * opened, "it loads anew");
+        on_clip(&mut player, "_root.holder", "unloadMovie", vec![]);
+        player.run_frame();
+    }
+
+    let mut player = player.lock().unwrap();
+    // The cleanup waits until no window is loading.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    for _ in 0..100 {
+        player.run_frame();
+    }
+    let left = ["window.swf", "panel.swf", "icons.swf"].map(|file| kept(&mut player, file));
+    // The first movie to export a name stays, for `attachMovie` to find, and
+    // the window that closed last may stay until another one does.
+    assert!(
+        left[0] <= 1 && left.iter().sum::<usize>() <= 5,
+        "{left:?} of {OPENED} openings are left"
+    );
+    player.mutate_with_update_context(|ctx| {
+        let icon = AvmString::new_utf8(ctx.gc(), "icon");
+        let clip = ctx
+            .library
+            .instantiate_by_export_name_any(&icon, ctx.gc())
+            .and_then(|c| c.as_movie_clip())
+            .expect("the name still has its clip");
+        assert_eq!(clip.header_frames(), 3);
+    });
+}
+
+/// A window that stays open keeps everything it imported, however often the
+/// cleanup runs while others open and close.
+#[test]
+fn an_open_window_keeps_its_imports() {
+    let icons = Arc::new(library());
+    let (player, mut executor) = window_player(move |name| {
+        Some(match name {
+            "open.swf" | "other.swf" => Arc::new(importer(&["icons.swf"])),
+            "icons.swf" => icons.clone(),
+            _ => return None,
+        })
+    });
+    let load = |clip: &str, file: &str, executor: &mut NullExecutor| {
+        on_clip(
+            &mut player.lock().unwrap(),
+            clip,
+            "loadMovie",
+            vec![file.to_string().into()],
+        );
+        executor.run();
+        player.lock().unwrap().run_frame();
+    };
+    // Loaded and closed first, so that the open window's own import is not the
+    // first to export the name.
+    load("_root.holder", "other.swf", &mut executor);
+    on_clip(
+        &mut player.lock().unwrap(),
+        "_root",
+        "createEmptyMovieClip",
+        vec!["stays".into(), 2.into()],
+    );
+    load("_root.stays", "open.swf", &mut executor);
+    for _ in 0..3 {
+        for _ in 0..60 {
+            load("_root.holder", "other.swf", &mut executor);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let mut player = player.lock().unwrap();
+        for _ in 0..100 {
+            player.run_frame();
+        }
+        assert_eq!(kept(&mut player, "open.swf"), 1);
+        assert!(kept(&mut player, "other.swf") <= 2);
+        // Its symbols can still be put on the stage.
+        on_clip(
+            &mut player,
+            "_root.stays",
+            "attachMovie",
+            vec!["icon".into(), "badge".into(), 5.into()],
+        );
+        let frames = player.mutate_with_update_context(|ctx| {
+            ruffle_core::external::get_avm1_path(ctx, "_root.stays.badge", "_totalframes")
+        });
+        assert_eq!(frames.as_deref(), Some("Number(3.0)"));
+    }
 }

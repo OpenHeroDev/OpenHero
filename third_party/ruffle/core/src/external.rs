@@ -2382,6 +2382,23 @@ fn panel_window_on_close<'gc>(
     Ok(Avm1Value::Undefined)
 }
 
+/// `value` as a script of the movie would have it in a variable. A clip that a
+/// script has in a variable still goes when its window closes. A clip that is
+/// set here as it is would stay in memory, and the whole window with it.
+/// (OpenHero patch.)
+fn script_variable<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    value: Avm1Value<'gc>,
+) -> Avm1Value<'gc> {
+    match value {
+        Avm1Value::Object(clip) => {
+            crate::avm1::MovieClipReference::try_from_stage_object(activation, clip)
+                .map_or(value, Avm1Value::MovieClip)
+        }
+        _ => value,
+    }
+}
+
 /// Reveal any loaded `PanelWindow` (`CharacterSheet`, `Inventory`, `LogWindow`,
 /// `AbilitiesWindow`) whose `windowContainer.window` stayed at `alpha == 0`
 /// waiting for `onWindowConfigForm`.
@@ -2498,6 +2515,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             && let Ok(pg_val) = c.get(pg_key, &mut activation)
             && pg_val.as_object(&mut activation).is_some()
         {
+            let pg_val = script_variable(&mut activation, pg_val);
             let _ = win.set(pg_key, pg_val, &mut activation);
         }
         if !matches!(
@@ -2506,6 +2524,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
         ) && let Ok(btn_val) = c.get(btn_close_key, &mut activation)
             && let Some(btn_obj) = btn_val.as_object(&mut activation)
         {
+            let btn_val = script_variable(&mut activation, btn_val);
             let _ = win.set(btn_close_key, btn_val, &mut activation);
             let _ = btn_obj.call_method(
                 add_ev_key,
@@ -2524,6 +2543,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             && let Ok(hit_val) = c.get(hit_key, &mut activation)
             && hit_val.as_object(&mut activation).is_some()
         {
+            let hit_val = script_variable(&mut activation, hit_val);
             let _ = win.set(hit_key, hit_val, &mut activation);
         }
     }
@@ -2625,6 +2645,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                     && let Ok(hit_val) = c.get(hit_key, &mut activation)
                     && hit_val.as_object(&mut activation).is_some()
                 {
+                    let hit_val = script_variable(&mut activation, hit_val);
                     let _ = w.set(drag_area_key, hit_val, &mut activation);
                     let _ = w.call_method(
                         update_drag_key,
@@ -2803,6 +2824,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                         && let Ok(pg_val) = c.get(pg_key, &mut activation)
                         && pg_val.as_object(&mut activation).is_some()
                     {
+                        let pg_val = script_variable(&mut activation, pg_val);
                         let _ = win.set(pg_key, pg_val, &mut activation);
                     }
                     let _ = w.set(win_flag_key, Avm1Value::Bool(true), &mut activation);
@@ -4167,6 +4189,7 @@ pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str)
     if let Ok(hit_val) = content.get(hit_key, &mut activation)
         && hit_val.as_object(&mut activation).is_some()
     {
+        let hit_val = script_variable(&mut activation, hit_val);
         let _ = w.set(drag_area_key, hit_val, &mut activation);
         let _ = w.call_method(
             update_drag_key,
@@ -4178,6 +4201,7 @@ pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str)
     if let Ok(btn_val) = content.get(btn_close_key, &mut activation)
         && let Some(btn_obj) = btn_val.as_object(&mut activation)
     {
+        let btn_val = script_variable(&mut activation, btn_val);
         let _ = win.set(btn_close_key, btn_val, &mut activation);
         let _ = btn_obj.call_method(
             add_ev_key,

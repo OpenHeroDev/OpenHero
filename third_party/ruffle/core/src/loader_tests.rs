@@ -5,7 +5,9 @@ use crate::PlayerBuilder;
 use crate::backend::navigator::{NullExecutor, NullNavigatorBackend};
 use crate::config::ScaleformConfig;
 use crate::display_object::{DisplayObject, TDisplayObject, TDisplayObjectContainer};
-use crate::external::{Value as HostValue, call_avm1_path, get_avm1_path, set_avm1_path};
+use crate::external::{
+    Value as HostValue, call_avm1_path, get_avm1_path, reveal_loaded_panel_windows, set_avm1_path,
+};
 use crate::limits::ExecutionLimit;
 use crate::loader::LoaderStatus;
 use crate::player::Player;
@@ -680,4 +682,128 @@ fn hidden_clip_layer_mask_moves_with_its_parent() {
 
     show(&player, "_root.window", false);
     assert_eq!(frames_moved(&player, "_root.window.holder.layer"), 0.0);
+}
+
+/// SWTOR's own list of the windows that the host opens.
+const HUD_WINDOWS: &str = "as.Loader.MainHudLoader.m_mainHudInstance._newWindows";
+
+/// What SWTOR loads around the content of such a window: a clip `content` with
+/// the close button, the bar that the window is moved by and the place of its
+/// panels.
+fn window_frame() -> Vec<u8> {
+    let clip = |inside, depth, name| {
+        let args = vec![number(depth), text(name)];
+        call(inside, "createEmptyMovieClip", args, 2)
+    };
+    let mut script = clip("this", 1, "content");
+    for (depth, part) in [(1, "btnClose"), (2, "hit"), (3, "panelGroup")] {
+        script.extend(clip("this.content", depth, part));
+    }
+    movie(&[Tag::DoAction(&code(&script)), Tag::ShowFrame])
+}
+
+/// A HUD without a window. `_root.list(name)` puts the window in the clip
+/// `name` into [`HUD_WINDOWS`].
+fn hud(executor: &NullExecutor) -> Arc<Mutex<Player>> {
+    let object = || vec![number(0), text("Object"), Action::NewObject];
+    let member = |name| [text(name), Action::GetMember];
+    let mut script = set("_global", "as", object());
+    for (end, _) in HUD_WINDOWS.match_indices('.') {
+        let rest = &HUD_WINDOWS[end + 1..];
+        let name = rest.split('.').next().unwrap();
+        script.extend(set(&HUD_WINDOWS[..end], name, object()));
+    }
+    let variable = |name| [text(name), Action::GetVariable];
+    let named = |of| [variable(of), variable("name")].concat();
+    let mut list = Vec::new();
+    list.extend(named(HUD_WINDOWS));
+    list.extend(object());
+    list.push(Action::SetMember);
+    list.extend(named(HUD_WINDOWS));
+    list.extend([Action::GetMember, text("window")]);
+    list.extend(named("_root"));
+    list.push(Action::GetMember);
+    list.extend(member("windowContainer"));
+    list.extend(member("window"));
+    list.push(Action::SetMember);
+    let list = code(&list);
+    script.extend(set("_root", "list", vec![function(Some("name"), &list)]));
+    let script = code(&script);
+    let root = movie(&[Tag::DoAction(&script), Tag::ShowFrame]);
+
+    let files = |path: &std::path::Path| match path.file_name()?.to_str()? {
+        "frame.swf" => Some(Arc::new(window_frame())),
+        "log.swf" => Some(Arc::new(movie(&[Tag::ShowFrame]))),
+        _ => None,
+    };
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), executor);
+    let root = SwfMovieData::from_data(&root, "file:///root.swf".into(), None, None);
+    let player = PlayerBuilder::new()
+        .with_navigator(navigator.unwrap().with_local_files(Arc::new(files)))
+        .with_movie(root.unwrap())
+        .with_autoplay(true)
+        .build();
+    run_frames(&player, 1);
+    player
+}
+
+/// The close button empties a window with `unloadMovie`, and the clip that the
+/// window was in stays. That clip must not keep the frame and the mission log
+/// in memory.
+#[test]
+fn a_window_emptied_by_its_close_button_leaves_memory() {
+    const OPENED: usize = 60;
+    let mut executor = NullExecutor::new();
+    let player = hud(&executor);
+    let run = |clip: &str, method: &str, args: Vec<HostValue>| {
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|context| call_avm1_path(context, clip, method, args));
+    };
+    for n in 1..=OPENED {
+        let mut clip = "_root".to_string();
+        for name in [&*format!("log{n}"), "windowContainer", "window"] {
+            let args = vec![name.to_string().into(), (n as f64).into()];
+            run(&clip, "createEmptyMovieClip", args);
+            clip = format!("{clip}.{name}");
+        }
+        for (inside, file) in [("", "frame.swf"), (".content.panelGroup", "log.swf")] {
+            let args = vec![file.to_string().into()];
+            run(&format!("{clip}{inside}"), "loadMovie", args);
+            executor.run();
+            run_frames(&player, 1);
+        }
+        run("_root", "list", vec![format!("log{n}").into()]);
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(reveal_loaded_panel_windows);
+        let bar = format!("{HUD_WINDOWS}.log{n}.m_dragAreaMC");
+        for (part, name) in [
+            (format!("{clip}.btnClose"), "btnClose"),
+            (format!("{clip}.panelGroup"), "panelGroup"),
+            (format!("{clip}.hit"), "hit"),
+            (bar, "hit"),
+        ] {
+            let found = read(&player, &part, "_name").unwrap_or_default();
+            assert!(found.contains(name), "{part} is {found}");
+        }
+        run(&clip, "unloadMovie", Vec::new());
+        executor.run();
+        run_frames(&player, 1);
+    }
+
+    // The player frees what nothing uses once no window is loading.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    run_frames(&player, 100);
+    let left = ["frame.swf", "log.swf"].map(|file| {
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|context| {
+            let movies = context.library.known_movies(context.gc());
+            movies.filter(|movie| movie.url().ends_with(file)).count()
+        })
+    });
+    assert!(
+        left.iter().all(|&left| left <= 1),
+        "{left:?} of {OPENED} are left"
+    );
 }

@@ -7,8 +7,9 @@ use crate::font::{Font, FontDescriptor, FontLike, FontQuery, FontType};
 use crate::import_cache::ImportCache;
 use crate::shared_art::SharedArt;
 use crate::string::AvmString;
-use crate::tag_utils::{SwfMovie, SwfSlice};
-use gc_arena::{Collect, Mutation};
+use crate::tag_utils::{SwfMovie, SwfMovieWeak, SwfSlice};
+use gc_arena::lock::RefLock;
+use gc_arena::{Collect, Gc, Mutation};
 use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::BitmapHandle;
 use ruffle_wstr::{WStr, WString};
@@ -17,7 +18,7 @@ use swf::CharacterId;
 use crate::backend::ui::{FontDefinition, UiBackend};
 use crate::font::DefaultFont;
 use fnv::{FnvHashMap, FnvHashSet};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Collect)]
@@ -415,27 +416,99 @@ impl ruffle_render::bitmap::BitmapSource for MovieLibrarySource<'_, '_> {
     }
 }
 
+/// All the movie libraries.
+///
+/// Each library hangs on its own movie ([`SwfMovie::set_library`]), so the
+/// garbage collector frees the two together once nothing uses the movie any
+/// more. A window that loads its movie anew each time it opens would
+/// otherwise leave every earlier copy behind, with all the movies it imports.
+/// (OpenHero patch.)
 #[derive(Collect)]
 #[collect(no_drop)]
-struct MovieLibraries<'gc>(HashMap<SwfMovie<'gc>, MovieLibrary<'gc>>);
+struct MovieLibraries<'gc> {
+    /// The libraries made since the last [`Self::settle`], which hangs them on
+    /// their movies.
+    fresh: HashMap<SwfMovie<'gc>, Box<MovieLibrary<'gc>>>,
+    /// The movies whose library was handed out to be changed since then. The
+    /// garbage collector has to hear of the change.
+    lent: HashSet<SwfMovie<'gc>>,
+    /// Every movie that was given a library, and may be gone by now.
+    known: Vec<SwfMovieWeak<'gc>>,
+}
+
+/// A library where its movie keeps it.
+type LibraryCell<'gc> = RefLock<MovieLibrary<'gc>>;
 
 impl<'gc> MovieLibraries<'gc> {
     fn new() -> Self {
-        Self(HashMap::new())
+        Self {
+            fresh: HashMap::new(),
+            lent: HashSet::new(),
+            known: Vec::new(),
+        }
+    }
+
+    fn cell(movie: SwfMovie<'gc>) -> Option<Gc<'gc, LibraryCell<'gc>>> {
+        // SAFETY: `settle` is the only one to set a movie's library, and it
+        // sets a `LibraryCell`.
+        movie.library().map(|library| unsafe { Gc::cast(library) })
     }
 
     fn get(&self, key: SwfMovie<'gc>) -> Option<&MovieLibrary<'gc>> {
-        self.0.get(&key)
+        if let Some(library) = self.fresh.get(&key) {
+            return Some(library);
+        }
+        // SAFETY: A movie's library is reached through here and
+        // `get_or_insert_mut` alone, which borrow `self` for as long as they
+        // lend it, so nothing changes it meanwhile. The garbage collector does
+        // not run while a movie pointer such as `key` is held.
+        Self::cell(key).map(|cell| unsafe { &*cell.as_ptr() })
     }
 
     fn get_or_insert_mut(&mut self, movie: SwfMovie<'gc>) -> &mut MovieLibrary<'gc> {
-        self.0
+        if let Some(cell) = Self::cell(movie) {
+            self.lent.insert(movie);
+            // SAFETY: As in `get`; `self` is borrowed mutably here, so no
+            // other library is lent at the same time.
+            return unsafe { &mut *cell.as_ptr() };
+        }
+        self.fresh
             .entry(movie)
-            .or_insert_with(|| MovieLibrary::new(movie))
+            .or_insert_with(|| Box::new(MovieLibrary::new(movie)))
     }
 
-    fn known_movies(&self) -> impl Iterator<Item = SwfMovie<'gc>> {
-        self.0.keys().copied()
+    /// Hangs new libraries on their movies, and tells the garbage collector
+    /// which ones may have changed. Must run at the end of every change to the
+    /// player, before the garbage collector does. Answers how many libraries
+    /// were new.
+    fn settle(&mut self, mc: &Mutation<'gc>) -> usize {
+        let new = self.fresh.len();
+        for (movie, library) in self.fresh.drain() {
+            let cell: Gc<'gc, LibraryCell<'gc>> = Gc::new(mc, RefLock::new(*library));
+            movie.set_library(mc, Gc::erase(cell));
+            self.known.push(movie.downgrade());
+        }
+        for movie in self.lent.drain() {
+            if let Some(cell) = Self::cell(movie) {
+                Gc::write(mc, cell);
+            }
+        }
+        new
+    }
+
+    fn known_movies(&self, mc: &Mutation<'gc>) -> impl Iterator<Item = SwfMovie<'gc>> {
+        self.fresh
+            .keys()
+            .copied()
+            .chain(self.known.iter().filter_map(|movie| movie.upgrade(mc)))
+    }
+
+    /// Forgets the movies that were freed. Answers how many there were, and
+    /// how many are left.
+    fn forget_freed(&mut self) -> (usize, usize) {
+        let before = self.known.len();
+        self.known.retain(|movie| !movie.is_dropped());
+        (before - self.known.len(), self.known.len())
     }
 }
 
@@ -446,8 +519,9 @@ pub struct Library<'gc> {
     /// All the movie libraries.
     movie_libraries: MovieLibraries<'gc>,
 
-    /// The first movie to export each name. Movie libraries are never removed
-    /// and keep their exports, so it always still has it. (OpenHero patch.)
+    /// The first movie to export each name. Being listed here keeps the movie,
+    /// and a library keeps its exports, so it always still has it. There are no
+    /// more of them than names. (OpenHero patch.)
     first_exporters: Avm1PropertyMap<'gc, SwfMovie<'gc>>,
 
     /// A cache of seen device fonts.
@@ -457,10 +531,6 @@ pub struct Library<'gc> {
     /// "Global" embedded fonts, registered through AVM2 `Font.registerFont`.
     /// These should be checked before any Movie-specific library's own fonts.
     global_fonts: FontMap<'gc>,
-
-    /// The pictures small text is drawn with. (OpenHero patch.)
-    #[collect(require_static)]
-    small_text: crate::font::SmallText,
 
     /// A set of which fonts we've asked from the backend already, to help with negative caching.
     /// If we've asked for a specific font, record it here and don't ask again.
@@ -486,6 +556,48 @@ pub struct Library<'gc> {
     /// The contents of the files local `ImportAssets` read. (OpenHero patch.)
     #[collect(require_static)]
     import_cache: ImportCache,
+
+    #[collect(require_static)]
+    cleanup: Cleanup,
+
+    /// The pictures small text is drawn with. (OpenHero patch.)
+    #[collect(require_static)]
+    small_text: crate::font::SmallText,
+}
+
+/// When to free movies ahead of the garbage collector's own pace, which counts
+/// objects and does not see how much memory a movie's shapes and pictures take.
+/// (OpenHero patch.)
+#[derive(Debug, Default)]
+struct Cleanup {
+    /// The movies loaded since the last time, and when the last of them was.
+    loaded: usize,
+    last: Option<web_time::Instant>,
+}
+
+impl Cleanup {
+    /// So many new movies are worth it: about what one large window loads.
+    const WORTH_IT: usize = 100;
+    /// How long after the last new movie: a window that is opening is not held
+    /// up for it.
+    const QUIET: web_time::Duration = web_time::Duration::from_millis(700);
+    /// So many new movies do not wait for a quiet moment.
+    const URGENT: usize = 800;
+
+    fn loaded(&mut self, movies: usize) {
+        if movies > 0 {
+            self.loaded += movies;
+            self.last = Some(web_time::Instant::now());
+        }
+    }
+
+    fn is_due(&self, now: web_time::Instant) -> bool {
+        self.loaded >= Self::URGENT
+            || (self.loaded >= Self::WORTH_IT
+                && self
+                    .last
+                    .is_some_and(|last| now.duration_since(last) >= Self::QUIET))
+    }
 }
 
 impl<'gc> Library<'gc> {
@@ -495,7 +607,6 @@ impl<'gc> Library<'gc> {
             first_exporters: Avm1PropertyMap::new(),
             device_fonts: Default::default(),
             global_fonts: Default::default(),
-            small_text: Default::default(),
             font_lookup_cache: Default::default(),
             font_sort_cache: Default::default(),
             default_font_names: Default::default(),
@@ -503,6 +614,8 @@ impl<'gc> Library<'gc> {
             avm2_class_registry: Default::default(),
             in_progress_imports: Vec::new(),
             import_cache: ImportCache::default(),
+            cleanup: Cleanup::default(),
+            small_text: Default::default(),
         }
     }
 
@@ -614,8 +727,33 @@ impl<'gc> Library<'gc> {
         self.movie_libraries.get_or_insert_mut(movie)
     }
 
-    pub fn known_movies(&self) -> impl Iterator<Item = SwfMovie<'gc>> {
-        self.movie_libraries.known_movies()
+    pub fn known_movies(&self, mc: &Mutation<'gc>) -> impl Iterator<Item = SwfMovie<'gc>> {
+        self.movie_libraries.known_movies(mc)
+    }
+
+    /// See [`MovieLibraries::settle`]. (OpenHero patch.)
+    pub(crate) fn settle(&mut self, mc: &Mutation<'gc>) {
+        let new = self.movie_libraries.settle(mc);
+        self.cleanup.loaded(new);
+    }
+
+    /// Whether the player should free the movies nothing uses now, rather than
+    /// in its own time. If so, the movies that load from now on count for the
+    /// next time, because this cleanup may not get to them. (OpenHero patch.)
+    pub(crate) fn begin_cleanup(&mut self) -> bool {
+        let due = self.cleanup.is_due(web_time::Instant::now());
+        if due {
+            self.cleanup = Cleanup::default();
+        }
+        due
+    }
+
+    /// Notes that the player has just freed what nothing uses. (OpenHero patch.)
+    pub(crate) fn cleaned_up(&mut self) {
+        let (freed, left) = self.movie_libraries.forget_freed();
+        if freed > 0 {
+            tracing::info!("Movies no window uses any more: {freed} freed, {left} kept");
+        }
     }
 
     /// Returns the default Font implementations behind the built in names (ie `_sans`)
@@ -1009,5 +1147,22 @@ impl<'gc> FontMap<'gc> {
 
     pub fn iter_all(&self) -> impl Iterator<Item = Font<'gc>> {
         self.0.values().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window may open while the player still frees what others left behind.
+    #[test]
+    fn movies_that_load_during_a_cleanup_count_for_the_next_one() {
+        let mut library = Library::empty();
+        library.cleanup.loaded(Cleanup::URGENT);
+        assert!(library.begin_cleanup());
+        assert!(!library.begin_cleanup(), "nothing has loaded since");
+        library.cleanup.loaded(Cleanup::URGENT);
+        library.cleaned_up();
+        assert!(library.begin_cleanup());
     }
 }
