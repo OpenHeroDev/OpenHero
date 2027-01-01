@@ -2253,7 +2253,6 @@ pub enum MaterialAssetRef {
     GarmentScrolling(AssetId<crate::garment_scrolling::GarmentScrollingMaterial>),
     Creature(AssetId<crate::creature::CreatureMaterial>),
     AtlasChar(AssetId<crate::atlas_char::AtlasCharMaterial>),
-    Hologram(AssetId<crate::hologram::HologramMaterial>),
     ForceGhost(AssetId<crate::force_ghost::ForceGhostMaterial>),
 }
 
@@ -2306,7 +2305,6 @@ pub struct RebindCharMaterials<'w> {
         Option<ResMut<'w, Assets<crate::garment_scrolling::GarmentScrollingMaterial>>>,
     pub creature: Option<ResMut<'w, Assets<crate::creature::CreatureMaterial>>>,
     pub atlas_char: Option<ResMut<'w, Assets<crate::atlas_char::AtlasCharMaterial>>>,
-    pub hologram: Option<ResMut<'w, Assets<crate::hologram::HologramMaterial>>>,
     pub force_ghost: Option<ResMut<'w, Assets<crate::force_ghost::ForceGhostMaterial>>>,
 }
 
@@ -2409,7 +2407,6 @@ impl<'w> RebindMaterials<'w> {
         scan_ext!(self.chars.garment_scrolling, GarmentScrolling);
         scan_ext!(self.chars.creature, Creature);
         scan_ext!(self.chars.atlas_char, AtlasChar);
-        scan_ext!(self.chars.hologram, Hologram);
         scan_ext!(self.chars.force_ghost, ForceGhost);
     }
 
@@ -2457,7 +2454,6 @@ impl<'w> RebindMaterials<'w> {
             }
             MaterialAssetRef::Creature(id) => touch(self.chars.creature.as_deref_mut(), id),
             MaterialAssetRef::AtlasChar(id) => touch(self.chars.atlas_char.as_deref_mut(), id),
-            MaterialAssetRef::Hologram(id) => touch(self.chars.hologram.as_deref_mut(), id),
             MaterialAssetRef::ForceGhost(id) => touch(self.chars.force_ghost.as_deref_mut(), id),
         }
     }

@@ -290,6 +290,10 @@ fn make_overlay_image(size: UVec2) -> Image {
     img
 }
 
+/// The pass that lays Force ghosts over the frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ForceGhostPass;
+
 /// Registers the Force Ghost and Stealth shaders, material plugin, actor swap
 /// systems, offscreen capture camera, and `Core3d` separable blur + composite pass.
 pub struct ForceGhostPlugin;
@@ -340,6 +344,7 @@ impl Plugin for ForceGhostPlugin {
             .add_systems(
                 Core3d,
                 apply_force_ghost_composite
+                    .in_set(ForceGhostPass)
                     .after(Core3dSystems::PostProcess)
                     .before(crate::colorcube::ColorCubePass),
             );

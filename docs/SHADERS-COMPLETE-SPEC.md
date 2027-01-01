@@ -470,22 +470,35 @@ The ghost has no lighting and no fog. The alpha is capped by `hologramConstants.
 
 ### 7.7 Holo
 
-`Holo` is the hologram projection material.
+`Holo` is the hologram projection material. It is a pass over the screen and not a surface shader.
 
-Textures: `diffuseMap` sampled three times.
+The actor is first drawn with its own lit materials into a picture of its own, which starts out empty. That drawing tests and writes depth and does not blend, so only the surface nearest to the camera is left. `Holo` then draws that picture over the scene as a rectangle around the actor, at the depth of the actor's centre. The rectangle is depth tested against the scene and blended with `ONE, INVSRCALPHA`.
 
-Uniforms: `Clock`, `projectorHue0` through `projectorHue3`, and `bloomMaterialParams`.
+Textures: `diffuseMap`, the picture of the actor, sampled at the pixel and at four pixels to each side of it.
 
-Math:
+Uniforms: `Clock`, `projectorHue0` through `projectorHue3`, the scanline colour in `projectorColor`, and `bloomMaterialParams`.
+
+Math, on encoded colours, where `y` is the pixel's row and `H` is the height of the screen:
 
 ```
-phase = frac(uv.y * -scan_speed + Clock.x)
-wave = pow(abs(sin(phase * 6.28319 - 3.14159)), scan_power) * 2
-colour = 0.5 * (sampleB + wave * sampleA)
-colour = colour * (1 + bloomMaterialParams.y)
+jump = sin(2.5 * (Clock - 0.02 * y / H))
+u = (jump >= 0.999997) ? u + jump * 0.02 - 0.01 : u
+band = (sin(Clock - 6 * y / H) >= 0.99937) ? 0.2 * scanline : 0
+tex = tex2D(diffuseMap, uv)
+discard if dot(tex.rgb, 0.3333) < 0.0001
+edge = (exactly one side sample has alpha 0) ? 3 : 1
+m = max(tex.r, tex.g, tex.b)
+ramp = lerp(hue3, hue2, saturate(3 * m))
+ramp = lerp(ramp, hue1, saturate(3 * (m - 0.3333)))
+ramp = lerp(ramp, hue0, saturate(3 * (m - 0.6666)))
+lines = 2 * pow(abs(sin(y * 0.5)), scan_power)
+colour = 0.5 * (tex.rgb + lines * (ramp * edge + band))
+oC0.rgb = colour
+oC0.a = tex.a * 0.6
+oC1.rgb = colour * bloomMaterialParams.y
 ```
 
-The three diffuse samples are offset horizontally by the view vector and the clock, so the hologram shimmers. The projector hue ramp then tints the result. The shader is unlit and has no fog.
+The variant without a bloom target multiplies `colour` by `1 + bloomMaterialParams.y` instead. OpenHero takes `scan_power` as 1 and the actor's alpha as 1. Both are inferred. The pass has no lighting, rim light, noise or fog of its own. The light and shade on a hologram come from the actor's own materials.
 
 ## 8. Unlit particle and effect materials
 

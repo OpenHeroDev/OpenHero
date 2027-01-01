@@ -703,7 +703,6 @@ mod tests {
         assert_flags::<skydome::SkydomeMaterial>("SkydomeMaterial", false, false);
         assert_flags::<glass::GlassMaterial>("GlassMaterial", false, false);
         assert_flags::<opacity_fade::OpacityFadeMaterial>("OpacityFadeMaterial", false, false);
-        assert_flags::<hologram::HologramMaterial>("HologramMaterial", false, false);
         assert_flags::<force_ghost::ForceGhostMaterial>("ForceGhostMaterial", false, false);
         assert_flags::<animated_uv::AnimatedUvMaterial>("AnimatedUvMaterial", false, false);
         assert_flags::<animated_vfx::AnimatedVfxMaterial>("AnimatedVfxMaterial", false, false);
