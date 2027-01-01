@@ -17,6 +17,12 @@
 //! them. It writes "Received:" and an amount below the items, and by its name
 //! that is for gift boxes.
 //!
+//! SWTOR's script puts the window at the mouse when it has loaded, with the
+//! TAKE ALL button under it. With a gamepad the mouse is wherever it was last,
+//! often at the edge of the screen. So the movie is told of a place for the
+//! mouse before the window opens ([`opens_at`]), and keeps it until the window
+//! is on the screen.
+//!
 //! The MISSION ITEMS tab is `MissionInventoryPanel`, whose data
 //! (`MissionInventoryData`, an `InventoryData`) takes `onChangedInventoryQuestSlot`
 //! as the bag takes `onChangedInventorySlot`: the slot counted from 1 and an
@@ -51,6 +57,16 @@ const LOOT_CHAT_COLOUR: u32 = 0x66CCFF;
 /// The quality that SWTOR's interface has for currencies
 /// (`ITM_QUALITY_CURRENCY`).
 const QUALITY_CURRENCY: u32 = 9;
+/// Where the loot window opens while the player uses a gamepad or has no mouse
+/// cursor, in parts of the screen from its left top corner. It is a little to
+/// the right of the character. The TAKE ALL button comes there.
+const OPENS_AT: (f64, f64) = (0.62, 0.62);
+/// The mouse only counts between these parts of the screen, so that the window
+/// opens neither at the top of the screen nor in a corner.
+const MOUSE_ACROSS: (f64, f64) = (0.25, 0.75);
+const MOUSE_DOWN: (f64, f64) = (0.55, 0.75);
+/// How long the movie keeps that place after the window is on the screen.
+const PLACE_KEPT: std::time::Duration = std::time::Duration::from_millis(100);
 /// What the movie calls the loot window in its list of open windows.
 const MOVIE_WINDOW: &str = "LootWindow";
 /// How long an open loot window keeps the gamepad and the mouse while it is not
@@ -114,6 +130,19 @@ enum Row {
     Item(EntityId, Held),
     /// All the credits, and the bodies or the chest that hold them.
     Credits { amount: u32, from: Vec<EntityId> },
+}
+
+/// The place of the mouse for a loot window that opens, in the movie's pixels.
+/// `mouse` is where the cursor is, if the player uses it.
+fn opens_at(mouse: Option<(f64, f64)>, (width, height): (u32, u32)) -> (f64, f64) {
+    let (width, height) = (f64::from(width), f64::from(height));
+    match mouse {
+        Some((x, y)) => (
+            x.clamp(width * MOUSE_ACROSS.0, width * MOUSE_ACROSS.1),
+            y.clamp(height * MOUSE_DOWN.0, height * MOUSE_DOWN.1),
+        ),
+        None => (width * OPENS_AT.0, height * OPENS_AT.1),
+    }
 }
 
 /// What the loot window shows.
@@ -443,6 +472,10 @@ pub(super) fn sync(
         if !rows.is_empty() {
             let name = loot_target_name(g, &loot, corpse);
             let before = window.slots.len();
+            let by_pad = g.frame.last_device == input::Device::Gamepad;
+            let (x, y) = opens_at(o.cursor.filter(|_| !by_pad), o.size);
+            o.thread.place_mouse(x, y);
+            o.cursor = Some((x, y));
             o.thread
                 .invoke("setLootName", vec![Value::String(name.clone())]);
             o.loot_window_items.clear();
@@ -514,6 +547,9 @@ pub(super) fn sync(
     }
     let shown = super::input::movie_shows(&o, MOVIE_WINDOW);
     o.loot_open = window.is_usable(shown, time.delta_secs());
+    if o.loot_open && !shown {
+        o.synthetic_mouse_until = Some(std::time::Instant::now() + PLACE_KEPT);
+    }
 
     // The MISSION ITEMS tab.
     if !o.shown {
@@ -644,6 +680,28 @@ mod tests {
 
     fn holds_anything(app: &App) -> bool {
         crate::loot::holds_anything(app.world().resource::<CorpseLoot>(), BODY)
+    }
+
+    #[test]
+    fn the_window_opens_neither_at_the_top_nor_in_a_corner() {
+        let size = (1280, 800);
+        // The gamepad's player has no mouse.
+        assert_eq!(opens_at(None, size), (793.6, 496.0));
+        // A mouse in the middle counts as it is.
+        assert_eq!(opens_at(Some((500.0, 500.0)), size), (500.0, 500.0));
+        for (mouse, at) in [
+            ((0.0, 0.0), (320.0, 440.0)),
+            ((1280.0, 0.0), (960.0, 440.0)),
+            ((0.0, 800.0), (320.0, 600.0)),
+            ((1280.0, 800.0), (960.0, 600.0)),
+            ((640.0, 10.0), (640.0, 440.0)),
+        ] {
+            let (x, y) = opens_at(Some(mouse), size);
+            assert!(
+                (x - at.0).abs() < 1e-6 && (y - at.1).abs() < 1e-6,
+                "{mouse:?}"
+            );
+        }
     }
 
     #[test]
