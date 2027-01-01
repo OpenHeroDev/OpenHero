@@ -7389,9 +7389,8 @@ pub fn lip_sync(
     cutscene: Res<CutsceneState>,
     mut preloaded: Option<ResMut<PreloadedFaceLines>>,
     mut missing_fxa: Local<std::collections::HashSet<String>>,
-    time: Res<Time>,
-    // The node whose face waits for the scene to be read, and for how long.
-    mut waited: Local<(Option<i64>, f32)>,
+    // The node whose face waits for the scene to be read.
+    mut waits: Local<Option<i64>>,
     bodies: Query<(
         Entity,
         &SkinnedBody,
@@ -7411,19 +7410,19 @@ pub fn lip_sync(
     let g = &mut *game;
     let Some(t) = &mut g.talk else {
         cut_faces();
-        *waited = (None, 0.0);
+        *waits = None;
         return;
     };
     if t.faced == t.walk.at {
         return;
     }
-    if waited.0 != t.walk.at {
+    if *waits != t.walk.at {
         cut_faces();
-        *waited = (t.walk.at, 0.0);
+        *waits = t.walk.at;
     }
-    // Until then the first line would go to the main NPC, whoever says it.
+    // Until then the first line would go to the main NPC, whoever says it. Its
+    // voice waits for the same moment, so both begin at their start.
     if !cutscene.knows_speakers(&t.name) {
-        waited.1 += time.delta_secs();
         return;
     }
     t.faced = t.walk.at;
@@ -7548,10 +7547,9 @@ pub fn lip_sync(
             let said = format!("face: {label} says node {node_id} ({:.1} s)", line.length());
             println!("{said}");
             g.log.push(said);
-            // As far in as it would be had it not waited.
             commands
                 .entity(entity)
-                .try_insert(FacePlayback::new(line, waited.1));
+                .try_insert(FacePlayback::new(line, 0.0));
         }
         Err(e) => {
             let said = format!("face: {label}, node {node_id}: {e}");
@@ -17639,6 +17637,86 @@ mod m1_tests {
         run(&mut world, 4);
         assert!(world.get::<FacePlayback>(long).is_none());
         assert_eq!(shown(&world, long).0, 0.0);
+    }
+
+    /// Nobody can tell who says the first line before its scene has been read.
+    /// The voice waits for that as well (`viewer_talk::speak`), so the lips
+    /// must not be ahead of it afterwards.
+    #[test]
+    fn a_line_that_waited_for_its_scene_moves_the_lips_from_its_start() {
+        use fmt_swtor::cnv::{Conversation, Node};
+        let tmp = std::env::temp_dir().join(format!("openhero-lips-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("Assets")).unwrap();
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.insert_resource(CutsceneState {
+            active: true,
+            conversation: "cnv.test".into(),
+            loading: true,
+            ..default()
+        });
+        world.insert_resource(AreaMaterials {
+            install: std::sync::Arc::new(tor_vfs::Install::open(&tmp).unwrap()),
+            library: viewer::materials::Library::with_budget(0),
+            reported: 0,
+            enabled: false,
+            draw_distance: 0.0,
+            prop_budget: 0,
+            decode_budget: 0,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        });
+        let set = make_test_animation_set(make_test_skeleton());
+        let player = spawn_wrinkled_body(&mut world, &set);
+        world
+            .entity_mut(player)
+            .insert((Body(PLAYER), Visibility::Inherited));
+        world.get_mut::<SkinnedBody>(player).unwrap().body_type = "bfn".into();
+        // A line of the player's own, whose face a worker has read.
+        let mut ready = PreloadedFaceLines::default();
+        ready.lines.insert(
+            ("cnv.test".into(), 1, "bfn".into(), true),
+            Ok(test_line(60.0)),
+        );
+        world.insert_resource(ready);
+        set_talk(&mut world, Some("cnv.test"));
+        let talk = world.resource_mut::<Game>().into_inner();
+        let talk = talk.talk.as_mut().unwrap();
+        let line = Node {
+            id: 1,
+            line: Some(("str.cnv.test".into(), 5)),
+            ..Default::default()
+        };
+        talk.walk = viewer::talk::Walk::new(
+            Conversation {
+                nodes: vec![line],
+                root: vec![1],
+                ..Default::default()
+            },
+            1,
+        );
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(lip_sync);
+        let mut run = |world: &mut World| {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(100));
+            schedule.run(world);
+        };
+        for _ in 0..10 {
+            run(&mut world);
+            assert!(world.get::<FacePlayback>(player).is_none());
+        }
+        world.resource_mut::<CutsceneState>().loading = false;
+        run(&mut world);
+        let face = world.get::<FacePlayback>(player).expect("the line's face");
+        assert_eq!(face.clock, 0.0);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
