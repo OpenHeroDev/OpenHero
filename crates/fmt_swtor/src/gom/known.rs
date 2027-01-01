@@ -3672,6 +3672,7 @@ pub const GM_POI_IMAGE: u64 = 0x4000_004e_a869_dc7b;
 pub const GM_POI_MOVIE: u64 = 0x4000_004e_a869_dc7c;
 pub const GM_POI_LANDING_ZONES: u64 = 0x4000_004e_b22d_6748;
 pub const GM_POI_TRAVEL_SCRIPTS: u64 = 0x4000_004e_b4db_e579;
+pub const GM_POI_FREE_PERKS: u64 = 0x4000_0043_5dee_bde2;
 pub const GM_LZ_FACTION: u64 = 0x4000_000a_a998_e7e3;
 pub const GM_LZ_MIN_LEVEL: u64 = 0x4000_0011_434e_ce27;
 pub const GM_LZ_MAX_LEVEL: u64 = 0x4000_0011_434e_ce28;
@@ -3732,6 +3733,8 @@ pub struct GalaxyPoiRecord {
     pub landing_zones: Vec<GalaxyLandingZoneRecord>,
     /// The script a trip runs, by class record (`class.pc.*` to `hyd.*`).
     pub travel_scripts: Vec<(u64, u64)>,
+    /// The perks that make a trip here free. One of them is enough.
+    pub free_perks: Vec<u64>,
 }
 
 /// Decoded [`GALAXY_MAP_RECORD`].
@@ -3807,6 +3810,9 @@ impl GalaxyMapRecord {
                             .collect(),
                         _ => Vec::new(),
                     },
+                    free_perks: field(o, GM_POI_FREE_PERKS)
+                        .map(ref_list)
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -5484,6 +5490,10 @@ mod combat_movement_tests {
                                 GM_POI_TRAVEL_SCRIPTS,
                                 Value::Map(vec![(Value::Ref(1), Value::Ref(2))]),
                             ),
+                            fl(
+                                GM_POI_FREE_PERKS,
+                                Value::List(vec![Value::Ref(7), Value::Ref(8)]),
+                            ),
                         ]),
                     )]),
                 ),
@@ -5495,6 +5505,7 @@ mod combat_movement_tests {
         let poi = &galaxy.pois[0];
         assert_eq!((poi.area_id, poi.region, poi.travel_cost), (20, -32, 0));
         assert_eq!(poi.travel_scripts, vec![(1, 2)]);
+        assert_eq!(poi.free_perks, vec![7, 8]);
         assert_eq!(poi.landing_zones[0].area_id, 21);
         assert_eq!(poi.landing_zones[0].travel_if, Some(9));
         assert_eq!(poi.landing_zones[0].visible_if, None);

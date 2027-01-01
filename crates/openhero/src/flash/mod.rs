@@ -27,7 +27,8 @@ mod discipline;
 pub(crate) mod docks;
 mod exit_prompt;
 mod flytext_ui;
-mod galaxy_map_ui;
+pub(crate) mod galaxy_map;
+pub(crate) mod galaxy_map_ui;
 pub(crate) mod game_windows;
 mod gifts;
 mod graphics_opts;
@@ -987,7 +988,8 @@ pub(crate) struct Overlay {
     /// takes it rather than using a bag item.
     pub(super) loot_window_items: Vec<u32>,
     pub(super) map_open: bool,
-    /// The whole HUD shows the galaxy map ([`galaxy_map_ui`]).
+    /// The galaxy map is open, and the HUD is in its state for that
+    /// ([`galaxy_map_ui`]).
     pub(super) galaxy_map_open: bool,
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
@@ -1094,12 +1096,26 @@ impl Overlay {
         self.pending_panel_events.push((event, args));
     }
 
-    /// Closes the panels the galaxy map covers. The movie shuts its own
-    /// windows as the map opens, without telling the host.
+    /// Closes the panels the galaxy map covers, those of OpenHero and those of
+    /// the movie. The movie shuts its own windows as the map opens, without
+    /// telling the host. Nothing else may cover the map, so every window that
+    /// the Escape key closes goes too.
     fn close_panels_for_galaxy_map(&mut self) {
         sheet_ui::set_open(self, sheet_ui::Which::Character, false);
         sheet_ui::set_open(self, sheet_ui::Which::Inventory, false);
         game_windows::set_open(self, game_windows::Win::Abilities, false);
+        let others: Vec<String> = self
+            .windows
+            .iter_entries()
+            .filter(|w| w.open && w.closes_on_escape)
+            // Preferences stay. They lie above the map, and their key opens
+            // them there too.
+            .filter(|w| w.id != preferences_ui::PREFERENCES_ID)
+            .map(|w| w.id.clone())
+            .collect();
+        for id in others {
+            self.windows.toggle(&id, &self.thread);
+        }
         for (open, event) in [
             (&mut self.mission_log_open, "onChangedMissionLogEnabled"),
             (&mut self.map_open, "showWorldMap"),
@@ -1200,6 +1216,7 @@ impl Plugin for FlashHudPlugin {
             unit_frames::trace::TracePlugin,
         ));
         app.add_plugins(reply_ball::ReplyBallPlugin);
+        app.add_plugins(galaxy_map::GalaxyMapPlugin);
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
@@ -1262,13 +1279,23 @@ impl Plugin for FlashHudPlugin {
             )
             .add_systems(
                 Update,
+                input::map_keys
+                    .after(crate::combat_flash::sync_flash_input_state)
+                    .before(crate::read_input)
+                    .run_if(resource_exists::<Overlay>),
+            )
+            .add_systems(
+                Update,
                 reply_stick::update
                     .before(crate::read_input)
                     .run_if(resource_exists::<Overlay>),
             )
             .add_systems(
                 PreUpdate,
-                (input::pointer, input::forward_keyboard)
+                (
+                    (input::pointer, input::map_pointer).chain(),
+                    input::forward_keyboard,
+                )
                     .after(bevy::input::InputSystems)
                     .after(crate::menu_focus::MenuFocusSet::Read)
                     .run_if(resource_exists::<Overlay>),

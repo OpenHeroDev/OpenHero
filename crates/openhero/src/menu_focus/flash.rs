@@ -691,6 +691,8 @@ fn named_windows(open: &[flash_hud::OpenWindow]) -> Vec<OpenWindow> {
 /// `None` for a window that is not the movie's.
 fn parts_for(window: &str, open: &[flash_hud::OpenWindow]) -> Option<PartsTarget> {
     match window {
+        // `galaxy_map.rs` has the parts of OpenHero's own map.
+        ids::GALAXY_MAP if !crate::flash::galaxy_map_ui::uses_movie() => return None,
         ids::DIALOG => return Some(PartsTarget::Dialog),
         ids::CONTEXT_MENU => return Some(PartsTarget::ContextMenu),
         ids::CHARACTER_SELECT => return Some(PartsTarget::Screen),
