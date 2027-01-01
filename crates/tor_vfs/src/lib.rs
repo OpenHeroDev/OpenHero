@@ -1476,6 +1476,32 @@ impl Install {
         kept.insert(h, file.clone());
         Some(file)
     }
+    /// Reads the packed bytes of `files` from the drive, in the order in which
+    /// they lie there, and does nothing with them. The system keeps them in its
+    /// free memory, so that a later read of these files does not wait for the
+    /// drive.
+    pub fn read_ahead(&self, files: impl IntoIterator<Item = u64>) {
+        const PAGE: usize = 4096;
+        let mut places: Vec<(u16, u64, u64)> = files
+            .into_iter()
+            .filter_map(|hash| {
+                let file = self.index.get(&hash)?;
+                let entry = file.entry.with_hash(hash);
+                let end = u64::from(entry.header_size) + u64::from(entry.stored_size);
+                Some((file.archive, entry.offset, entry.offset + end))
+            })
+            .collect();
+        places.sort_unstable();
+        for (archive, start, end) in places {
+            let archive = &self.archives[usize::from(archive)].map;
+            let packed = archive
+                .get(start as usize..end as usize)
+                .unwrap_or_default();
+            for page in packed.chunks(PAGE) {
+                std::hint::black_box(page[0]);
+            }
+        }
+    }
     /// The first `n` bytes of a file by hash (the addon folder's copy first).
     ///
     /// A sweep only wants to know what a file starts with. Those four bytes
@@ -1726,6 +1752,24 @@ pub(crate) mod tests {
         assert_eq!(&*items(), b"the game's items");
         // The file that no addon touched was never forgotten.
         assert!(same(&untouched, &abilities()));
+    }
+
+    /// Reading ahead takes any list of files: some that are packed and some
+    /// that are not, an empty one, one twice, and one that is not there.
+    #[test]
+    fn files_are_read_ahead_in_any_order() {
+        let long = vec![7; 3 * 4096 + 5];
+        let (_d, i) = install(&[
+            ("/resources/a.dat", b"a few bytes", false),
+            ("/resources/b.dat", &long, false),
+            ("/resources/c.dat", &long, true),
+            ("/resources/d.dat", b"", false),
+        ]);
+        let hash = |name: &str| hash::file_hash(&format!("/resources/{name}.dat"));
+        i.read_ahead(["d", "missing", "b", "c", "a", "b"].map(hash));
+        i.read_ahead([]);
+        let b = i.read_hash(hash("b")).unwrap().unwrap();
+        assert_eq!(&*b, &long[..]);
     }
 
     /// Readers on other threads never bring back the file from before a scan

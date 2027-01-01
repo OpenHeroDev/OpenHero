@@ -18,6 +18,8 @@ use tor_vfs::hash::U64Map;
 
 use crate::spawners::{Spawner, SpawnerKind};
 
+mod stored;
+
 /// Field ids in the spawner -> record -> conversation chain. These are
 /// data-model ids, not names or viewer-specific paths.
 pub const SPAWNED_FQN: u64 = 0x4000_0049_b78d_6eec;
@@ -103,6 +105,8 @@ struct RecordCache {
     entries: HashMap<(u64, u32), Arc<[u8]>>,
     order: VecDeque<(u64, u32)>,
     bytes: usize,
+    /// How many records this start of the game has read from their buckets.
+    read: usize,
 }
 
 impl RecordCache {
@@ -111,6 +115,7 @@ impl RecordCache {
             return;
         }
         self.bytes += record.len();
+        self.read += 1;
         self.entries.insert(key, record);
         self.order.push_back(key);
         while self.bytes > MAX_RECORD_BYTES {
@@ -124,7 +129,7 @@ impl RecordCache {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum NameTarget {
     Prototype(u64),
     Bucket(BucketRecord),
@@ -174,12 +179,17 @@ pub struct PrototypeCatalog {
     npc_extras: std::sync::Mutex<HashMap<String, Arc<NpcExtra>>>,
     /// The idle packages, read at their first use.
     idles: std::sync::OnceLock<crate::idles::IdleTable>,
+    /// The files that keep this list for the next start of the game.
+    files: Option<stored::Files>,
+    /// How many buckets and prototypes are in the install but could not be
+    /// read, so that their records are missing here.
+    unread: usize,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
 /// record's compressed payload range, and its name. `data_at` is used for the
 /// field stream's padding; `header_ids` is the record's id count.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct BucketRecord {
     /// The object's own id, as its bucket names it.
     id: u64,
@@ -409,14 +419,23 @@ impl PrototypeCatalog {
             .unwrap_or(4)
             .min(8);
 
+        let unread = std::sync::atomic::AtomicUsize::new(0);
+        let not_read = || {
+            unread.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        };
         type BucketEntries = (Vec<(u64, BucketRecord)>, Vec<(Arc<str>, BucketRecord)>);
         let parse_bucket = |hash: u64| -> BucketEntries {
             let mut ids = Vec::new();
             let mut names = Vec::new();
-            let Some(Ok(bytes)) = install.read_hash(hash) else {
+            let Some(bytes) = install.read_hash(hash) else {
+                return (ids, names);
+            };
+            let Ok(bytes) = bytes else {
+                not_read();
                 return (ids, names);
             };
             let Ok(nodes) = bucket::read(&bytes) else {
+                not_read();
                 return (ids, names);
             };
             let base = bytes.as_ptr() as usize;
@@ -505,8 +524,8 @@ impl PrototypeCatalog {
         };
 
         let parse_proto = |hash: u64| -> Option<(Arc<str>, u64)> {
-            let bytes = install.read_hash(hash)?.ok()?;
-            let node = prototype::read(&bytes).ok()?;
+            let bytes = install.read_hash(hash)?.inspect_err(|_| not_read()).ok()?;
+            let node = prototype::read(&bytes).inspect_err(|_| not_read()).ok()?;
             Some((Arc::from(node.name), hash))
         };
 
@@ -595,6 +614,8 @@ impl PrototypeCatalog {
             weapon_rows: std::sync::OnceLock::new(),
             npc_extras: std::sync::Mutex::default(),
             idles: std::sync::OnceLock::new(),
+            files: None,
+            unread: unread.into_inner(),
         }
     }
 
@@ -2699,15 +2720,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// An install with one bucket for each of `names`. The record in it has the
-    /// number of its bucket as the value of its field 10.
-    fn one_bucket_each(names: &[String]) -> (std::path::PathBuf, tor_vfs::Install) {
+    /// An install with one archive that holds `files`.
+    pub(super) fn install_of(files: &[(u64, Vec<u8>)]) -> (std::path::PathBuf, tor_vfs::Install) {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("oh_catalog_records_{nanos}"));
         std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let entries: Vec<(u64, &[u8], bool)> = files
+            .iter()
+            .map(|(hash, bytes)| (*hash, bytes.as_slice(), false))
+            .collect();
+        let tor = tor_vfs::myp::build(&entries);
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        install.set_profile_path(None);
+        (root, install)
+    }
+
+    /// An install with one bucket for each of `names`. The record in it has the
+    /// number of its bucket as the value of its field 10.
+    pub(super) fn one_bucket_each(names: &[String]) -> (std::path::PathBuf, tor_vfs::Install) {
         let buckets: Vec<(u64, Vec<u8>)> = names
             .iter()
             .enumerate()
@@ -2732,15 +2766,7 @@ mod tests {
                 )
             })
             .collect();
-        let entries: Vec<(u64, &[u8], bool)> = buckets
-            .iter()
-            .map(|(hash, bytes)| (*hash, bytes.as_slice(), false))
-            .collect();
-        let tor = tor_vfs::myp::build(&entries);
-        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
-        let install = tor_vfs::Install::open(&root).unwrap();
-        install.set_profile_path(None);
-        (root, install)
+        install_of(&buckets)
     }
 
     #[test]

@@ -625,14 +625,17 @@ pub struct CatalogBuild(
 pub fn start_catalog_build(commands: &mut Commands, install: std::sync::Arc<tor_vfs::Install>) {
     let task = viewer::loaders::pool().spawn(async move {
         let started = std::time::Instant::now();
-        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
-            &install,
-        ));
+        let catalog = swtor_world::catalog::PrototypeCatalog::for_game(&install);
         info!(
-            "perf: PrototypeCatalog::with_abilities took {:.1} ms (on a worker)",
-            started.elapsed().as_secs_f64() * 1000.0
+            "perf: the list of the game's records took {:.1} ms on a worker, from {}",
+            started.elapsed().as_secs_f64() * 1000.0,
+            if catalog.from_cache_folder() {
+                "the cache folder"
+            } else {
+                "the archives"
+            }
         );
-        catalog
+        std::sync::Arc::new(catalog)
     });
     commands.insert_resource(CatalogBuild(task));
 }

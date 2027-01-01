@@ -122,6 +122,45 @@ pub fn spawner_vendor_info(
     (Vec::new(), false)
 }
 
+/// Writes what the next start of the game needs to the cache folder (see
+/// [`swtor_world::catalog::PrototypeCatalog::keep_for_next_start`]). Call it
+/// whenever a loading screen goes. Only the first call does something, because
+/// the start of the game is over then.
+///
+/// When the list of records came from the cache folder, this start has not read
+/// the archives' buckets. The loading of a planet needs records from nearly all
+/// of them. So they are read from the drive here, while the player chooses a
+/// character.
+pub fn keep_records_for_next_start(world: &mut bevy::ecs::world::World) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    let (Some(catalog), Some(install)) = (
+        world.get_resource::<viewer::SharedCatalog>(),
+        world.get_resource::<viewer::SharedInstall>(),
+    ) else {
+        return;
+    };
+    STARTED.call_once(|| {
+        let (catalog, install) = (catalog.0.clone(), install.0.clone());
+        // A thread of its own, because it waits for the drive for seconds.
+        std::thread::spawn(move || {
+            tor_vfs::priority::background();
+            let started = std::time::Instant::now();
+            if let Err(error) = catalog.keep_for_next_start(&install) {
+                warn!("the list of the game's records was not written: {error}");
+            }
+            let kept_ms = started.elapsed().as_secs_f64() * 1000.0;
+            if catalog.from_cache_folder() {
+                install.read_ahead(catalog.buckets());
+            }
+            info!(
+                "perf: records kept for the next start in {kept_ms:.0} ms, and the archives' \
+                 buckets read ahead in {:.0} ms",
+                started.elapsed().as_secs_f64() * 1000.0 - kept_ms
+            );
+        });
+    });
+}
+
 #[derive(Resource)]
 pub struct SpawnerWalkBuild(pub bevy::tasks::Task<SpawnerWalk>);
 

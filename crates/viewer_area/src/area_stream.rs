@@ -3740,6 +3740,7 @@ pub fn reveal_area(
     );
     commands.remove_resource::<RevealArea>();
     hold_scene(&mut game, false);
+    commands.queue(crate::area_prefetch::keep_records_for_next_start);
     crate::loading_screen::boot_over();
     for entity in &screens {
         commands.entity(entity).despawn();
