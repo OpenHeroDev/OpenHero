@@ -41,6 +41,7 @@ impl Plugin for FxPlugin {
         app.add_plugins(MaterialPlugin::<fx::SoftParticleMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::SaberBladeMaterial>::default())
+            .add_plugins(MaterialPlugin::<saber_smear::SmearMaterial>::default())
             .init_resource::<fx::RoundBlades>()
             .init_resource::<fx::ReadyBlades>()
             .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())

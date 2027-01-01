@@ -24,6 +24,9 @@
 //!   The fans share a material for each draw order. A fan's place among the
 //!   blade's parts and its length come from the blade's own core. Nothing is
 //!   built while no blade swings.
+//! - A fan stays out of the bloom amounts in the frame's alpha, as the blade's
+//!   own glow does. If its white middle bloomed, that would wash the colour
+//!   out of the rim.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -31,8 +34,14 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
 use bevy::math::bounding::Aabb3d;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use play::EntityId;
 use swtor_combat_data::fx_hue::FxHueTable;
 use viewer::{MainCamera, SharedInstall};
@@ -144,6 +153,34 @@ const IGNITE_SECS: f64 = 0.25;
 /// change of clip for example, in radians.
 const JUMP: f32 = 2.6;
 
+/// The material of a fan: a plain unlit one that does not bloom.
+pub type SmearMaterial = ExtendedMaterial<StandardMaterial, SmearExt>;
+
+/// Keeps a fan's opacity out of the frame's bloom amounts. See
+/// [`viewer::upgrades::effect_alpha_channel_blend`].
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
+pub struct SmearExt {}
+
+impl MaterialExtension for SmearExt {
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        viewer::upgrades::effect_alpha_channel_blend(descriptor);
+        Ok(())
+    }
+}
+
 /// A blade at one moment, measured from the body that holds it.
 #[derive(Debug, Clone, Copy)]
 struct Pose {
@@ -245,7 +282,7 @@ pub struct SaberSmears {
     blades: HashMap<Entity, Blade>,
     drawn: Vec<Drawn>,
     /// One material for each [`Shape::order`].
-    materials: HashMap<i32, Handle<StandardMaterial>>,
+    materials: HashMap<i32, Handle<SmearMaterial>>,
     fans_buf: Fans,
     edges_buf: Vec<Pose>,
     lit: HashSet<Entity>,
@@ -599,7 +636,7 @@ pub fn smear_blades(
     install: Option<Res<SharedInstall>>,
     mut state: ResMut<SaberSmears>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SmearMaterial>>,
     anchors: Query<(
         Entity,
         &WeaponFxAnchor,
@@ -714,10 +751,10 @@ fn draw(
     fan: &Fans,
     number: usize,
     drawn: &mut Vec<Drawn>,
-    made: &mut HashMap<i32, Handle<StandardMaterial>>,
+    made: &mut HashMap<i32, Handle<SmearMaterial>>,
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<SmearMaterial>,
 ) {
     let order = fan.shape.unwrap_or(Shape::STANDARD).order;
     let material = made
@@ -759,19 +796,22 @@ fn draw(
 }
 
 /// The material of the fans of one draw order.
-fn look(order: i32) -> StandardMaterial {
-    StandardMaterial {
-        unlit: true,
-        fog_enabled: false,
-        alpha_mode: AlphaMode::Blend,
-        cull_mode: None,
-        depth_bias: Shape::bias(order),
-        ..default()
+fn look(order: i32) -> SmearMaterial {
+    SmearMaterial {
+        base: StandardMaterial {
+            unlit: true,
+            fog_enabled: false,
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            depth_bias: Shape::bias(order),
+            ..default()
+        },
+        extension: SmearExt {},
     }
 }
 
 /// A fan without a size, with the look of one.
-pub(crate) fn blank() -> (Mesh, StandardMaterial) {
+pub(crate) fn blank() -> (Mesh, SmearMaterial) {
     let fan = Fans {
         at: vec![[0.0; 3]; 3],
         colours: vec![[0.0; 4]; 3],

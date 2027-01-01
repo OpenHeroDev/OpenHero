@@ -48,6 +48,7 @@ use viewer_fx::fx::{
 };
 use viewer_fx::fx_budget::FxRelevanceBudget;
 use viewer_fx::projectile_oracle::ProjectileOracle;
+use viewer_fx::saber_smear::SmearMaterial;
 
 /// Global mutex to serialize tests that touch `viewer_bodies`'s process-wide
 /// statics (`ABILITY_SCRIPTS`, `PLAYING`, `ENDED`, `BODY_NOTES`, `SCRIPT_ACTIONS`).
@@ -88,6 +89,7 @@ fn build_fx_app(install: Arc<Install>) -> App {
     app.insert_resource(SharedInstall(install));
     app.init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<SmearMaterial>>()
         .init_resource::<Assets<Image>>()
         .init_resource::<Assets<SoftParticleMaterial>>()
         .init_resource::<Assets<ProjectorDecalMaterial>>()
@@ -2156,17 +2158,17 @@ fn trace_9_smear_sorts_between_glow_and_core() {
             &Mesh3d,
             &Visibility,
             Option<&MeshMaterial3d<SoftParticleMaterial>>,
-            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&MeshMaterial3d<SmearMaterial>>,
             Option<&Name>,
             &GlobalTransform,
         )>();
         let meshes = world.resource::<Assets<Mesh>>();
         let soft = world.resource::<Assets<SoftParticleMaterial>>();
-        let standard = world.resource::<Assets<StandardMaterial>>();
+        let fans = world.resource::<Assets<SmearMaterial>>();
         for xf in &blades {
             let mid = xf.transform_point(Vec3::Y * 0.5);
             let (mut under, mut smear, mut over) = (Vec::new(), Vec::new(), Vec::new());
-            for (mesh, vis, soft_mat, std_mat, name, place) in q.iter(world) {
+            for (mesh, vis, soft_mat, fan_mat, name, place) in q.iter(world) {
                 if *vis != Visibility::Visible {
                     continue;
                 }
@@ -2183,7 +2185,7 @@ fn trace_9_smear_sorts_between_glow_and_core() {
                     continue;
                 }
                 if name.is_some_and(|n| n.as_str() == "lightsaber smear") {
-                    let bias = standard.get(&std_mat.unwrap().0).unwrap().depth_bias;
+                    let bias = fans.get(&fan_mat.unwrap().0).unwrap().base.depth_bias;
                     smear.push((centre, bias));
                 } else if let Some(m) = soft_mat {
                     let bias = soft.get(&m.0).unwrap().base.depth_bias;
@@ -2475,21 +2477,16 @@ fn trace_12_special_sabers_draw_each_blade_once() {
         }
         // Each smear is at its blade's middle, between the glow and the core.
         let world = app.world_mut();
-        let mut q = world.query::<(
-            &Name,
-            &Visibility,
-            &Mesh3d,
-            &MeshMaterial3d<StandardMaterial>,
-        )>();
+        let mut q = world.query::<(&Name, &Visibility, &Mesh3d, &MeshMaterial3d<SmearMaterial>)>();
         let meshes = world.resource::<Assets<Mesh>>();
-        let standard = world.resource::<Assets<StandardMaterial>>();
+        let fans = world.resource::<Assets<SmearMaterial>>();
         let smears: Vec<(Vec3, f32)> = q
             .iter(world)
             .filter(|(n, v, ..)| n.as_str() == "lightsaber smear" && **v == Visibility::Visible)
             .map(|(_, _, mesh, mat)| {
                 let mesh = meshes.get(&mesh.0).unwrap();
                 let b = bevy::camera::primitives::MeshAabb::compute_aabb(mesh).unwrap();
-                (b.center.into(), standard.get(&mat.0).unwrap().depth_bias)
+                (b.center.into(), fans.get(&mat.0).unwrap().base.depth_bias)
             })
             .collect();
         assert_eq!(smears.len(), blades, "{row}: a fan for each blade");

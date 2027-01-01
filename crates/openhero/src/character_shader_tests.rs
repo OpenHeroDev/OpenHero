@@ -1735,6 +1735,10 @@ fn see_through_shaders_choose_what_they_leave_in_the_bloom_mask() {
             "particles and projectors",
             include_str!("../../viewer_fx/src/fx/materials.rs"),
         ),
+        (
+            "lightsaber smears",
+            include_str!("../../viewer_fx/src/saber_smear.rs"),
+        ),
     ] {
         assert!(
             src.contains("upgrades::effect_alpha_channel_blend(descriptor);"),
