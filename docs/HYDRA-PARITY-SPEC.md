@@ -164,7 +164,7 @@ When a conversation or script modifies a mission variable watched by a volume's 
 | `On Timed Run Timer Tick` | A phase timed run started by `Start Phase Timed Run` ticks or reaches its duration. | World / server |
 | `On Spinup` | A phase instance opens, fired before `On Enter`. | World / server |
 | `On Failure` | A phase gateway refuses entry, or a phase timed run fails. | World / server |
-| `On Phase Needs Continue` | The player is ready in an area and the loading screen has faded in. | World / server |
+| `On Phase Needs Continue` | The player is ready in an area and the loading screen has faded in. The script that the phase's record names gets it after `On Enter`. | World / server |
 | `On Custom`, `On Custom:<state>`, `On Custom:<from>-><to>` | Fired by `Execute Hydra Script` or by dynamic placeable state transitions. | World / server |
 | `On Mbn Scan Begin`, `On Mbn Scan End` | Server-side placeable events fired when the player starts and completes a macrobinocular scan (140 m range, line-of-sight and facing check, scan time from `mbnBinocularsDatatablePrototype`). Deferred until macrobinoculars are implemented. | World / server |
 | `On Heartbeat`, `On GlobalHeartbeat` | Periodic actor-level (`On Heartbeat`) and area-level (`On GlobalHeartbeat`) ticks. Retail cadence is not stored in archives and is not `hydTriggerReactivateTime`. **Explicit inference:** OpenHero may tick these at a configurable 1.0-second interval while respecting any `hydTriggerBlock` cooldown. | World / server (cadence inferred) |

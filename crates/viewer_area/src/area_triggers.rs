@@ -531,9 +531,13 @@ pub fn walk_into_triggers(
             if space.fills_area()
                 && let Some(script) = &space.script
             {
-                space.moves_player = moves_player(script, "On Enter", &mut |name| {
-                    crate::hydra_runner::script_named(&install.0, &catalog.0, name)
-                });
+                let mut moves = |event| {
+                    moves_player(script, event, &mut |name| {
+                        crate::hydra_runner::script_named(&install.0, &catalog.0, name)
+                    })
+                };
+                space.moves_player = moves(phase_walls::ENTER);
+                space.continue_moves_player = moves(phase_walls::CONTINUE);
             }
         }
         // Reading every mission takes seconds, so a thread does it, once.
@@ -689,24 +693,29 @@ pub fn walk_into_triggers(
                     triggers.phase_sets.remove(&set);
                 }
             }
-            let Some(script) = space.script.as_ref().filter(|_| space.answers(event)) else {
+            let Some(script) = &space.script else {
                 continue;
             };
-            info!(
-                "area triggers: phase {}: {} {event}",
-                space.name, script.name
-            );
-            let ctx = crate::hydra_runner::ActorContext {
-                self_actor: Some(script.name.clone()),
-                object_self: Some(script.name.clone()),
-                instigator: Some("player".to_string()),
-                phase_owner: Some("player".to_string()),
-                ..Default::default()
-            };
-            crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
-            let until = clock + PHASE_SCRIPT_S;
-            let sets = script.sets(event).into_iter().map(|set| (set, until));
-            triggers.phase_sets.extend(sets);
+            for event in phase_walls::events_of(event) {
+                if !space.answers(event) {
+                    continue;
+                }
+                info!(
+                    "area triggers: phase {}: {} {event}",
+                    space.name, script.name
+                );
+                let ctx = crate::hydra_runner::ActorContext {
+                    self_actor: Some(script.name.clone()),
+                    object_self: Some(script.name.clone()),
+                    instigator: Some("player".to_string()),
+                    phase_owner: Some("player".to_string()),
+                    ..Default::default()
+                };
+                crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
+                let until = clock + PHASE_SCRIPT_S;
+                let sets = script.sets(event).into_iter().map(|set| (set, until));
+                triggers.phase_sets.extend(sets);
+            }
         }
     }
     // What a volume or a stand-in place did: the variable it set and the
@@ -733,6 +742,7 @@ pub fn walk_into_triggers(
             heartbeat_accum,
             phase_continue_fired,
             area_spinups,
+            spaces,
             left,
             ..
         } = &mut *state;
@@ -1042,7 +1052,12 @@ pub fn walk_into_triggers(
                 }
             }
             if let Some(area_scripts) = area_spinups.as_ref() {
-                for script in area_scripts {
+                // A phase's own script gets it as the player goes in.
+                let of_phase = |script: &Script| {
+                    let mut own = spaces.iter().filter_map(|s| s.script.as_ref());
+                    own.any(|s| s.name.eq_ignore_ascii_case(&script.name))
+                };
+                for script in area_scripts.iter().filter(|s| !of_phase(s)) {
                     if script.event_named("On Phase Needs Continue").is_some() {
                         let ctx = crate::hydra_runner::ActorContext {
                             self_actor: Some(script.name.clone()),
@@ -1935,6 +1950,69 @@ mod tests {
             });
             assert_eq!(found, moves, "{name}");
         }
+    }
+
+    /// The first chapter of Knights of the Fallen Empire. Its phase fills the
+    /// area, and the phase's script launches the chapter and plays the first
+    /// conversation once the player has arrived.
+    #[test]
+    fn the_installed_fallen_empire_launches_as_the_player_arrives() {
+        const AREA: &str = "4611686303496684000";
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let whole = read_area_phase(&install, &catalog, AREA).expect("the area's phase");
+        let mut spaces = phase_walls::spaces(AREA, &[], &PhaseRecords::new(), Some(&whole));
+        assert_eq!(spaces.len(), 1, "{whole:?}");
+        let (name, fields) = catalog
+            .fields_and_name_by_id(&install, spaces[0].script_id)
+            .unwrap();
+        let script = hydra::read(&name, &fields.fields);
+        for event in [phase_walls::ENTER, phase_walls::CONTINUE] {
+            let moves = moves_player(&script, event, &mut |name| {
+                crate::hydra_runner::script_named(&install, &catalog, name)
+            });
+            assert!(!moves, "{name} {event}");
+        }
+        spaces[0].script = Some(script.clone());
+
+        let mission = missions.find("qst.exp.seasons.01.ep_01_the_hunt").unwrap();
+        let mut log = sim::quests::Log::default();
+        let step = missions.grant(&mut log, mission.id).unwrap();
+        let access = PhaseAccess::load(&install, &catalog);
+        let class = swtor_combat_data::conditions::class_record("jedi_knight");
+        let entrant = Entrant {
+            level: 60,
+            class: catalog.id_by_name(&install, &class),
+            log: &log,
+            access: Some(&access),
+        };
+        assert_eq!(spaces[0].rules.refusal(Some(&script), &entrant), None);
+        spaces[0].open = true;
+        let crossed = phase_walls::crossings(&mut spaces, [0.0; 3], false);
+        assert_eq!(crossed, [(0, phase_walls::ENTER)]);
+        assert!(phase_walls::events_of(crossed[0].1).contains(&phase_walls::CONTINUE));
+        assert!(spaces[0].answers(phase_walls::CONTINUE));
+
+        let event = script.event_named(phase_walls::CONTINUE).unwrap();
+        let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, None);
+        let group = crate::hydra_runner::select_group_with_ctx(&script, event, &ctx).unwrap();
+        assert_eq!(
+            group.conversations(),
+            ["cnv.exp.seasons.01.ep_01.scene_01_arcann_fora"]
+        );
+        for (quest, variable) in group.sets() {
+            missions.record_hook(&mut log, &quest, &variable);
+        }
+        println!(
+            "the mission went from step {step} to {:?}",
+            log.step(mission.id)
+        );
+        assert!(log.step(mission.id).unwrap() > step);
     }
 
     /// The Warrior meets Vemrin in the hallway, the Smuggler finds Reki and the
