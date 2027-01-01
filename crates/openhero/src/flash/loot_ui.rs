@@ -144,6 +144,14 @@ fn chat(o: &Overlay, text: String) {
     );
 }
 
+/// The chat line for a body or a chest that held only credits. The loot window
+/// says the same for one that holds items too.
+fn received_credits(credits: u32) -> String {
+    let amount = crate::taxi::credits_text(i64::from(credits));
+    let unit = if credits == 1 { "credit" } else { "credits" };
+    format!("Received: {amount} {unit}")
+}
+
 /// Opens, fills and answers the loot window, and keeps the MISSION ITEMS tab
 /// up to date.
 #[allow(clippy::too_many_arguments)]
@@ -306,7 +314,7 @@ pub(super) fn sync(
     }
 
     // A right-click on a corpse in reach opens it (aggregating nearby
-    // corpses via Area Loot); its credits are received as it opens.
+    // corpses via Area Loot); its credits are received at once.
     if let Some(corpse) = request {
         let (targets, held, _) =
             crate::loot::collect_area_loot(g, &loot, corpse, crate::loot::AREA_LOOT_RADIUS_M);
@@ -319,7 +327,17 @@ pub(super) fn sync(
         {
             t.set_credits(t.credits() + i64::from(credits));
         }
-        if !held.is_empty() || credits > 0 {
+        for target in targets {
+            crate::loot::settle(g, &mut loot, target);
+        }
+        if held.is_empty() {
+            // Credits alone open no window. There is nothing to take from it,
+            // and the menus would hold the gamepad until the player closes it
+            // or walks away.
+            if credits > 0 {
+                chat(&o, received_credits(credits));
+            }
+        } else {
             let name = loot_target_name(g, &loot, corpse);
             let before = window.slots.len();
             o.thread
@@ -377,9 +395,6 @@ pub(super) fn sync(
                 corpse: Some(corpse),
                 slots: held.into_iter().map(Some).collect(),
             };
-            for target in targets {
-                crate::loot::settle(g, &mut loot, target);
-            }
         }
     }
 
@@ -450,6 +465,94 @@ pub(super) fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BODY: EntityId = EntityId(900);
+
+    /// A game in which the player has just opened a dead enemy at their feet.
+    /// The body holds 25 credits and `items`.
+    fn opened_body(tag: &str, items: Vec<Held>) -> App {
+        let dir = std::env::temp_dir().join(format!("openhero_loot_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut g = crate::new_game(false);
+        let feet = g.world.unit(crate::PLAYER).unwrap().position;
+        let mut foe = sim::Unit::new(BODY, 100, feet, true);
+        foe.hp = 0;
+        g.world.units.push(foe);
+        g.corpse_loot.insert(BODY, None);
+        g.loot_request = Some(BODY);
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(BODY, 25);
+        if !items.is_empty() {
+            loot.corpses.insert(BODY, items);
+        }
+
+        let mut app = App::new();
+        app.insert_resource(Overlay::fresh(
+            flash_hud::HudThread::start(|| Err("headless".into()), 64, 64),
+            Handle::default(),
+            None,
+            (64, 64),
+            1.0,
+        ))
+        .insert_resource(g)
+        .insert_resource(loot)
+        .insert_resource(crate::QuestIndex {
+            missions: Some(swtor_world::quests::Missions::from_list(vec![])),
+            ..Default::default()
+        })
+        .insert_resource(viewer::SharedInstall(install.into()))
+        .insert_resource(viewer::SharedCatalog(Default::default()))
+        .init_resource::<PlayerInventory>()
+        .init_resource::<Time>()
+        .add_systems(Update, sync);
+        // The second update is the first that sees what the last one opened.
+        app.update();
+        app.update();
+        app
+    }
+
+    fn window_open(app: &App) -> bool {
+        app.world().resource::<Overlay>().loot_open
+    }
+
+    #[test]
+    fn a_body_with_only_credits_opens_no_window() {
+        let app = opened_body("credits", vec![]);
+        assert!(!window_open(&app));
+        // The player has the credits, and there is nothing left to loot.
+        let game = app.world().resource::<crate::Game>();
+        assert!(game.log.iter().any(|line| line == "looted 25 credits"));
+        assert!(game.corpse_loot[&BODY].is_some());
+        assert!(!crate::loot::holds_anything(
+            app.world().resource::<CorpseLoot>(),
+            BODY
+        ));
+    }
+
+    #[test]
+    fn a_body_with_an_item_opens_the_window_until_it_is_closed() {
+        let junk = Held::Item("itm.loot.global.junk.npctribal.level_002".into());
+        let mut app = opened_body("item", vec![junk]);
+        assert!(window_open(&app));
+        app.world_mut()
+            .resource_mut::<Overlay>()
+            .loot_commands
+            .push(("cmdCloseLootWindow".into(), None));
+        app.update();
+        app.update();
+        assert!(!window_open(&app));
+        // The item stays on the body for another look.
+        assert!(app.world().resource::<crate::Game>().corpse_loot[&BODY].is_none());
+    }
+
+    #[test]
+    fn the_chat_says_how_many_credits_a_body_had() {
+        assert_eq!(received_credits(1), "Received: 1 credit");
+        assert_eq!(received_credits(1_250), "Received: 1,250 credits");
+    }
 
     #[test]
     fn loot_and_mission_item_ids_stay_out_of_the_bag_s() {

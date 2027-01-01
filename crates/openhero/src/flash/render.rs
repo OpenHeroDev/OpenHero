@@ -677,7 +677,7 @@ pub(super) fn show(
 
 impl Overlay {
     /// A HUD nothing has been sent to yet.
-    fn fresh(
+    pub(super) fn fresh(
         thread: HudThread,
         image: Handle<Image>,
         hud_material: Option<Handle<PremultipliedHudMaterial>>,
