@@ -1336,6 +1336,13 @@ impl PendingAreaNpcs {
             arrival: Default::default(),
         }
     }
+
+    /// Whether a spawner is near enough to `feet` to be dressed. Any farther
+    /// one waits until the player comes closer.
+    pub fn is_in_reach(&self, spawner: &viewer::model::Spawner, feet: Vec3) -> bool {
+        let reach = self.stream_radius * self.stream_radius;
+        Vec3::from(spawner.position).distance_squared(feet) <= reach
+    }
 }
 
 /// How long the arrival's build dresses NPCs in its own frame before

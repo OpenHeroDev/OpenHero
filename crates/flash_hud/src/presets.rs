@@ -316,20 +316,28 @@ fn presets_in(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The file of a preset. Small and capital letters are the same in a name, as
-/// they are for SWTOR.
+/// they are for SWTOR. The path has the letters that the file has on the disk:
+/// where the system takes either for the same file (Windows and macOS), asking
+/// for it by `name` would give back the letters of `name`.
 fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
     if !is_a_file_name(name) {
         return None;
     }
-    let exact = folder.join(format!("{name}.xml"));
-    if exact.is_file() {
-        return Some(exact);
-    }
-    presets_in(folder).into_iter().find(|file| {
-        file.file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
-    })
+    let files = presets_in(folder);
+    let named = |same: fn(&str, &str) -> bool| {
+        files
+            .iter()
+            .find(|file| {
+                file.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| same(stem, name))
+            })
+            .cloned()
+    };
+    named(|stem, name| stem == name)
+        .or_else(|| named(str::eq_ignore_ascii_case))
+        // The system can know more letters to be the same, such as É and é.
+        .or_else(|| Some(folder.join(format!("{name}.xml"))).filter(|file| file.is_file()))
 }
 
 /// The name without the ending of its file. The movie writes "undefined" where
@@ -408,6 +416,7 @@ mod tests {
         let files = presets_in(&at.join("own"));
         assert_eq!(files.len(), 1, "one name in any letters is one preset");
         assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "<two/>");
+        assert_eq!(files[0].file_name().unwrap(), "Mine.xml");
         assert_eq!(std::fs::read_dir(at.join("own")).unwrap().count(), 1);
         assert_eq!(presets.players(), ["Mine"]);
         for wrong in [

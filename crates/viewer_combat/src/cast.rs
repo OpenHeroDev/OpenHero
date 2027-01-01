@@ -64,7 +64,6 @@ pub fn placed_cast_first(
 ) -> Vec<String> {
     let Some(walk) = walk else { return vec![] };
     let feet = viewer::area_to_bevy(walk.motion.feet);
-    let reach = pending.stream_radius * pending.stream_radius;
     let cast: Vec<String> = conversation
         .cast
         .iter()
@@ -74,8 +73,7 @@ pub fn placed_cast_first(
         .collect();
     let mut waiting: Vec<String> = vec![];
     for spawner in &pending.pending {
-        let near = Vec3::from(spawner.position).distance_squared(feet) <= reach;
-        if !near || waiting.contains(&spawner.name) {
+        if !pending.is_in_reach(spawner, feet) || waiting.contains(&spawner.name) {
             continue;
         }
         let name = norm(&spawner.name);
