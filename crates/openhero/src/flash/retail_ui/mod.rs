@@ -68,6 +68,7 @@ fn add_systems(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                sheet::want_early,
                 sheet::make_sheets,
                 dress::place_knobs,
                 dress::follow,

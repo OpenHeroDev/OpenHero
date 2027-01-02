@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::math::{Affine2, Rect, UVec2, Vec2};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use bevy::window::RequestRedraw;
+use bevy::window::{PrimaryWindow, RequestRedraw};
 
 use super::super::galaxy_map::movie::{Library, Symbol};
 use super::super::galaxy_map::render::{SheetPicture, SheetSurface, sheet_image};
@@ -483,6 +483,34 @@ impl RetailSheets {
             wanted: Some(step),
             ..Default::default()
         };
+    }
+}
+
+/// Ask for both sheets as soon as the program runs, and again when the screen
+/// gets another height. They are then ready before the first window opens, and
+/// no window has to ask for a finer one.
+pub(super) fn want_early(
+    mut sheets: ResMut<RetailSheets>,
+    install: Option<Res<viewer::SharedInstall>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut asked: Local<f32>,
+) {
+    let Ok(window) = window.single() else {
+        return;
+    };
+    let height = window.physical_height() as f32;
+    // A minimized window has no height.
+    if install.is_none() || height <= 0.0 {
+        return;
+    }
+    let finest = finest_for(height);
+    if *asked == finest {
+        return;
+    }
+    *asked = finest;
+    let sheets = sheets.bypass_change_detection();
+    for group in [Group::Controls, Group::Frames] {
+        sheets.want(group, finest, finest);
     }
 }
 

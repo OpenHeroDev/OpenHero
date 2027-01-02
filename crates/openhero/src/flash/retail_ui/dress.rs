@@ -399,7 +399,9 @@ pub(super) fn dress(
     if new_scale || !todo.is_empty() {
         let height = window
             .single()
-            .map_or(1080.0, |window| window.physical_height() as f32);
+            .map_or(0.0, |window| window.physical_height() as f32);
+        // A minimized window has no height, and a test has no window.
+        let height = if height > 0.0 { height } else { 1080.0 };
         // The largest control decides how fine the sheet is.
         let mut largest = [0.0f32; 2];
         for (_, part) in &all {

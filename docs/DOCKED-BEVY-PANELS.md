@@ -133,7 +133,7 @@ The Mission Log is the next window to rebuild. It shows a list beside a page of 
 
 A window spawns ordinary Bevy nodes. A `RetailPart` on a node names the piece of SWTOR's art that the node shows. A `RetailControl` holds whether the control is selected or disabled. The systems in `dress.rs` put the picture behind the node and change it with the mouse. The window's own code never handles pictures.
 
-The art is drawn once, with the loader and the renderer of the galaxy map. Every state of every control gets a place on one sheet. Large frames have a sheet of their own, which is made when a window first needs it. The nodes then show pieces of the sheet. The glow of a control reaches beyond its node and does not change the layout.
+The art is drawn once, with the loader and the renderer of the galaxy map. Every state of every control gets a place on one sheet. Large frames have a sheet of their own. Both sheets are made in the background while the program starts, so they are ready before the first window opens. The nodes then show pieces of the sheet. The glow of a control reaches beyond its node and does not change the layout.
 
 Without the game's files a node keeps the plain colours of `ui_theme.rs`. Its size and place are the same.
 
