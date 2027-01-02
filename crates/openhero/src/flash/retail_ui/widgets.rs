@@ -18,7 +18,7 @@ use super::dress::{
 };
 use super::parts::{
     GLOW_TAB_SELECTED, HEADING, Look, Part, Quality, SIZE_BODY, SIZE_HEADING, SIZE_SMALL,
-    SIZE_TITLE, TEXT, VALUE, label_colour,
+    SIZE_TITLE, TEXT, label_colour,
 };
 
 type Parent<'a> = ChildSpawnerCommands<'a>;
