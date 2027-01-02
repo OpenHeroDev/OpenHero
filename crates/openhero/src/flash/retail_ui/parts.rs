@@ -1255,6 +1255,8 @@ const TEXT_DROPDOWN: Color = rgb(0xAEF1FC);
 const TEXT_BUTTON_LIT: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
 const TEXT_TAB_SUB: Color = Color::srgba(1.0, 1.0, 1.0, 0.8);
 const TEXT_TAB_SUB_DISABLED: Color = Color::srgba(0.6, 0.6, 0.6, 0.8);
+const TEXT_TAB_BOTTOM_OVER: Color = rgb(0x71D9FF);
+const TEXT_TAB_BOTTOM_DISABLED: Color = rgb(0x001C27);
 const TEXT_TAB_OVER: Color = rgb(0x6DD1FF);
 const TEXT_TAB_DISABLED: Color = Color::srgba(0.129, 0.741, 0.875, 0.3);
 const TEXT_DROPDOWN_DOWN: Color = rgb(0x2D5263);
@@ -1320,6 +1322,15 @@ pub(crate) fn label_colour(part: Option<Part>, face: Face, dressed: bool) -> Col
                 }
             } else {
                 TITLE_BLUE
+            }
+        }
+        Some(Part::TabBottom) => {
+            if face.disabled {
+                TEXT_TAB_BOTTOM_DISABLED
+            } else if face.pointer == PointerState::Over || !dressed {
+                TEXT_TAB_BOTTOM_OVER
+            } else {
+                DISABLED_ROW
             }
         }
         _ if face.disabled => DISABLED,

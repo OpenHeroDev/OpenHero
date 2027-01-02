@@ -2,8 +2,8 @@
 //!
 //! Replaces SWTOR's Flash `PreferencesWindow` and the standalone Addon Manager
 //! window with a unified, responsive two-pane Bevy panel inside a `DockedPanel`
-//! shell. Flash owns the titlebar, dragging, `X` close button, and Escape-stack
-//! ordering; Bevy renders all tabs, categories, controls, keybindings,
+//! shell. The window's frame has the titlebar, the dragging and the `X` close
+//! button; this module renders all tabs, categories, controls, keybindings,
 //! embedded Menubar Customizer, embedded Addons page, and `OptionPageProvider`
 //! pages.
 
@@ -38,6 +38,7 @@ use crate::menu_focus::{
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
+use super::retail_ui::RetailScroll;
 use super::size_bar::SizeRange;
 use super::window_frame::{
     FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
@@ -55,7 +56,10 @@ use model::{
 /// Custom Flash menu ID for the Preferences window.
 pub const PREFERENCES_ID: &str = "openhero_preferences";
 
-const DESIGN_BODY: Vec2 = Vec2::new(860.0, 520.0);
+/// The window's inside at 100%. Its controls and texts have the sizes that they
+/// have in SWTOR. SWTOR's window is larger (1220 by 697), but it would fill a
+/// screen with 720 lines and leave the HUD scale nothing to change there.
+const DESIGN_BODY: Vec2 = Vec2::new(1050.0, 600.0);
 const MIN_BODY: Vec2 = Vec2::new(520.0, 340.0);
 const SCROLL_STEP_PX: f32 = 34.0;
 /// A scroll position past the end of any page. The layout stops at the end.
@@ -183,7 +187,7 @@ pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
     rust_frame_spec_at(
         PREFERENCES_ID,
         "PREFERENCES",
-        RustFrameChrome::DockedPanel,
+        RustFrameChrome::Standard,
         size.to_array(),
         saved_position,
     )
@@ -286,6 +290,12 @@ pub(crate) struct PreferencesState {
     pub addons: AddonsPageState,
     pub scroll_y: f32,
     pub sidebar_scroll_y: f32,
+    /// What the two scroll bars show.
+    pub page_bar: RetailScroll,
+    pub sidebar_bar: RetailScroll,
+    /// The scroll bar that the mouse drags, and where on its thumb the mouse
+    /// holds it, as a part of the track.
+    pub held_bar: Option<(Pane, f32)>,
     pub window_size: Option<UVec2>,
     pub open_dropdown: Option<DropdownId>,
     pub confirm_default: bool,
@@ -318,6 +328,9 @@ impl Default for PreferencesState {
             addons: AddonsPageState::default(),
             scroll_y: 0.0,
             sidebar_scroll_y: 0.0,
+            page_bar: NOTHING_TO_SCROLL,
+            sidebar_bar: NOTHING_TO_SCROLL,
+            held_bar: None,
             window_size: None,
             open_dropdown: None,
             confirm_default: false,
@@ -340,6 +353,71 @@ pub(super) struct PrefsContentScroll;
 
 #[derive(Component)]
 pub(super) struct PrefsSidebarScroll;
+
+/// One of the two parts of the window that scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pane {
+    Sidebar,
+    Page,
+}
+
+/// The panel around a part that scrolls. The mouse wheel works on all of it.
+#[derive(Component)]
+pub(super) struct PrefsPanel(pub Pane);
+
+#[derive(Component)]
+pub(super) struct PrefsScrollBar(pub Pane);
+
+const NOTHING_TO_SCROLL: RetailScroll = RetailScroll {
+    at: 0.0,
+    shown: 1.0,
+};
+
+/// The most that a node can be scrolled, in the units of its `ScrollPosition`.
+fn most_scroll(node: &ComputedNode) -> f32 {
+    ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0)
+}
+
+/// What the scroll bar of a node shows, or `None` before its first layout.
+fn bar_of(scroll: f32, node: &ComputedNode) -> Option<RetailScroll> {
+    let (all, window) = (node.content_size().y, node.size().y);
+    let most = most_scroll(node);
+    (window > 0.0).then(|| RetailScroll {
+        at: if most > 0.0 {
+            (scroll / most).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        shown: window / all.max(window),
+    })
+}
+
+/// The height of a scroll bar's thumb, as a part of the track.
+fn thumb_height(bar: RetailScroll) -> f32 {
+    bar.shown.clamp(0.05, 1.0)
+}
+
+/// Where the mouse takes hold of the thumb after a press at `y`, which goes
+/// from 0 to 1 down the track. A press beside the thumb takes it in the middle.
+fn hold_bar(bar: RetailScroll, y: f32) -> f32 {
+    let height = thumb_height(bar);
+    let on_thumb = y - bar.at * (1.0 - height);
+    if (0.0..=height).contains(&on_thumb) {
+        on_thumb
+    } else {
+        height * 0.5
+    }
+}
+
+/// How far the list is scrolled, from 0 to 1, with the mouse at `y`.
+fn drag_bar(bar: RetailScroll, held: f32, y: f32) -> f32 {
+    let room = 1.0 - thumb_height(bar);
+    if room > 0.0 {
+        ((y - held) / room).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
 
 #[derive(Component, Clone)]
 pub(super) struct SliderTrack {
@@ -635,6 +713,27 @@ pub(super) struct PrefsQueries<'w, 's> {
         ),
         (With<PrefsSidebarScroll>, Without<PrefsContentScroll>),
     >,
+    pub panels: Query<
+        'w,
+        's,
+        (
+            &'static PrefsPanel,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+    pub bars: Query<
+        'w,
+        's,
+        (
+            &'static PrefsScrollBar,
+            &'static mut RetailScroll,
+            &'static mut Node,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+        (Without<PrefsRoot>, Without<menubar_ui::MenubarDragGhost>),
+    >,
     pub pref_btns: Query<'w, 's, (&'static Interaction, &'static PrefAction), Changed<Interaction>>,
     pub addon_btns:
         Query<'w, 's, (&'static Interaction, &'static AddonAction), Changed<Interaction>>,
@@ -751,6 +850,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.was_hidden = true;
         env.state.scroll_y = 0.0;
         env.state.sidebar_scroll_y = 0.0;
+        env.state.held_bar = None;
         overlay.prefs_typing = false;
         return;
     }
@@ -795,6 +895,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.addons.typing = false;
         env.state.capture = None;
         env.state.active_slider = None;
+        env.state.held_bar = None;
         env.state.was_hidden = true;
         overlay.prefs_typing = false;
         q.typed.clear();
@@ -818,8 +919,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             node.top = Val::Percent(place[1] * 100.0);
             node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
             node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
-            node.padding = UiRect::all(Val::Px(8.0 * scale));
-            node.row_gap = Val::Px(6.0 * scale);
+            node.padding = draw::root_padding(scale);
         }
         z.set_if_neq(GlobalZIndex(
             env.rust_frames.content_z_index(PREFERENCES_ID),
@@ -1049,10 +1149,11 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             if track.id != active_id {
                 continue;
             }
-            let width = computed.size().x.max(1.0);
-            let center_x = transform.translation.x;
-            let left_x = center_x - width * 0.5;
-            let t = ((cursor.x - left_x) / width).clamp(0.0, 1.0);
+            // The knob's middle moves between the insides of the track's ends.
+            let ends = computed.content_inset();
+            let left_x = transform.translation.x - computed.size().x * 0.5 + ends.min_inset.x;
+            let width = computed.size().x - ends.min_inset.x - ends.max_inset.x;
+            let t = ((cursor.x - left_x) / width.max(1.0)).clamp(0.0, 1.0);
             let raw = track.min + t * (track.max - track.min);
             let snapped = if track.step > 0.0 {
                 (raw / track.step).round() * track.step
@@ -1316,30 +1417,64 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             MouseScrollUnit::Pixel => wheel.delta.y / ui,
             MouseScrollUnit::Line => wheel.delta.y * SCROLL_STEP_PX * scale,
         };
+        let over = |pane: Pane| {
+            q.panels
+                .iter()
+                .any(|(panel, node, at)| panel.0 == pane && node.contains_point(*at, cursor))
+        };
         // Some pages have only text. The right stick scrolls those while the
         // focus is in a sidebar that has nothing to scroll.
         let fits = |node: &ComputedNode| node.content_size().y <= node.size().y;
         let from_sidebar = env.menus.is_pad()
+            && over(Pane::Sidebar)
             && q.sidebar_scroll_q
                 .single()
-                .is_ok_and(|(_, node, at)| node.contains_point(*at, cursor) && fits(node));
+                .is_ok_and(|(_, node, _)| fits(node));
         if !from_sidebar
-            && let Ok((mut scroll, computed, transform)) = q.sidebar_scroll_q.single_mut()
-            && computed.contains_point(*transform, cursor)
+            && over(Pane::Sidebar)
+            && let Ok((mut scroll, computed, _)) = q.sidebar_scroll_q.single_mut()
         {
-            let max_scroll = ((computed.content_size().y - computed.size().y)
-                * computed.inverse_scale_factor())
-            .max(0.0);
-            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
+            let most = most_scroll(computed);
+            scroll.y = (scroll.y.min(most) - delta_px).clamp(0.0, most);
             env.state.sidebar_scroll_y = scroll.y;
-        } else if let Ok((mut scroll, computed, transform)) = q.scroll_q.single_mut()
-            && (from_sidebar || computed.contains_point(*transform, cursor))
+        } else if (from_sidebar || over(Pane::Page))
+            && let Ok((mut scroll, computed, _)) = q.scroll_q.single_mut()
         {
-            let max_scroll = ((computed.content_size().y - computed.size().y)
-                * computed.inverse_scale_factor())
-            .max(0.0);
-            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
+            let most = most_scroll(computed);
+            scroll.y = (scroll.y.min(most) - delta_px).clamp(0.0, most);
             env.state.scroll_y = scroll.y;
+        }
+    }
+
+    // The scroll bars can be dragged, as in SWTOR.
+    if !env.hand.pressed(MouseButton::Left) {
+        env.state.held_bar = None;
+    }
+    if let Some(cursor) = env.hand.cursor_physical() {
+        let pressed = env.hand.just_pressed(MouseButton::Left);
+        for (pane, bar, _, node, at) in &q.bars {
+            let y = (cursor.y - at.translation.y) / node.size().y.max(1.0) + 0.5;
+            if pressed && node.contains_point(*at, cursor) {
+                env.state.held_bar = Some((pane.0, hold_bar(*bar, y)));
+            }
+            let Some((_, held)) = env.state.held_bar.filter(|(held, _)| *held == pane.0) else {
+                continue;
+            };
+            let to = drag_bar(*bar, held, y);
+            match pane.0 {
+                Pane::Sidebar => {
+                    if let Ok((mut scroll, node, _)) = q.sidebar_scroll_q.single_mut() {
+                        scroll.y = to * most_scroll(node);
+                        env.state.sidebar_scroll_y = scroll.y;
+                    }
+                }
+                Pane::Page => {
+                    if let Ok((mut scroll, node, _)) = q.scroll_q.single_mut() {
+                        scroll.y = to * most_scroll(node);
+                        env.state.scroll_y = scroll.y;
+                    }
+                }
+            }
         }
     }
 
@@ -1352,6 +1487,37 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         } else if let Ok((mut scroll, node, _)) = q.scroll_q.single_mut() {
             scroll.y = scrolled_into_view(scroll.y, by.y, node);
             env.state.scroll_y = scroll.y;
+        }
+    }
+
+    // The bars follow every way of scrolling, and the length of the page.
+    if let Ok((scroll, node, _)) = q.scroll_q.single()
+        && let Some(bar) = bar_of(scroll.y, node)
+    {
+        env.state.page_bar = bar;
+    }
+    if let Ok((scroll, node, _)) = q.sidebar_scroll_q.single()
+        && let Some(bar) = bar_of(scroll.y, node)
+    {
+        env.state.sidebar_bar = bar;
+    }
+    for (pane, mut bar, mut node, ..) in &mut q.bars {
+        match pane.0 {
+            Pane::Page => {
+                bar.set_if_neq(env.state.page_bar);
+            }
+            Pane::Sidebar => {
+                bar.set_if_neq(env.state.sidebar_bar);
+                // SWTOR's list of categories shows no bar while all of it fits.
+                let display = if env.state.sidebar_bar.shown < 1.0 {
+                    bevy::ui::Display::Flex
+                } else {
+                    bevy::ui::Display::None
+                };
+                if node.display != display {
+                    node.display = display;
+                }
+            }
         }
     }
 
@@ -1384,6 +1550,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             font_handle.as_ref(),
             bold_handle.as_ref(),
             scale,
+            1.0 / ui,
         );
     }
 }
@@ -2659,5 +2826,25 @@ mod tests {
             "expected effective scale ~1.25, got {}",
             s_125 * ui_scale
         );
+    }
+
+    #[test]
+    fn a_scroll_bar_goes_where_the_mouse_takes_it() {
+        let bar = RetailScroll {
+            at: 0.5,
+            shown: 0.2,
+        };
+        // The thumb covers the track from 0.4 to 0.6.
+        let held = hold_bar(bar, 0.45);
+        assert!((held - 0.05).abs() < 1e-5);
+        assert!((drag_bar(bar, held, 0.45) - bar.at).abs() < 1e-5);
+        assert!((drag_bar(bar, held, 0.85) - 1.0).abs() < 1e-5);
+        assert_eq!(drag_bar(bar, held, -3.0), 0.0);
+        // A press beside it moves its middle there.
+        let held = hold_bar(bar, 0.9);
+        assert!((held - 0.1).abs() < 1e-5);
+        assert!((drag_bar(bar, held, 0.1)).abs() < 1e-5);
+        // A page that fits stays at its top.
+        assert_eq!(drag_bar(NOTHING_TO_SCROLL, 0.5, 1.0), 0.0);
     }
 }
