@@ -54,6 +54,7 @@ pub mod preferences_ui;
 mod render;
 mod reply_ball;
 mod reply_stick;
+pub(crate) mod retail_ui;
 pub(crate) mod saber_bench;
 mod script_items;
 pub(crate) mod sheet_ui;
@@ -1143,6 +1144,7 @@ pub(crate) struct StandaloneFramePlugin;
 
 impl Plugin for StandaloneFramePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(retail_ui::RetailUiPlugin);
         app.init_resource::<GameUiFont>()
             .init_resource::<render::GameUiFontBold>()
             .init_resource::<FontLibrarySwf>()
@@ -1189,6 +1191,7 @@ impl Plugin for FlashHudPlugin {
                     .in_set(viewer::Stage::Hud)
                     .after(FlashSet),
             );
+        app.add_plugins(retail_ui::RetailUiPlugin);
         if render::flash_hud_disabled() {
             return;
         }
