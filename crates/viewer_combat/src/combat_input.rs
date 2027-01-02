@@ -1,7 +1,7 @@
 //! Player input, menu/picker actions, target picking, missions, combat step, and sync.
 
 use super::*;
-use crate::own_eyes::{OwnEyes, OwnPose};
+use crate::own_eyes::OwnEyes;
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
 use play::repeat::Asked;
@@ -9,7 +9,7 @@ use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
 use viewer_area::hydra_runner::owners;
-use viewer_bodies::own_body::{self, OwnBody};
+use viewer_bodies::own_body::{self, OwnBody, OwnSeat};
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -8950,7 +8950,7 @@ pub fn sync(
         ),
     >,
     mut unseen: crate::unseen::UnseenCheck,
-    mut own_eyes: Local<OwnEyes>,
+    (mut own_eyes, own_seat): (Local<OwnEyes>, Option<Res<OwnSeat>>),
     joints: Query<&Transform, (Without<Body>, Without<MainCamera>, Without<TargetMarker>)>,
 ) {
     let g = &mut *game;
@@ -9033,18 +9033,14 @@ pub fn sync(
         .go_into_head(g.menu.gameplay.first_person && plays, dt);
     // The bodies get their new pose after this, so the eyes are where they were
     // in the picture before.
-    let joint = |joint: Option<Entity>| joints.get(joint?).ok();
     let own_pose = bodies
         .iter()
         .filter(|body| g.rig.into_head > 0.0 && body.1.0 == PLAYER)
         .find_map(|(_, _, _, at, _, _, body, _)| {
-            let body = body?;
-            Some(OwnPose {
-                head: joint(viewer_bodies::head_joint(body))?.translation,
-                eyes: own_body::eyes_from_head(body),
-                upright: own_body::upright(body, joint(own_body::neck_joint(body))?),
-                size: at.scale,
-            })
+            let mut pose =
+                own_body::own_pose(body?, at.scale, |joint| joints.get(joint).ok().copied())?;
+            pose.seat = own_seat.as_ref().and_then(|seat| seat.0);
+            Some(pose)
         });
     let bob = g.menu.gameplay.first_person_bob;
     let own_shift = own_eyes.step(&mut g.rig, own_pose.as_ref(), g.body_yaw, bob, dt);

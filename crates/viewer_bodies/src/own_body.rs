@@ -57,7 +57,7 @@ fn modelled(body: &SkinnedBody, bone: usize) -> Option<Transform> {
 }
 
 /// Where the eyes are, from the joint of the head.
-pub fn eyes_from_head(body: &SkinnedBody) -> Vec3 {
+fn eyes_from_head(body: &SkinnedBody) -> Vec3 {
     let bones = &body.set.compiled;
     let place = |bone: usize| modelled(body, bone).map(|at| at.translation);
     let found = || {
@@ -74,22 +74,81 @@ pub fn eyes_from_head(body: &SkinnedBody) -> Vec3 {
     found().unwrap_or(USUAL_EYES)
 }
 
-/// How upright the neck is: 1 for a character who stands, 0 for one who lies
-/// down, and -1 upside down. `neck` is the joint of the neck as it is now.
-pub fn upright(body: &SkinnedBody, neck: &Transform) -> f32 {
-    let Some(stood) = neck_bone(body).and_then(|bone| modelled(body, bone)) else {
-        return 1.0;
+/// The seat of a character who rides in a taxi.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seat {
+    /// The seat's whole turn in the world.
+    pub turn: Quat,
+    /// The place of the body's root from the feet of the character, in the world.
+    pub at: Vec3,
+}
+
+/// The seat that the player sits in now.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct OwnSeat(pub Option<Seat>);
+
+/// What the first person view reads from the player's body in the pose that was
+/// drawn last. The places are metres on the body, which faces +Z.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OwnPose {
+    /// Where the eyes are while the character stands as they were modelled.
+    pub stands: Vec3,
+    /// How far the chest is now from its place in that pose. It goes down in a
+    /// crouch and up and down with the steps, but a gun that is aimed up or down
+    /// does not move it.
+    pub moved: Vec3,
+    /// The joint between the chest and the neck.
+    pub neck: Vec3,
+    /// Where the eyes are from that joint while the chest is upright.
+    pub above_neck: Vec3,
+    /// The chest's own way up. It tilts with a gun that is aimed up or down.
+    pub chest_up: Vec3,
+    /// The joint of the head, and where the eyes are from it.
+    pub head: Vec3,
+    pub above_head: Vec3,
+    /// How upright the hips are: 1 for a character who stands, 0 for one who lies
+    /// down, and -1 upside down.
+    pub upright: f32,
+    /// The seat of a character who rides in a taxi.
+    pub seat: Option<Seat>,
+}
+
+/// The pose of `body` for the first person view. `joint` says where a joint of it
+/// is, and `size` is the scale of the whole body.
+pub fn own_pose(
+    body: &SkinnedBody,
+    size: Vec3,
+    joint: impl Fn(Entity) -> Option<Transform>,
+) -> Option<OwnPose> {
+    let bones = &body.set.compiled;
+    // A bone as it was modelled and as it is now. Of several names the first one
+    // counts that the skeleton has.
+    let bone = |names: &[&str]| {
+        names.iter().find_map(|name| {
+            let bone = bones.index_of(name)?;
+            Some((modelled(body, bone)?, joint(body.joint(bone)?)?))
+        })
     };
-    (neck.rotation * stood.rotation.inverse() * Vec3::Y).y
-}
-
-fn neck_bone(body: &SkinnedBody) -> Option<usize> {
-    body.set.compiled.neck.or(body.set.compiled.head)
-}
-
-/// The joint whose turn [`upright`] reads.
-pub fn neck_joint(body: &SkinnedBody) -> Option<Entity> {
-    body.joint(neck_bone(body)?)
+    let turned =
+        |(stood, now): &(Transform, Transform)| now.rotation * stood.rotation.inverse() * Vec3::Y;
+    let head = bone(&["Head"])?;
+    let neck = bone(&["Neck", "Head"])?;
+    let chest = bone(&["Chest", "Neck", "Head"])?;
+    let chest_top = bone(&["Chest2", "Chest1", "Chest", "Neck", "Head"])?;
+    let hips = bone(&["Pelvis", "Chest", "Neck", "Head"])?;
+    let above_head = eyes_from_head(body);
+    let stands = head.0.translation + above_head;
+    Some(OwnPose {
+        stands: size * stands,
+        moved: size * (chest.1.translation - chest.0.translation),
+        neck: size * neck.1.translation,
+        above_neck: size * (stands - neck.0.translation),
+        chest_up: turned(&chest_top),
+        head: size * head.1.translation,
+        above_head: size * above_head,
+        upright: turned(&hips).y,
+        seat: None,
+    })
 }
 
 /// Where the head comes off: the bone that goes with everything above it, and the
@@ -213,7 +272,7 @@ mod tests {
     /// The bones of the test body, with the number of the one below and the place
     /// while the character stands.
     const BONES: [(&str, Option<u32>, [f32; 3]); 9] = [
-        ("Root", None, [0.0, 0.0, 0.0]),
+        ("Pelvis", None, [0.0, 0.0, 0.0]),
         ("Chest2", Some(0), [0.0, 1.3, 0.0]),
         ("Neck", Some(1), [0.0, 1.5, -0.02]),
         ("Neck1", Some(2), [0.0, 1.58, 0.0]),
@@ -338,12 +397,50 @@ mod tests {
         assert_eq!(eyes_from_head(&body(5, vec![], vec![])), USUAL_EYES);
     }
 
+    /// The pose of the test body, with one of its bones turned ahead and moved.
+    fn posed(bone: &str, degrees: f32, moved: Vec3) -> OwnPose {
+        let mut world = World::new();
+        let joints: Vec<Entity> = BONES
+            .iter()
+            .map(|&(name, _, at)| {
+                let mut place = Transform::from_translation(at.into());
+                if name == bone {
+                    place.translation += moved;
+                    place.rotation = Quat::from_rotation_x(degrees.to_radians());
+                }
+                world.spawn(place).id()
+            })
+            .collect();
+        let body = body(9, vec![], joints);
+        let size = Vec3::splat(2.0);
+        own_pose(&body, size, |joint| world.get::<Transform>(joint).copied()).unwrap()
+    }
+
     #[test]
-    fn the_neck_says_how_upright_the_character_is() {
-        let body = body(9, vec![], vec![]);
+    fn the_pose_says_where_the_eyes_are() {
+        let near = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-4, "{a} {b}");
+        let pose = posed("Chest2", 0.0, Vec3::ZERO);
+        near(pose.stands, 2.0 * Vec3::new(0.0, 1.72, 0.13));
+        near(pose.above_neck, 2.0 * Vec3::new(0.0, 0.22, 0.15));
+        near(pose.head + pose.above_head, pose.stands);
+        near(pose.moved, Vec3::ZERO);
+        // The skeleton here has no lower chest, so the neck says how far it moved.
+        let pose = posed("Neck", 0.0, Vec3::new(0.1, -0.4, 0.2));
+        near(pose.moved, 2.0 * Vec3::new(0.1, -0.4, 0.2));
+        near(pose.neck, 2.0 * Vec3::new(0.1, 1.1, 0.18));
+    }
+
+    #[test]
+    fn a_gun_that_is_aimed_up_or_down_does_not_lay_the_character_down() {
         for (degrees, want) in [(0.0, 1.0), (60.0, 0.5), (90.0, 0.0), (180.0, -1.0)] {
-            let neck = Transform::from_rotation(Quat::from_rotation_x(f32::to_radians(degrees)));
-            assert!((upright(&body, &neck) - want).abs() < 1e-4, "{degrees}");
+            // In a roll the hips turn.
+            let roll = posed("Pelvis", degrees, Vec3::ZERO);
+            assert!((roll.upright - want).abs() < 1e-4, "{degrees}");
+            assert!((roll.chest_up - Vec3::Y).length() < 1e-4);
+            // A gun turns the chest only.
+            let aims = posed("Chest2", degrees, Vec3::ZERO);
+            assert!((aims.upright - 1.0).abs() < 1e-4, "{degrees}");
+            assert!((aims.chest_up.y - want).abs() < 1e-4, "{degrees}");
         }
     }
 

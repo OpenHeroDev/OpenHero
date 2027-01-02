@@ -42,13 +42,14 @@ give full speed, unless you turned on the walk with its key.
 View on the Camera page of the Addons tab in Preferences, or choose a key for it under
 Movement & Camera on the Key Bindings tab. It has no key at first. You see your
 character's own body, hands and weapons. The head, the hair, the helmet and the hood
-are hidden, but you still see their shadow. Conversations and taxi rides keep their own
-camera, and the camera also leaves the character's head when they are defeated.
+are hidden, but you still see their shadow. In a taxi you look out from the passenger's
+seat. The camera leaves the character's head while they get into a taxi or out of it, in
+conversations, and when they are defeated.
 
 Two sliders on the same Camera page belong to this view. First Person Field of View
 sets how much you see from left to right, between 60 and 110 degrees. First Person Head
 Bob sets how much the camera moves with your character's steps. At 0% the camera stays
-calm. At 100%, it moves as much as your character's head. You can choose up to 200%, and
+calm. At 100%, it moves as much as your character's body. You can choose up to 200%, and
 it is 50% at first.
 
 **A gamepad in conversations.** The left stick moves a glowing ball in the middle

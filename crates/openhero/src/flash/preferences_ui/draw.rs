@@ -1715,7 +1715,7 @@ fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 (
                     "First Person Head Bob",
                     SliderId::FirstPersonBob,
-                    "This is how much the camera moves with your character's steps. At 0% it stays calm. At 100% it moves as much as your character's head.",
+                    "This is how much the camera moves with your character's steps. At 0% it stays calm. At 100% it moves as much as your character's body.",
                 ),
             ] {
                 described(r, ctx, text, |cell| {

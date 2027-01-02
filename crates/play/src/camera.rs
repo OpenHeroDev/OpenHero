@@ -71,8 +71,11 @@ pub struct Rig {
     /// eyes are to the left of the place [`EYE_HEIGHT`] above the feet, higher
     /// than it, and ahead of it. The camera's yaw says what is left and ahead.
     pub eyes: [f32; 3],
-    /// The first person view waits, because the player rides in a taxi.
+    /// The first person view waits, because the player gets into a taxi or out of
+    /// it, or rides in one without a seat.
     pub stays_out: bool,
+    /// The player sits in a taxi.
+    pub sits: bool,
 }
 
 impl Default for Rig {
@@ -93,6 +96,7 @@ impl Default for Rig {
             into_head: 0.0,
             eyes: [0.0; 3],
             stays_out: false,
+            sits: false,
         }
     }
 }
@@ -115,6 +119,23 @@ const EYES_LOWEST: f32 = 0.9;
 /// The camera goes no further ahead of the character's feet than this, in
 /// metres, so that it cannot get into a wall.
 const EYES_AHEAD_MAX: f32 = 0.15;
+/// The same while the character looks down and leans ahead for it. A character's
+/// feet stay 0.35 metres away from every wall.
+const EYES_LEAN_MAX: f32 = 0.27;
+/// How far a character who looks down puts the head ahead of the chest, in metres.
+/// From right above the neck the camera would look into the clothes.
+const LEAN: f32 = 0.2;
+/// How far down the character looks when the lean begins, and when it is
+/// complete, in radians from straight ahead.
+const LEAN_FROM: f32 = 25.0 * std::f32::consts::PI / 180.0;
+const LEAN_TO: f32 = 70.0 * std::f32::consts::PI / 180.0;
+
+/// How far the head is ahead of the chest, in metres, while the character looks
+/// `down` by so many radians.
+pub fn lean_ahead(down: f32) -> f32 {
+    let t = ((down - LEAN_FROM) / (LEAN_TO - LEAN_FROM)).clamp(0.0, 1.0);
+    LEAN * t * t * (3.0 - 2.0 * t)
+}
 
 /// Turns the place of the character's eyes, which moves with every step, into a
 /// place for the camera of the first person view.
@@ -126,12 +147,36 @@ pub struct EyeFollow {
     steps: [f32; 3],
 }
 
+/// What [`EyeFollow`] makes of the eyes' place.
+#[derive(Debug, Clone, Copy)]
+pub struct EyePlace {
+    calm: [f32; 3],
+    sway: [f32; 3],
+}
+
+impl EyePlace {
+    /// The camera's place for a character who walks. It stays over the feet, and
+    /// `lean` is how far the head is ahead of the chest ([`lean_ahead`]).
+    pub fn on_foot(&self, lean: f32) -> [f32; 3] {
+        let ahead = self.calm[2].clamp(0.0, EYES_AHEAD_MAX);
+        [
+            self.sway[0],
+            self.calm[1].max(EYES_LOWEST) + self.sway[1],
+            (ahead + lean).min(EYES_LEAN_MAX),
+        ]
+    }
+
+    /// The camera's place for a character who sits.
+    pub fn seated(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.calm[i] + self.sway[i])
+    }
+}
+
 impl EyeFollow {
-    /// The camera's place. `eyes` is the place of the character's eyes. Both are
-    /// metres to the left of the feet, above them and ahead of them. `bob` says
-    /// how much of the steps' motion the camera takes: 0 is none of it, and 1 is
-    /// as much as the character's head moves.
-    pub fn step(&mut self, eyes: [f32; 3], bob: f32, dt: f32) -> [f32; 3] {
+    /// Follows the eyes. `eyes` is their place in metres to the left of the feet,
+    /// above them and ahead of them. `bob` says how much of the steps' motion the
+    /// camera takes: 0 is none of it, and 1 is as much as the character moves.
+    pub fn step(&mut self, eyes: [f32; 3], bob: f32, dt: f32) -> EyePlace {
         let toward = |now: &mut [f32; 3], goal: [f32; 3], secs: f32| {
             let share = 1.0 - (-dt.max(0.0) / secs).exp();
             for (now, goal) in now.iter_mut().zip(goal) {
@@ -146,13 +191,10 @@ impl EyeFollow {
         toward(twice, *once, EYES_CALM_SECS);
         toward(&mut self.steps, eyes, EYES_BOB_SECS);
         let calm = *twice;
-        let sway =
-            |i: usize| EYES_BOB_MAX * ((self.steps[i] - calm[i]) / EYES_BOB_MAX).tanh() * bob;
-        [
-            sway(0),
-            calm[1].max(EYES_LOWEST) + sway(1),
-            calm[2].clamp(0.0, EYES_AHEAD_MAX),
-        ]
+        let sway = std::array::from_fn(|i| {
+            EYES_BOB_MAX * ((self.steps[i] - calm[i]) / EYES_BOB_MAX).tanh() * bob
+        });
+        EyePlace { calm, sway }
     }
 }
 
@@ -667,8 +709,38 @@ mod tests {
     fn followed(eyes: impl Fn(f32) -> [f32; 3], bob: f32, fps: f32) -> Vec<[f32; 3]> {
         let mut follow = EyeFollow::default();
         (0..(3.0 * fps) as usize)
-            .map(|frame| follow.step(eyes(frame as f32 / fps), bob, 1.0 / fps))
+            .map(|frame| {
+                let place = follow.step(eyes(frame as f32 / fps), bob, 1.0 / fps);
+                place.on_foot(0.0)
+            })
             .collect()
+    }
+
+    #[test]
+    fn the_head_goes_ahead_only_while_the_character_looks_down() {
+        assert_eq!(lean_ahead(-1.0), 0.0);
+        assert_eq!(lean_ahead(0.4), 0.0);
+        let halfway = lean_ahead((LEAN_FROM + LEAN_TO) / 2.0);
+        assert!((halfway - LEAN / 2.0).abs() < 1e-4, "{halfway}");
+        assert_eq!(lean_ahead(PITCH_LIMIT), LEAN);
+        // Near a wall the camera stops before it.
+        let mut follow = EyeFollow::default();
+        let eyes = follow.step([0.0, 1.7, 0.14], 0.5, 0.0);
+        assert!((eyes.on_foot(0.0)[2] - 0.14).abs() < 1e-5);
+        assert_eq!(eyes.on_foot(LEAN)[2], EYES_LEAN_MAX);
+    }
+
+    #[test]
+    fn a_seat_can_be_low_and_far_from_the_feet() {
+        let mut follow = EyeFollow::default();
+        for _ in 0..200 {
+            follow.step([0.4, 0.6, 1.2], 1.0, 1.0 / 60.0);
+        }
+        let eyes = follow.step([0.4, 0.6, 1.2], 1.0, 1.0 / 60.0);
+        for (at, want) in eyes.seated().into_iter().zip([0.4, 0.6, 1.2]) {
+            assert!((at - want).abs() < 1e-3, "{at} {want}");
+        }
+        assert_eq!(eyes.on_foot(0.0)[1], EYES_LOWEST);
     }
 
     /// The lowest and the highest place of the last second.

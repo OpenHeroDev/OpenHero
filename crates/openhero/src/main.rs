@@ -1187,7 +1187,8 @@ fn main() {
                 .after(flash::FlashSet),
         )
         .add_systems(FixedUpdate, taxi::fly.after(step))
-        .add_systems(Update, taxi::speeder.before(sync))
+        .init_resource::<viewer_bodies::own_body::OwnSeat>()
+        .add_systems(Update, (taxi::speeder, taxi::seat).chain().before(sync))
         .add_systems(Update, taxi::lean.after(sync))
         .add_systems(Update, taxi::notice)
         .add_systems(Update, taxi::leave)

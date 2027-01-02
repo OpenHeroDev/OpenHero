@@ -1544,8 +1544,6 @@ pub(crate) fn fly(
         ride.bank += (bank - ride.bank) * (1.0 - (-3.0 * dt).exp());
         ride.pitch += (pitch - ride.pitch) * k;
     }
-    // The first person view waits until the ride is over.
-    game.rig.stays_out = !done;
     if !ride.started && ride.chase > 0.0 {
         // The camera pulls back to see the whole taxi.
         game.zoom_target = game.zoom_target.max(ride.chase);
@@ -1816,6 +1814,57 @@ pub(crate) fn speeder(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_passenger_has_a_seat_only_between_getting_in_and_getting_out() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.init_resource::<viewer_bodies::own_body::OwnSeat>();
+        // Where the camera of the first person view is.
+        let camera = |world: &mut World| {
+            world.run_system_once(seat).unwrap();
+            let rig = &world.resource::<Game>().rig;
+            let seat = world.resource::<viewer_bodies::own_body::OwnSeat>().0;
+            assert_eq!(rig.sits, seat.is_some());
+            match (rig.sits, rig.stays_out) {
+                (false, false) => "on foot",
+                (false, true) => "outside",
+                (true, false) => "in the seat",
+                (true, true) => unreachable!("in the seat and outside"),
+            }
+        };
+        assert_eq!(camera(&mut world), "on foot");
+        start_ride(
+            &mut world.commands(),
+            (String::new(), None),
+            6.5,
+            &[Vec3::ZERO, Vec3::X * 50.0],
+            String::new(),
+            String::new(),
+            fallback_vehicle(),
+        );
+        world.flush();
+        assert_eq!(camera(&mut world), "outside", "the taxi is not there yet");
+        let mut change = |with: fn(&mut TaxiRide)| {
+            with(&mut world.resource_mut::<TaxiRide>());
+            camera(&mut world)
+        };
+        let gets_in = change(|ride| {
+            ride.speeder = Some(Entity::PLACEHOLDER);
+            ride.board = 1.5;
+        });
+        assert_eq!(gets_in, "outside");
+        assert_eq!(change(|ride| ride.board = 0.0), "in the seat");
+        assert_eq!(change(|ride| ride.done = true), "outside", "gets out");
+        let van = change(|ride| {
+            ride.done = false;
+            ride.vehicle.ride = None;
+        });
+        assert_eq!(van, "outside", "a van has no seat");
+        world.remove_resource::<TaxiRide>();
+        assert_eq!(camera(&mut world), "on foot");
+    }
+
     /// Every taxi of the areas in `TAXI_AREAS` with a skeleton and a riding
     /// clip has its rider's pelvis just over its seat, on six body types.
     #[test]
@@ -1978,6 +2027,33 @@ mod tests {
     }
 }
 
+impl TaxiRide {
+    /// Whether the passenger sits in the taxi now. Nobody does while they get in
+    /// or out, and a van has no seat for them.
+    fn seated(&self) -> bool {
+        let gone = self.done || self.broken;
+        self.vehicle.ride.is_some() && self.speeder.is_some() && self.board <= 0.0 && !gone
+    }
+}
+
+/// Tells the first person view where the passenger sits, so that the camera goes
+/// with the seat. It waits outside while they get in and out.
+pub(crate) fn seat(
+    ride: Option<Res<TaxiRide>>,
+    mut seat: ResMut<viewer_bodies::own_body::OwnSeat>,
+    mut game: ResMut<Game>,
+) {
+    seat.0 =
+        ride.as_deref()
+            .filter(|ride| ride.seated())
+            .map(|ride| viewer_bodies::own_body::Seat {
+                turn: ride.turn,
+                at: ride.turn * ride.rider,
+            });
+    game.rig.sits = seat.0.is_some();
+    game.rig.stays_out = ride.is_some() && seat.0.is_none();
+}
+
 /// The passenger leans and pitches with the speeder: once the body is
 /// placed for the frame, it takes the speeder's whole turn. Both turn about
 /// the speeder's origin, where the passenger's feet are.
@@ -2092,7 +2168,6 @@ pub(crate) fn leave(
             body.cutscene_anim.clear_posture();
         }
         game.zoom_target = ride.zoom_before;
-        game.rig.stays_out = false;
         commands.remove_resource::<TaxiRide>();
         info!("taxis: ride left behind, speeder gone");
     }

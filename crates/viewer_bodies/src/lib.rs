@@ -7620,7 +7620,8 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
 /// when `strafe_body_turn` is disabled so the spine counter-twists forward.
 /// While the player aims by hand in Action mode, the camera goes before any
-/// target. In the first person view the chest follows the camera in every style.
+/// target. In the first person view the chest follows the camera in every style,
+/// but a passenger who looks around keeps the hands on the taxi.
 /// In the character creator the character faces the way it is turned:
 /// the camera there is not the game's, whose yaw is from before.
 pub fn aim_twist(g: &Game) -> f32 {
@@ -7645,7 +7646,7 @@ pub fn chosen_target(g: &Game) -> Option<EntityId> {
 
 /// As [`aim_twist`], with `chosen` as the target to turn to.
 fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
-    if g.creating {
+    if g.creating || (g.rig.sits && g.rig.in_head()) {
         return 0.0;
     }
     let Some(me) = g.world.unit(PLAYER) else {
