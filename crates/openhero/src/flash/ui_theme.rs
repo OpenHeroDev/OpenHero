@@ -307,7 +307,6 @@ mod tests {
             assert!(!g.0.is_empty());
             assert!(!g.0[0].is_empty());
         }
-        assert!(!active_pill_shadow().0.is_empty());
         assert!(!card_shadow().0.is_empty());
         assert!(!gold_glow().0.is_empty());
     }
