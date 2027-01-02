@@ -351,6 +351,14 @@ pub fn lend_bounty_hunter() {
     viewer::run_env::set("OPENHERO_CLASS", LENT);
 }
 
+/// Sets the class of a character who is chosen or made now. It also forgets the
+/// class that [`lend_bounty_hunter`] kept, because that one belongs to the
+/// character who was played before.
+pub fn choose_class(class: impl AsRef<str>) {
+    viewer::run_env::remove(OWN_CLASS);
+    viewer::run_env::set("OPENHERO_CLASS", class.as_ref());
+}
+
 /// Gives the player their own class back when they leave the test scene. The
 /// story rooms, the people with missions and the loot all go by the class.
 fn give_back_class(next_area: &str) {

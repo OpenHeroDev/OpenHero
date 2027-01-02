@@ -2131,7 +2131,7 @@ pub(crate) fn start_in_process(
         game.close_talk(true);
     }
     viewer::run_env::set(STORY_ENV, class);
-    viewer::run_env::set("OPENHERO_CLASS", class);
+    crate::area_switch::choose_class(class);
     if let Some(record) = player {
         viewer::run_env::set("OPENHERO_PLAYER", record);
     }

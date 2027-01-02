@@ -1320,7 +1320,7 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
         viewer::run_env::remove(key);
     }
     viewer::run_env::set("OPENHERO_TOON", toon.id.to_string());
-    viewer::run_env::set("OPENHERO_CLASS", &toon.class);
+    crate::area_switch::choose_class(&toon.class);
     if let Some(record) = toon.record() {
         viewer::run_env::set("OPENHERO_PLAYER", record);
     }
@@ -1724,7 +1724,7 @@ fn show_select(toons: &[Toon], toon: Option<&Toon>) -> Option<Spot> {
         }
         None => viewer::run_env::set("OPENHERO_AREA", class_info(class).ship),
     }
-    viewer::run_env::set("OPENHERO_CLASS", class);
+    crate::area_switch::choose_class(class);
     match toon.and_then(Toon::record) {
         Some(record) => viewer::run_env::set("OPENHERO_PLAYER", record),
         None => viewer::run_env::remove("OPENHERO_PLAYER"),
@@ -1967,7 +1967,7 @@ fn move_to_spot(game: &mut Game, walk: Option<&mut viewer::Walk>, class: &str) {
     if let Some(walk) = walk {
         walk.motion.feet = viewer::bevy_to_area(spot.at);
     }
-    viewer::run_env::set("OPENHERO_CLASS", class);
+    crate::area_switch::choose_class(class);
 }
 
 /// Shows `toon` on their own ship, which is another area than the one up:
@@ -1979,7 +1979,7 @@ fn switch_ship(commands: &mut Commands, toon: &Toon) {
         *shown = Some(toon.id);
     }
     let info = class_info(&toon.class);
-    viewer::run_env::set("OPENHERO_CLASS", &toon.class);
+    crate::area_switch::choose_class(&toon.class);
     match toon.record() {
         Some(record) => viewer::run_env::set("OPENHERO_PLAYER", record),
         None => viewer::run_env::remove("OPENHERO_PLAYER"),
