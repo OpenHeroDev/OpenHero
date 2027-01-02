@@ -3094,6 +3094,10 @@ mod armory_tests {
 
     /// Runs a test with a settings folder of its own.
     fn with_settings(test: impl FnOnce(&Path)) {
+        // An intro waits for the played character, which this test changes.
+        let _intro = crate::story::INTRO_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _live = crate::flash::LIVE_STATE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
