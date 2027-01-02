@@ -1,7 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
 use super::super::types::{DrawOp, EventInfo, MissionInfo, ShapeId, ZoneInfo};
-use super::super::widgets::SOUND_ROLL_OVER;
 use super::super::{run_for_tests, window_for_tests};
 use super::*;
 
