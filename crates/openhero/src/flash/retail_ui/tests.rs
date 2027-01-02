@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use super::dress::{RetailArt, RetailDress, art_node};
 use super::parts::{Face, Group, Pose, label_colour};
-use super::sheet::{Cell, Cells, STEPS, pack, plan, read_group, step_for};
+use super::sheet::{Cell, Cells, STEPS, finest_for, pack, plan, read_group, step_for};
 use super::widgets::{self as ui, Slot, Style};
 use super::*;
 use crate::flash::window_frame::pad_tests::drawn;
@@ -454,6 +454,26 @@ fn the_sheet_is_never_coarser_than_the_screen() {
     ] {
         assert_eq!(step_for(scale), step);
     }
+}
+
+#[test]
+fn large_controls_do_not_have_the_sheet_drawn_again_and_again() {
+    let finest = finest_for(1080.0);
+    assert_eq!(finest, 2.0);
+    let mut sheets = RetailSheets::default();
+    sheets.put(Group::Controls, 1.0, cells(Group::Controls, 1.0));
+    assert!(sheets.settled());
+    // The ability wheel opens.
+    sheets.want(Group::Controls, 2.3, finest);
+    assert!(!sheets.settled());
+    sheets.put(Group::Controls, finest, cells(Group::Controls, finest));
+    for scale in [1.0, 2.3, 0.8, 1.4] {
+        sheets.want(Group::Controls, scale, finest);
+        assert!(sheets.settled(), "{scale}");
+    }
+    // A smaller screen gets a coarser sheet.
+    sheets.want(Group::Controls, 0.7, finest_for(720.0));
+    assert!(!sheets.settled());
 }
 
 #[test]

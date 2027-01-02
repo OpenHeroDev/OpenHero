@@ -8,7 +8,7 @@ use bevy::ui::widget::NodeImageMode;
 use bevy::window::{PrimaryWindow, RequestRedraw};
 
 use super::parts::{Art, Face, Group, Look, Part, PointerState, label_colour};
-use super::sheet::{Cell, RetailSheets, Sheet};
+use super::sheet::{Cell, RetailSheets, Sheet, finest_for};
 
 /// The art of a node. The node's size is that of the control itself. Glows
 /// reach beyond it and do not change the layout.
@@ -361,6 +361,9 @@ pub(super) fn dress(
         changed.iter().collect()
     };
     if new_scale || !todo.is_empty() {
+        let height = window
+            .single()
+            .map_or(1080.0, |window| window.physical_height() as f32);
         // The largest control decides how fine the sheet is.
         let mut largest = [0.0f32; 2];
         for (_, part) in &all {
@@ -372,7 +375,7 @@ pub(super) fn dress(
             if largest[group as usize] > 0.0 {
                 sheets
                     .bypass_change_detection()
-                    .want(group, largest[group as usize]);
+                    .want(group, largest[group as usize], finest_for(height));
             }
         }
     }

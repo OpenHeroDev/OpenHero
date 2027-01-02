@@ -39,6 +39,12 @@ pub(super) fn step_for(scale: f32) -> f32 {
         .unwrap_or(STEPS[STEPS.len() - 1])
 }
 
+/// The finest sheet that a screen of this height in pixels gets. That is enough
+/// for controls twice as large as the normal ones.
+pub(super) fn finest_for(height: f32) -> f32 {
+    step_for(height / 1080.0 * 2.0)
+}
+
 /// The picture of a part in one state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Cell {
@@ -433,17 +439,19 @@ impl RetailSheets {
         Some((sheet, cells[face.index()]))
     }
 
-    /// Ask for a group at this many physical pixels for each design pixel.
-    pub(super) fn want(&mut self, group: Group, scale: f32) {
-        let step = step_for(scale);
+    /// Ask for a group at this many physical pixels for each design pixel, but
+    /// for no more than `finest`. A sheet never becomes coarser on the same
+    /// screen. Otherwise the large slots of the ability wheel and the smaller
+    /// controls of a window would have it drawn again by turns.
+    pub(super) fn want(&mut self, group: Group, scale: f32, finest: f32) {
+        let step = step_for(scale).min(finest);
         let group = &mut self.groups[group as usize];
         let has = match &group.work {
             Work::Reading(_, step) => Some(*step),
             Work::Drawing(_, sheet) => Some(sheet.step),
             Work::Nothing => group.sheet.as_ref().map(|sheet| sheet.step),
         };
-        // A sheet that is a little too fine still looks right.
-        let fits = has.is_some_and(|has| has >= step && has < step * 2.0);
+        let fits = has.is_some_and(|has| has >= step && has <= finest);
         if !fits {
             group.wanted = Some(step);
         } else if group.wanted.is_some_and(|wanted| wanted != step) {
