@@ -1950,7 +1950,7 @@ fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 "First Person View",
                 BoolId::FirstPerson,
                 true,
-                "You look through your character's eyes and see their body, hands and weapons. Conversations and taxi rides keep their own camera. You can choose a key for it on the Movement & Camera page of the key bindings.",
+                "You look through your character's eyes and see their body, hands and weapons. Conversations keep their own camera. You can choose a key for it on the Movement & Camera page of the key bindings.",
             )],
         );
         control_row(card, ctx, |r| {
