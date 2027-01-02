@@ -179,6 +179,18 @@ pub fn unload_area(world: &mut World) -> usize {
             entity.despawn();
         }
     }
+    // An effect that still waits for its pictures has neither. It must not start
+    // in the next area.
+    let waiting: Vec<Entity> = world
+        .query_filtered::<Entity, With<viewer_bodies::fx::PendingFxSpawn>>()
+        .iter(world)
+        .filter(|e| !base.entities.contains(e))
+        .collect();
+    for e in waiting {
+        if let Ok(entity) = world.get_entity_mut(e) {
+            entity.despawn();
+        }
+    }
     // What the area's start-up and build kept as resources.
     macro_rules! drop_all {
         ($($t:ty),* $(,)?) => { $( world.remove_resource::<$t>(); )* };
