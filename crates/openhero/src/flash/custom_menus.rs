@@ -26,6 +26,23 @@ pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [768.0, 728.0];
 pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
 pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 
+/// How much further the blue of a `DockedPanel` frame is from
+/// [`super::docks::insets`] at the right and at the bottom than at the left, in
+/// logical pixels.
+const WIDER_EDGE: f32 = 6.0;
+
+/// The inside of a `DockedPanel` frame with the same strip of blue at its left,
+/// at its right and at its bottom. `place` is the inside that
+/// [`super::docks::modern_window_dock_frac`] gives.
+pub(crate) fn even_inside([left, top, right, bottom]: [f32; 4], stage: Vec2) -> [f32; 4] {
+    [
+        left,
+        top,
+        (right + WIDER_EDGE / stage.x.max(1.0)).min(1.0),
+        (bottom + WIDER_EDGE / stage.y.max(1.0)).min(1.0),
+    ]
+}
+
 /// The design size of the windows [`super::docks::panel_frame_size`] sizes.
 fn panel_design(id: &str) -> Option<[f32; 2]> {
     match id {
@@ -426,10 +443,10 @@ mod tests {
     }
 
     #[test]
-    fn preferences_frame_spec_is_docked_panel() {
+    fn preferences_have_swtors_older_frame() {
         let spec = rust_frame_spec(PREFERENCES_ID, None).unwrap();
         assert_eq!(spec.id, PREFERENCES_ID);
-        assert_eq!(spec.chrome, RustFrameChrome::DockedPanel);
+        assert_eq!(spec.chrome, RustFrameChrome::Standard);
     }
 
     #[test]

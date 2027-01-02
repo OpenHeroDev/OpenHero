@@ -143,6 +143,11 @@ pub struct Avm1<'gc> {
     /// the next frame has to look for it.
     pending_removals: bool,
 
+    /// OpenHero patch: the parts that left the stage since the end of the last
+    /// frame, and those that left it before that. See `forget_removed_parts`.
+    removed_parts: Vec<DisplayObject<'gc>>,
+    removed_before: Vec<DisplayObject<'gc>>,
+
     /// OpenHero patch: the working memory of `clip_display`. It is empty
     /// between frames and is kept only to save its allocation.
     #[collect(require_static)]
@@ -188,6 +193,8 @@ impl<'gc> Avm1<'gc> {
             has_mouse_listener: false,
             clip_exec_list: None,
             pending_removals: false,
+            removed_parts: Vec::new(),
+            removed_before: Vec::new(),
             clip_display_parents: FnvHashMap::default(),
 
             use_new_invalid_bounds_value: false,
@@ -646,6 +653,41 @@ impl<'gc> Avm1<'gc> {
 
         // Looks like the stack is cleared between frames.
         context.avm1.clear();
+
+        Self::forget_removed_parts(context);
+    }
+
+    /// OpenHero patch: notes that a part left the stage.
+    pub fn note_removed_part(context: &mut UpdateContext<'gc>, part: DisplayObject<'gc>) {
+        // Only Scaleform is known to forget such parts.
+        if context.stage.scaleform_load_order() && part.object1().is_some() {
+            context.avm1.removed_parts.push(part);
+        }
+    }
+
+    /// OpenHero patch: in Scaleform, a variable does not keep a part of the
+    /// stage in memory. In Flash that is only so for movie clips. A text field
+    /// or a button that a variable still had kept its whole window with every
+    /// file of that window, and so did a function or a timer that was made in
+    /// the window.
+    ///
+    /// The scripts have one whole frame for what they still do with a part that
+    /// they removed, such as its `onUnload`.
+    fn forget_removed_parts(context: &mut UpdateContext<'gc>) {
+        let mc = context.gc();
+        let avm1 = &mut *context.avm1;
+        if !avm1.removed_before.is_empty() {
+            context.external_interface.prune_rtt_bitmaps(mc);
+        }
+        for part in avm1.removed_before.drain(..) {
+            // A clip that got another movie in the meantime is still there.
+            if part.avm1_removed()
+                && let Some(object) = part.object1()
+            {
+                object.forget_part(mc);
+            }
+        }
+        std::mem::swap(&mut avm1.removed_parts, &mut avm1.removed_before);
     }
 
     /// Notes that an object was queued for removal.

@@ -252,8 +252,8 @@ fn the_reply_wheel_is_found_by_its_class() {
     assert_eq!(hidden, None);
 }
 
-const RED: [f32; 3] = [0.88, 0.16, 0.18];
-const BLUE: [f32; 3] = [0.15, 0.50, 0.95];
+const RED: Option<[f32; 3]> = Some([0.88, 0.16, 0.18]);
+const BLUE: Option<[f32; 3]> = Some([0.15, 0.50, 0.95]);
 const GOLD: [f32; 3] = [0.95, 0.81, 0.38];
 /// The same gold as a letter has it.
 const GOLD_LETTERS: Option<[u8; 3]> = Some([242, 207, 97]);
@@ -270,7 +270,7 @@ fn point_at(player: &Mutex<Player>, button: &str, on: bool) {
 }
 
 /// Dresses these replies, with or without gold words.
-fn dress(player: &Mutex<Player>, pieces: &[[f32; 3]], words: bool) -> Dressed {
+fn dress(player: &Mutex<Player>, pieces: &[Option<[f32; 3]>], words: bool) -> Dressed {
     player
         .lock()
         .unwrap()
@@ -301,27 +301,43 @@ fn letters(player: &Mutex<Player>, inside: &str, fields: &[&str]) -> Vec<Option<
 #[test]
 fn a_lit_piece_has_the_colour_of_its_reply() {
     let player = wheel();
-    let pieces = [RED, BLUE, GOLD];
+    let looks = |name: &str| {
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(|context| {
+                let wheel = wheel_clip(context, 3).unwrap();
+                let looks = child(child(wheel, name).unwrap(), "m_buttonMC").unwrap();
+                ["lit", "pressed"].map(|look| {
+                    let look = child(looks, look).unwrap();
+                    (look.blend_mode(), look.base().color_transform())
+                })
+            })
+    };
+    // SWTOR adds its own light to the wheel. A reply without points keeps it.
+    let own = (ExtendedBlendMode::Add, ColorTransform::IDENTITY);
+    let pieces = [RED, BLUE, None];
     assert!(dress(&player, &pieces, false).changed);
     assert!(!dress(&player, &pieces, false).changed, "once is enough");
-    player
-        .lock()
-        .unwrap()
-        .mutate_with_update_context(|context| {
-            let wheel = wheel_clip(context, 3).unwrap();
-            for (name, color) in BUTTONS.iter().zip(pieces) {
-                let looks = child(child(wheel, name).unwrap(), "m_buttonMC").unwrap();
-                let lit = child(looks, "lit").unwrap();
-                assert_eq!(lit.blend_mode(), ExtendedBlendMode::HardLight);
-                let now = lit.base().color_transform();
-                // A little brighter, because the wheel's own lines darken it.
-                let wanted = color.map(|c| (c * 1.12 * 255.0).round().min(255.0) as i16);
-                assert_eq!([now.r_add, now.g_add, now.b_add], wanted);
-                let pressed = child(looks, "pressed").unwrap();
-                assert_eq!(pressed.blend_mode(), ExtendedBlendMode::Normal);
-                assert_eq!(pressed.base().color_transform(), ColorTransform::IDENTITY);
-            }
-        });
+    for (name, color) in BUTTONS.iter().zip(pieces) {
+        let [lit, pressed] = looks(name);
+        assert_eq!(
+            pressed,
+            (ExtendedBlendMode::Normal, ColorTransform::IDENTITY)
+        );
+        let Some(color) = color else {
+            assert_eq!(lit, own, "{name}");
+            continue;
+        };
+        assert_eq!(lit.0, ExtendedBlendMode::HardLight);
+        // A little brighter, because the wheel's own lines darken it.
+        let wanted = color.map(|c| (c * 1.12 * 255.0).round().min(255.0) as i16);
+        assert_eq!([lit.1.r_add, lit.1.g_add, lit.1.b_add], wanted);
+    }
+    // The next replies can use the same pieces.
+    assert!(dress(&player, &[None; 3], false).changed);
+    assert!(!dress(&player, &[None; 3], false).changed, "once is enough");
+    assert!(BUTTONS.iter().all(|name| looks(name)[0] == own));
 }
 
 #[test]
@@ -330,7 +346,7 @@ fn the_words_of_the_reply_under_the_mouse_are_gold() {
     let three = format!("{CONVERSATION}.ConversationResponse.m_conversationResponse.m_threeChoice");
     let fields = ["textOne", "textTwo", "textThree"];
     let now = || letters(&player, "window.wheel", &fields);
-    let pieces = [RED, BLUE, GOLD];
+    let pieces = [RED, BLUE, None];
     dress(&player, &pieces, true);
     assert_eq!(now(), [None; 3], "the mouse is on none of them");
     point_at(&player, &format!("{three}.m_choiceTwoButton"), true);
@@ -389,7 +405,7 @@ fn a_wheel_that_comes_up_below_a_still_mouse_lights_its_reply() {
         let event = crate::events::PlayerEvent::MouseMove { x, y };
         player.lock().unwrap().handle_event(event);
     };
-    let dress = || dress(&player, &[RED, BLUE, GOLD], true);
+    let dress = || dress(&player, &[RED, BLUE, None], true);
     // The gamepad puts the mouse on the second reply before the wheel is there.
     show(false);
     mouse(650.0, 675.0);
@@ -445,7 +461,7 @@ fn the_words_are_gold_in_a_list_of_replies_too() {
     }
     let player = deck_with(script);
     point_at(&player, &format!("{rows}.3"), true);
-    assert!(dress(&player, &[GOLD, RED, GOLD, BLUE], true).changed);
+    assert!(dress(&player, &[None, RED, None, BLUE], true).changed);
     let now = letters(&player, "list", &fields);
     assert_eq!(now, [None, None, None, GOLD_LETTERS]);
 }
@@ -453,7 +469,7 @@ fn the_words_are_gold_in_a_list_of_replies_too() {
 #[test]
 fn the_sign_stands_in_the_middle_of_the_hollow() {
     let player = wheel();
-    let dress = || dress(&player, &[RED, BLUE, GOLD], false);
+    let dress = || dress(&player, &[RED, BLUE, None], false);
     dress();
     assert_eq!(dress(), Dressed::default(), "no sign");
     for (frame, sign) in [(2, SideSign::Light), (3, SideSign::Dark)] {

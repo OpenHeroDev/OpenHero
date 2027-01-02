@@ -12,6 +12,11 @@
 //! and takes the bindless way only where the graphics card and its driver can
 //! do all of it. Elsewhere each material keeps its own bind group, and the
 //! shaders are built without `BINDLESS`.
+//!
+//! An AMD chip pays for the number that picks a texture. It works on groups of
+//! 64 pixels and has to expect a different number in each of them. There the
+//! shaders are built with `ONE_AT_A_TIME`, and a group does its work for one
+//! number at a time (`one_at_a_time` in Bevy's `utils.wgsl`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,13 +29,34 @@ use bevy::render::render_resource::{
     BindlessSlabResourceLimit, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
     TextureDimension, TextureFormat, UnpreparedBindGroup,
 };
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::settings::WgpuFeatures;
 use bevy::shader::ShaderRef;
 
 /// Whether the wrapped materials share bind groups in this run. Set before
 /// the first material is made.
 static SHARED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shaders of the wrapped materials do their work for one number at
+/// a time in this run. Set together with [`SHARED`].
+static ONE_AT_A_TIME: AtomicBool = AtomicBool::new(false);
+
+/// The number of AMD as the maker of a graphics card.
+const AMD: u32 = 0x1002;
+
+/// Whether the cards of `vendor` get faster when their shaders do their work
+/// for one number at a time. Only AMD's chips look up each texture in a loop of
+/// its own when its number can differ from pixel to pixel.
+///
+/// `wish` is the variable `OPENHERO_ONE_AT_A_TIME`. A 0 turns it off, and a 1
+/// turns it on for every maker.
+fn gains_from_one_at_a_time(vendor: u32, wish: Option<&str>) -> bool {
+    match wish {
+        Some("0") => false,
+        Some("1") => true,
+        _ => vendor == AMD,
+    }
+}
 
 /// Whether `device` can do all the shared way needs: arrays of textures
 /// indexed by a number that differs from mesh to mesh, enough samplers in an
@@ -54,17 +80,27 @@ impl Plugin for BindlessPlugin {
     fn build(&self, _: &mut App) {}
 
     fn finish(&self, app: &mut App) {
-        let Some(device) = app
-            .get_sub_app(RenderApp)
-            .and_then(|render| render.world().get_resource::<RenderDevice>())
-        else {
+        let Some(render) = app.get_sub_app(RenderApp).map(|render| render.world()) else {
             return;
         };
+        let Some(device) = render.get_resource::<RenderDevice>() else {
+            return;
+        };
+        let vendor = render
+            .get_resource::<RenderAdapterInfo>()
+            .map_or(0, |info| info.vendor);
+        let wish = std::env::var("OPENHERO_ONE_AT_A_TIME").ok();
         let shared = can_share(device);
+        let one_at_a_time = shared
+            && device.features().contains(WgpuFeatures::SUBGROUP)
+            && gains_from_one_at_a_time(vendor, wish.as_deref());
         SHARED.store(shared, Ordering::Relaxed);
+        ONE_AT_A_TIME.store(one_at_a_time, Ordering::Relaxed);
         info!(
             "materials: {}",
-            if shared {
+            if one_at_a_time {
+                "share their bind groups (bindless textures), drawn one at a time"
+            } else if shared {
                 "share their bind groups (bindless textures)"
             } else {
                 "a bind group each (no bindless textures here)"
@@ -195,6 +231,11 @@ impl<E: MaterialExtension> MaterialExtension for Bindless<E> {
         layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        if ONE_AT_A_TIME.load(Ordering::Relaxed)
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("ONE_AT_A_TIME".into());
+        }
         E::specialize(
             pipeline,
             descriptor,
@@ -204,5 +245,21 @@ impl<E: MaterialExtension> MaterialExtension for Bindless<E> {
                 bind_group_data: key.bind_group_data,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_amd_chips_work_on_one_number_at_a_time_unless_asked() {
+        const NVIDIA: u32 = 0x10DE;
+        assert!(gains_from_one_at_a_time(AMD, None));
+        assert!(!gains_from_one_at_a_time(NVIDIA, None));
+        assert!(!gains_from_one_at_a_time(AMD, Some("0")));
+        assert!(gains_from_one_at_a_time(NVIDIA, Some("1")));
+        assert!(gains_from_one_at_a_time(AMD, Some("")));
+        assert!(!gains_from_one_at_a_time(NVIDIA, Some("")));
     }
 }

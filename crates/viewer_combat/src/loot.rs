@@ -28,13 +28,15 @@
 //! such as `0x4954_f10c_7137_33c2` on hundreds of mobs) whose tables the
 //! install does not hold, so each body is rolled once, at death, from the
 //! install's random gear and junk items by the foe's level, rank and kind
-//! (its record's blueprint). Its credits are received when its loot window
-//! opens (SWTOR's window says "Received:" with the amount); its items go to
-//! the bag when taken, and stay on the body when the bag is full.
+//! (its record's blueprint). The loot window shows the credits as an item, as
+//! SWTOR has one for them. The player gets them when they take it. The other
+//! items go to the bag when taken, and stay on the body when the bag is full.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::tasks::{Task, block_on, poll_once};
 use play::EntityId;
 use swtor_story::quests::{Drop, Missions};
 use viewer_bodies::{Body, SkinnedBody};
@@ -164,7 +166,7 @@ pub struct LootRollOutcome {
 pub struct CorpseLoot {
     /// Each corpse or chest holding items, with what it still holds.
     pub corpses: HashMap<EntityId, Vec<Held>>,
-    /// Each corpse's or chest's credits, until its loot window opens.
+    /// Each corpse's or chest's credits, until the player takes them.
     pub credits: HashMap<EntityId, u32>,
     /// Synthetic `EntityId -> interactable.id` mapping for placeable loot chests.
     pub chests: HashMap<EntityId, u64>,
@@ -188,8 +190,9 @@ pub struct CorpseLoot {
     pub pending_roll_outcomes: Vec<LootRollOutcome>,
     /// Last seen area switch generation so switching areas resets chest loot state.
     area_gen: u32,
-    /// The estimated tables, read once.
-    tables: Option<LootTables>,
+    /// The estimated tables, once a worker has read them.
+    tables: Option<Arc<LootTables>>,
+    reading: Option<Task<LootTables>>,
     /// Each foe record's kind and junk category, read once.
     kinds: HashMap<String, (FoeKind, &'static str)>,
     /// Varies the rolls between runs.
@@ -200,6 +203,59 @@ pub struct CorpseLoot {
     sparkles: HashMap<EntityId, (Entity, &'static str)>,
     /// Bodies whose materials were copied for their dissolve.
     fading: HashSet<Entity>,
+}
+
+impl CorpseLoot {
+    /// The estimated tables. The first call has a worker read them, so there
+    /// are none for some frames.
+    fn tables(
+        &mut self,
+        install: &Arc<tor_vfs::Install>,
+        catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    ) -> Option<Arc<LootTables>> {
+        if self.tables.is_none() {
+            let reading = self.reading.get_or_insert_with(|| {
+                let (install, catalog) = (install.clone(), catalog.clone());
+                viewer::loaders::pool().spawn(async move { read_tables(&install, &catalog) })
+            });
+            if let Some(tables) = block_on(poll_once(reading)) {
+                self.tables = Some(Arc::new(tables));
+                self.reading = None;
+            }
+        }
+        self.tables.clone()
+    }
+}
+
+/// Makes the estimated tables from the names of all items.
+fn read_tables(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> LootTables {
+    let started = std::time::Instant::now();
+    let config = LootConfig::load();
+    let boss_loot = BossLootTable::load();
+    let tables = match swtor_story::item_catalog::ItemCatalog::shared(install) {
+        Ok(items) => LootTables::from_item_catalog(&items, config, boss_loot),
+        Err(_) => {
+            let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
+                .iter()
+                .flat_map(|p| catalog.names_starting_with(p))
+                .collect();
+            let mut t = LootTables::from_names(names.iter().map(String::as_str));
+            t.config = config;
+            t.boss_loot = boss_loot;
+            t
+        }
+    };
+    info!(
+        "loot: estimated tables: {} gear, {} junk items, {} zone pools, read in {:.0} ms on a worker",
+        tables.gear.len(),
+        tables.junk.len(),
+        tables.zone_pools.len(),
+        started.elapsed().as_secs_f64() * 1000.0,
+    );
+    tables
 }
 
 /// An item's name, picture and quality, and whether it is a mission item.
@@ -407,6 +463,10 @@ fn find_drops(
         loot.chests.clear();
         loot.chest_positions.clear();
         loot.consumed_chests.clear();
+        // The chests of the new area need the tables.
+        if let (Some(install), Some(catalog)) = (&install, &catalog) {
+            loot.tables(&install.0, &catalog.0);
+        }
     }
     let g = &mut *game;
     expire_abandoned_corpses(g, &mut loot);
@@ -468,35 +528,10 @@ fn find_drops(
         return;
     };
     let loot = &mut *loot;
-    let tables = loot
-        .tables
-        .get_or_insert_with(|| {
-            let config = LootConfig::load();
-            let boss_loot = BossLootTable::load();
-            let t = match swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                &install.0, "default",
-            ) {
-                Ok(item_cat) => LootTables::from_item_catalog(&item_cat, config, boss_loot),
-                Err(_) => {
-                    let names: Vec<String> = ["itm.eq.random.", "itm.loot.global.junk."]
-                        .iter()
-                        .flat_map(|p| catalog.0.names_starting_with(p))
-                        .collect();
-                    let mut t = LootTables::from_names(names.iter().map(String::as_str));
-                    t.config = config;
-                    t.boss_loot = boss_loot;
-                    t
-                }
-            };
-            info!(
-                "loot: estimated tables: {} gear, {} junk items, {} zone pools",
-                t.gear.len(),
-                t.junk.len(),
-                t.zone_pools.len(),
-            );
-            t
-        })
-        .clone();
+    // The dead and the chests wait for the tables.
+    let Some(tables) = loot.tables(&install.0, &catalog.0) else {
+        return;
+    };
     if loot.seed == 0 {
         loot.seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -914,7 +949,7 @@ fn sparkle(
         .collect();
     for id in held {
         let fx = effect_for(
-            loot.tables.as_ref(),
+            loot.tables.as_deref(),
             loot.corpses.get(&id).map_or(&[][..], Vec::as_slice),
         );
         if loot.sparkles.get(&id).is_none_or(|(_, worn)| *worn != fx) {
@@ -1219,6 +1254,65 @@ mod tests {
     }
 
     #[test]
+    fn the_dead_wait_for_the_worker_that_reads_the_tables() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("openhero-tables-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let tor = tor_vfs::myp::build(&[]);
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+
+        let foe = EntityId(42);
+        let mut g = crate::new_game(false);
+        let mut unit = sim::Unit::new(foe, 100, [0, 0, 0], true);
+        unit.hp = 0;
+        g.world.units.push(unit);
+        g.foe_records.insert(foe, "npc.made_up".into());
+        g.foe_toughness.insert(foe, 6);
+
+        let go_on = Arc::new(AtomicBool::new(false));
+        let held_up = go_on.clone();
+        let reading = viewer::loaders::pool().spawn(async move {
+            while !held_up.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            LootTables::from_names(["itm.loot.global.junk.npchumanoid.level_004"])
+        });
+        let mut app = App::new();
+        app.insert_resource(g)
+            .insert_resource(QuestIndex {
+                missions: Some(Missions::from_list(vec![])),
+                ..Default::default()
+            })
+            .insert_resource(CorpseLoot {
+                reading: Some(reading),
+                seed: 7,
+                ..Default::default()
+            })
+            .insert_resource(viewer::SharedInstall(install))
+            .insert_resource(viewer::SharedCatalog(Arc::new(catalog)))
+            .add_systems(Update, find_drops);
+        for _ in 0..3 {
+            app.update();
+            let loot = app.world().resource::<CorpseLoot>();
+            assert!(!loot.seen.contains(&foe));
+            assert!(!holds_anything(loot, foe));
+        }
+        go_on.store(true, Ordering::SeqCst);
+        let begun = Instant::now();
+        while !app.world().resource::<CorpseLoot>().seen.contains(&foe) {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+            app.update();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(holds_anything(app.world().resource::<CorpseLoot>(), foe));
+    }
+
+    #[test]
     fn a_corpse_keeps_its_loot_until_its_foe_comes_back() {
         let mut g = crate::new_game(false);
         let corpse = EntityId(42);
@@ -1289,7 +1383,7 @@ mod tests {
             "itm.loot.global.junk.npchumanoid.level_004",
         ]);
         let mut loot = CorpseLoot {
-            tables: Some(tables),
+            tables: Some(Arc::new(tables)),
             loot_mode: LootMode::FreeForAll,
             roll_threshold: RollThreshold::Premium,
             seed: 42,

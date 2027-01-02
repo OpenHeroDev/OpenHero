@@ -17,7 +17,6 @@
     SWTOR_MIN_RETURN_COLOR,
     SwtorPreparedFog,
     swtor_bloom_alpha,
-    swtor_eval_fog,
     swtor_fetch_directional_shadow_tiered,
     swtor_get_sun_mask,
     swtor_shadow_tier,
@@ -171,14 +170,7 @@ fn apply_swtor_terrain_lighting(
 
     // The distance fog, then the smallest colour, which is larger in light
     // than in shadow.
-    var fogged = lit_srgb;
-    if t6.y >= 0.5 {
-        var fog_val = fog.fog_val;
-        if !fog.fog_cached {
-            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2_row, fog.t3_row, fog.t4_row, fog.t5_row, t6);
-        }
-        fogged = mix(lit_srgb, fog_val.rgb, fog_val.w);
-    }
+    let fogged = mix(lit_srgb, fog.fog_val.rgb, fog.fog_val.w);
     let final_srgb = clamp(
         fogged + SWTOR_MIN_RETURN_COLOR * (1.5 * visible + 0.75),
         vec3<f32>(0.0),

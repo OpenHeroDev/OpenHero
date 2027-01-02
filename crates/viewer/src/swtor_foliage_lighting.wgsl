@@ -25,7 +25,6 @@
     swtor_bloom_alpha,
     swtor_emissive_bloom_strength,
     swtor_emissive_mask,
-    swtor_eval_fog,
     swtor_fetch_directional_shadow_single,
     swtor_fetch_directional_shadow_tiered,
     swtor_shadow_tier,
@@ -233,16 +232,9 @@ fn swtor_vegetation_lighting(
     }
 
     // The fog, and then the least colour the game ever shows.
-    var fogged = vec4<f32>(lit_srgb, 0.0);
-    if t6.y >= 0.5 {
-        var fog_val = fog.fog_val;
-        if !fog.fog_cached {
-            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2_row, fog.t3_row, fog.t4_row, fog.t5_row, t6);
-        }
-        fogged = vec4<f32>(mix(lit_srgb, fog_val.rgb, fog_val.w), fog_val.w);
-    }
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
+    let fogged = mix(lit_srgb, fog.fog_val.rgb, fog.fog_val.w);
+    let final_srgb = clamp(fogged + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+    let emissive_atten = clamp(1.4 - fog.fog_val.w, 0.0, 1.0);
     let final_linear = swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten);
     if leaf.high_quality {
         bloom = bloom + swtor_emissive_bloom_strength() * glow_mask;

@@ -1066,14 +1066,14 @@ pub fn generate_environment_map_light(
         let diffuse_handle = images.add(diffuse);
 
         // Create a placeholder for the specular map. It matches the input cubemap resolution.
-        let mut specular = Image::new_fill(
+        // OpenHero change: Bevy filled it with zeros here, and threw them away again below.
+        let mut specular = Image::new_uninit(
             Extent3d {
                 width: base_size,
                 height: base_size,
                 depth_or_array_layers: 6,
             },
             TextureDimension::D2,
-            &[0; 8],
             TextureFormat::Rgba16Float,
             RenderAssetUsages::all(),
         );
@@ -1083,9 +1083,8 @@ pub fn generate_environment_map_light(
             TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
         specular.texture_descriptor.mip_level_count = mip_count;
 
-        // When setting mip_level_count, we need to allocate appropriate data size
-        // For GPU-generated mipmaps, we can set data to None since the GPU will generate the data
-        specular.data = None;
+        // The GPU generates the data, so there is none here.
+        debug_assert!(specular.data.is_none());
 
         specular.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension: Some(TextureViewDimension::Cube),

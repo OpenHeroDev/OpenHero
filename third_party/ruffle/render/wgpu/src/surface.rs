@@ -160,6 +160,8 @@ impl Surface {
             region.height,
         ]);
 
+        let device = &descriptors.device;
+        chunk_buffers.parts.make_room(device, draw_encoder, 1);
         crate::utils::run_copy_pipeline_with_scissor(
             descriptors,
             self.format,
@@ -216,6 +218,10 @@ impl Surface {
         nearest_layer: LayerRef<'encoder>,
         texture_pool: &'encoder mut TexturePool,
     ) -> CommandTarget {
+        let device = &descriptors.device;
+        if matches!(render_target_mode, RenderTargetMode::FreshWithTexture(_)) {
+            chunk_buffers.parts.make_room(device, draw_encoder, 1);
+        }
         let target = CommandTarget::new_for_region(
             descriptors,
             texture_pool,
@@ -243,6 +249,7 @@ impl Surface {
         );
 
         // If nothing happened, ensure it's cleared so we don't operate on garbage data
+        chunk_buffers.parts.make_room(device, draw_encoder, 1);
         target.ensure_cleared(draw_encoder);
         target.resolve_if_stale(draw_encoder);
 
@@ -273,6 +280,13 @@ impl Surface {
                 target.unresolved_color_attachments()
             }
         };
+        // A blend reads its parent, which may have to be cleared or resolved first.
+        let passes = match chunk {
+            Chunk::Draw { .. } => 1,
+            Chunk::Blend { .. } => 2,
+        };
+        let device = &descriptors.device;
+        chunk_buffers.parts.make_room(device, draw_encoder, passes);
         match chunk {
             Chunk::Draw {
                 chunk,

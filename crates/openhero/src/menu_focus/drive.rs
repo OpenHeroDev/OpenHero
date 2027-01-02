@@ -316,7 +316,8 @@ impl MenuFocus {
             }
         }
         let start_up = f.pad.released.contains(&Role::Start);
-        match self.start.step(start_up, f.seconds) {
+        let hold_time = f.settings.hold_time;
+        match self.start.step(start_up, f.seconds, hold_time) {
             Some(StartPress::Tap) => out.close_all = true,
             Some(StartPress::Hold) => ring = true,
             None => {}
@@ -324,7 +325,8 @@ impl MenuFocus {
         if f.pad.ring.began {
             self.ring.begin(true);
         }
-        ring |= self.ring.step(f.pad.ring.ended, f.seconds).is_some();
+        let held = self.ring.step(f.pad.ring.ended, f.seconds, hold_time);
+        ring |= held.is_some();
         if ring {
             out.presses.push(self.press(MenuAct::Ring));
         }

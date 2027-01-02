@@ -29,6 +29,11 @@ impl DrawnFrames {
         self.count.load(Ordering::Relaxed)
     }
 
+    /// Counts one more complete frame.
+    pub fn add_one(&self) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The total draw call count observed in the most recent render frame.
     pub fn last_draw_calls(&self) -> u32 {
         self.last_draw_calls.load(Ordering::Relaxed)
@@ -80,7 +85,7 @@ fn count_drawn(
     transparent: Option<Res<ViewSortedRenderPhases<Transparent3d>>>,
 ) {
     if cache.waiting_pipelines().next().is_none() {
-        drawn.count.fetch_add(1, Ordering::Relaxed);
+        drawn.add_one();
     }
     let transparent_draws = transparent.map_or(0, |phases| {
         phases.values().map(|phase| phase.items.len()).sum()

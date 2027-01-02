@@ -62,6 +62,7 @@ use crate::vminterface::Instantiator;
 use async_channel::Sender;
 use enumset::EnumSet;
 use fnv::FnvHashSet;
+use gc_arena::arena::CollectionPhase;
 use gc_arena::lock::GcRefLock;
 use gc_arena::{Collect, DynamicRootSet, Mutation, Rootable};
 use ruffle_common::duration::FloatDuration;
@@ -371,6 +372,10 @@ pub struct Player {
 
     gc_arena: Rc<RefCell<GcArena>>,
 
+    /// How many cycles the garbage collector still runs for a cleanup.
+    /// (OpenHero patch.)
+    cleanup_cycles: u8,
+
     frame_rate: f64,
     forced_frame_rate: bool,
     actions_since_timeout_check: u32,
@@ -489,14 +494,56 @@ impl Player {
                 // SAFETY: The 'gc lifetime is generative, and can be soundly conflated with
                 // the lifetime of shorter borrows, as `&'gc T`s aren't `Collect` and cannot
                 // outlive the closure.
-                Some(unsafe {
+                let result = unsafe {
                     let root = &mut *(root.deref_mut() as *mut _);
                     let this = &mut *(self as *mut _);
                     f(mc, root, this)
-                })
+                };
+                // The garbage collector runs between two calls of this
+                // function, never inside one. (OpenHero patch.)
+                root.library.settle(mc);
+                Some(result)
             })
         });
         result.expect("arena already borrowed")
+    }
+
+    /// Lets the garbage collector do its share of work. Once enough movies
+    /// were loaded, it does all of its work over the next second or two: the
+    /// ones that windows left behind take much more memory than it knows of.
+    /// (OpenHero patch.)
+    fn collect_garbage(&mut self) {
+        /// In how many parts the work is done, about: a part for each update.
+        const PARTS: f64 = 40.0;
+        /// The least work of a part, in objects.
+        const LEAST: f64 = 10_000.0;
+
+        if self.cleanup_cycles == 0
+            && self.enter_arena_mut(|_, root, _| root.library.begin_cleanup())
+        {
+            // What went out of use after a cycle began is freed by the next.
+            let running = self.gc_arena.borrow().collection_phase() != CollectionPhase::Sleeping;
+            self.cleanup_cycles = if running { 2 } else { 1 };
+        }
+        let mut arena = self.gc_arena.borrow_mut();
+        if self.cleanup_cycles == 0 {
+            arena.collect_debt();
+            return;
+        }
+        let metrics = arena.metrics();
+        let objects = metrics.total_gc_count() as f64;
+        // The debt only reads right while it is above 0.
+        metrics.adjust_debt(2.0 * objects + LEAST);
+        metrics.adjust_debt((objects / PARTS).max(LEAST) - metrics.allocation_debt());
+        arena.cycle_debt();
+        if arena.collection_phase() != CollectionPhase::Sleeping {
+            return;
+        }
+        drop(arena);
+        self.cleanup_cycles -= 1;
+        if self.cleanup_cycles == 0 {
+            self.enter_arena_mut(|_, root, _| root.library.cleaned_up());
+        }
     }
 
     /// Fetch the root movie.
@@ -2629,7 +2676,7 @@ impl Player {
         self.update_mouse_state(EnumSet::empty(), false, &mut false);
 
         // GC
-        self.gc_arena.borrow_mut().collect_debt();
+        self.collect_garbage();
 
         rval
     }
@@ -3405,6 +3452,7 @@ impl PlayerBuilder {
                         self.fs_command_provider,
                     )
                 }))),
+                cleanup_cycles: 0,
             })
         });
 

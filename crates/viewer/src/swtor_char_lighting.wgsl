@@ -16,6 +16,7 @@
     shadow_sampling,
     shadows,
     spot_shadow,
+    utils::one_at_a_time,
 }
 #import viewer::swtor_lighting::{swtor_clip_fog_distance, swtor_is_preview}
 #import bevy_render::maths::orthonormalize
@@ -128,55 +129,34 @@ const SWTOR_SURFACE_HEIGHTMAP: u32 = SWTOR_LIGHT_FLAG_DO_HEIGHTMAPS;
 const SWTOR_SURFACE_SPEED_TREE: u32 = SWTOR_LIGHT_FLAG_DO_SPEED_TREE;
 const SWTOR_SURFACE_WATER: u32 = SWTOR_LIGHT_FLAG_DO_WATER;
 
-/// Floating-point room, fog, cloud, shadow, and CSS/cinematic lighting
-/// parameters uploaded via `@binding(120)` (`SwtorLightingUniform`).
-struct SwtorLightingUniform {
-    room_params: vec4<f32>,
-    diffuse_tint: vec4<f32>,
-    room_light: vec4<f32>,
-    flags_and_sky_boost: vec4<f32>,
-    fog_near_min: vec4<f32>,
-    fog_far_max: vec4<f32>,
-    fog_sky: vec4<f32>,
-    fog_distances: vec4<f32>,
-    css_key_dir: vec4<f32>,
-    css_key_color: vec4<f32>,
-    css_ambient_dir: vec4<f32>,
-    css_ambient_color: vec4<f32>,
-    char_light_dir: vec4<f32>,
-    shadow_override: vec4<f32>,
-    cloud_offset: vec4<f32>,
-    cloud_params: vec4<f32>,
-    cloud_flags: vec4<f32>,
-    bloom_params: vec4<f32>,
-}
+// A room's fog, clouds, shadows and cutscene lights come as a texture with one
+// texel for each field (`SwtorLightingUniform::texels` on the host side, in
+// this order). A shader reads a field where it needs it. All 76 numbers at once
+// would stay in the graphics chip's registers up to the end of the shader, and
+// it could then work on fewer pixels at a time.
+const ROOM_PARAMS: i32 = 0;
+const ROOM_DIFFUSE_TINT: i32 = 1;
+const ROOM_LIGHT: i32 = 2;
+const ROOM_FLAGS_AND_SKY_BOOST: i32 = 3;
+const ROOM_FOG_NEAR_MIN: i32 = 4;
+const ROOM_FOG_FAR_MAX: i32 = 5;
+const ROOM_FOG_SKY: i32 = 6;
+const ROOM_FOG_DISTANCES: i32 = 7;
+const ROOM_CSS_KEY_DIR: i32 = 8;
+const ROOM_CSS_KEY_COLOR: i32 = 9;
+const ROOM_CSS_AMBIENT_DIR: i32 = 10;
+const ROOM_CSS_AMBIENT_COLOR: i32 = 11;
+const ROOM_CHAR_LIGHT_DIR: i32 = 12;
+const ROOM_SHADOW_OVERRIDE: i32 = 13;
+const ROOM_CLOUD_OFFSET: i32 = 14;
+const ROOM_CLOUD_PARAMS: i32 = 15;
+const ROOM_CLOUD_FLAGS: i32 = 16;
+const ROOM_BLOOM_PARAMS: i32 = 17;
+const ROOM_CLOUD_SPEED: i32 = 18;
 
-/// Reads a room's [`SwtorLightingUniform`], a texel a field
-/// (`SwtorLightingUniform::texels` on the host side).
-fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
-    let diffuse_tint = tex_load(texels, vec2<i32>(1, 0));
-    // The fourth number is one more than the room's number.
-    swtor_surface_room = u32(max(diffuse_tint.w - 0.5, 0.0));
-    return SwtorLightingUniform(
-        tex_load(texels, vec2<i32>(0, 0)),
-        diffuse_tint,
-        tex_load(texels, vec2<i32>(2, 0)),
-        tex_load(texels, vec2<i32>(3, 0)),
-        tex_load(texels, vec2<i32>(4, 0)),
-        tex_load(texels, vec2<i32>(5, 0)),
-        tex_load(texels, vec2<i32>(6, 0)),
-        tex_load(texels, vec2<i32>(7, 0)),
-        tex_load(texels, vec2<i32>(8, 0)),
-        tex_load(texels, vec2<i32>(9, 0)),
-        tex_load(texels, vec2<i32>(10, 0)),
-        tex_load(texels, vec2<i32>(11, 0)),
-        tex_load(texels, vec2<i32>(12, 0)),
-        tex_load(texels, vec2<i32>(13, 0)),
-        tex_load(texels, vec2<i32>(14, 0)),
-        tex_load(texels, vec2<i32>(15, 0)),
-        tex_load(texels, vec2<i32>(16, 0)),
-        tex_load(texels, vec2<i32>(17, 0)),
-    );
+/// Reads one field of a room's numbers.
+fn swtor_room_field(lighting: SwtorTexture, field: i32) -> vec4<f32> {
+    return tex_load(lighting, vec2<i32>(field, 0));
 }
 
 /// The number of the room the shaded surface belongs to, or 0 when it belongs
@@ -185,11 +165,18 @@ fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
 var<private> swtor_surface_room: u32 = 0u;
 
 /// Reads a world surface's room number from its room's ramp. World shaders
-/// call this before their lamp loop. Characters get the number from
-/// [`swtor_read_lighting`].
+/// call this before their lamp loop. Characters call
+/// [`swtor_set_character_room`].
 fn swtor_set_surface_room(ramp_tex: SwtorTexture) {
     let number = tex_load(ramp_tex, vec2<i32>(8, 3));
     swtor_surface_room = u32(number.x * 255.0 + 0.5) + u32(number.y * 255.0 + 0.5) * 256u;
+}
+
+/// Reads a character's room number from the room's lighting. The fourth number
+/// beside the tint is one more than the room's number.
+fn swtor_set_character_room(lighting: SwtorTexture) {
+    let number = swtor_room_field(lighting, ROOM_DIFFUSE_TINT).w;
+    swtor_surface_room = u32(max(number - 0.5, 0.0));
 }
 
 /// One active SWTOR local light.
@@ -208,160 +195,129 @@ struct GpuSwtorLocalLight {
 // The lights in use come as a texture (`GpuSwtorLocalLights`), which
 // many materials can share in one bind group: a light a column, a field a
 // row (`0..8`), row `9` holds `(count, grid_origin_x, grid_origin_z, inv_xz_cell_size)`
-// at `(0, 9)`, `(grid_origin_y, inv_y_cell_size, inv_y_band_size, 0.0)` at `(1, 9)`,
-// and 24-bit Y-band bitmasks at `(2..258, 9)` (`4` lights per texel), and rows
+// at `(0, 9)` and `(grid_origin_y, inv_y_cell_size, 0.0, 0.0)` at `(1, 9)`, and rows
 // `10..17` hold a 16x16x4 3D spatial light grid (`x = (cy * 16 + cz) * 16 + cx`).
+// Rows `18` and `19` hold the lowest and the highest corner of each light's box,
+// two texels side by side for each light.
+//
+// On most graphics cards the same numbers also come in a buffer of the view
+// (`lamp_buffer.rs`), one row after the other. An AMD chip reads and keeps a
+// number from a buffer only once for 64 pixels, if all of them read the same
+// place. So a lamp loop goes through its cells one at a time (`one_at_a_time`),
+// and the place of what it reads of a light does not depend on the pixel.
+const LIGHT_COLUMNS: u32 = 1024u;
+const LIGHT_POS_RANGE: u32 = 0u;
+const LIGHT_COLOR_INTENSITY: u32 = LIGHT_COLUMNS;
+const LIGHT_DIR_COS_OUTER: u32 = 2u * LIGHT_COLUMNS;
+const LIGHT_PROJ_RIGHT_COS_INNER: u32 = 3u * LIGHT_COLUMNS;
+const LIGHT_PROJ_UP_TAN_OUTER: u32 = 4u * LIGHT_COLUMNS;
+const LIGHT_GOBO_UV_RECT: u32 = 5u * LIGHT_COLUMNS;
+const LIGHT_MAP_AND_SHADOW: u32 = 6u * LIGHT_COLUMNS;
+const LIGHT_EXTENTS_REAR: u32 = 7u * LIGHT_COLUMNS;
+const LIGHT_FLAGS: u32 = 8u * LIGHT_COLUMNS;
+const LIGHT_GRID_HEADER: u32 = 9u * LIGHT_COLUMNS;
+const LIGHT_GRID: u32 = 10u * LIGHT_COLUMNS;
+const LIGHT_BOXES: u32 = 18u * LIGHT_COLUMNS;
 
-/// Spatial light grid lookup result for one fragment position.
-/// `cell_idx >= 0`: 3D grid cell index (`0..1023`), `count` in `0..62`.
-/// `cell_idx == -1`: outside active light bounds (`count == 0`).
-struct SwtorLightCell {
-    cell_idx: i32,
-    count: u32,
+/// How many lights a cell of the grid lists at most.
+const LIGHTS_PER_CELL: u32 = 62u;
+
+/// The cell of a place that no light reaches ([`swtor_light_cell`]).
+const NO_LIGHT_CELL: u32 = 0xFFFFFFFFu;
+
+/// Reads the four numbers at `place` in the light list, which counts its texels
+/// row by row.
+fn swtor_light_numbers(lights: SwtorTexture, place: u32) -> vec4<f32> {
+#ifdef SURFACE_LAMPS_ARE_USABLE
+    return view_bindings::surface_lamps[place];
+#else
+    return tex_load(lights, vec2<i32>(vec2<u32>(place % LIGHT_COLUMNS, place / LIGHT_COLUMNS)));
+#endif
 }
 
-var<private> swtor_y_band_ready: bool = false;
-var<private> swtor_y_band_active: bool = false;
-var<private> swtor_y_band_val: i32 = -1;
+/// How far this pixel moves its samples of every lamp's shadow map.
+/// [`swtor_light_cell`] works it out once for all lamps.
+var<private> swtor_lamp_jitter: vec2<f32> = vec2<f32>(0.0);
 
-/// Looks up the 16x16x4 3D spatial light cell covering `world_position`.
-fn swtor_light_cell(lights: SwtorTexture, world_position: vec3<f32>) -> SwtorLightCell {
-    let header = tex_load(lights, vec2<i32>(0, 9));
-    let total = u32(header.x);
-    if total == 0u {
-        return SwtorLightCell(-1, 0u);
+/// The cell of the 16x16x4 light grid that `world_position` is in, or
+/// [`NO_LIGHT_CELL`] where no light reaches.
+fn swtor_light_cell(
+    lights: SwtorTexture,
+    world_position: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> u32 {
+    let header = swtor_light_numbers(lights, LIGHT_GRID_HEADER);
+    let heights = swtor_light_numbers(lights, LIGHT_GRID_HEADER + 1u);
+    if header.x < 1.0 || header.w <= 0.0 || heights.y <= 0.0 {
+        return NO_LIGHT_CELL;
     }
-    let inv_xz = header.w;
-    if inv_xz <= 0.0 {
-        return SwtorLightCell(-1, 0u);
+    let cell = vec3<i32>(floor(vec3<f32>(
+        (world_position.x - header.y) * header.w,
+        (world_position.y - heights.x) * heights.y,
+        (world_position.z - header.z) * header.w,
+    )));
+    if any(cell < vec3<i32>(0)) || any(cell >= vec3<i32>(16, 4, 16)) {
+        return NO_LIGHT_CELL;
     }
-    let cx = i32(floor((world_position.x - header.y) * inv_xz));
-    let cz = i32(floor((world_position.z - header.z) * inv_xz));
-    if cx < 0 || cx >= 16 || cz < 0 || cz >= 16 {
-        return SwtorLightCell(-1, 0u);
-    }
-    let y_header = tex_load(lights, vec2<i32>(1, 9));
-    let inv_y = y_header.y;
-    if inv_y <= 0.0 {
-        return SwtorLightCell(-1, 0u);
-    }
-    let cy = i32(floor((world_position.y - y_header.x) * inv_y));
-    if cy < 0 || cy >= 4 {
-        return SwtorLightCell(-1, 0u);
-    }
-    swtor_y_band_ready = true;
-    swtor_y_band_active = y_header.z > 0.0;
-    swtor_y_band_val = select(-1, i32(floor((world_position.y - y_header.x) * y_header.z)), swtor_y_band_active);
-    let cell_idx = (cy * 16 + cz) * 16 + cx;
-    let cell_count_f = tex_load(lights, vec2<i32>(cell_idx, 10)).x;
-    return SwtorLightCell(cell_idx, min(u32(cell_count_f), 62u));
+    swtor_lamp_jitter = swtor_lamp_shadow_jitter(frag_coord_xy);
+    return u32((cell.y * 16 + cell.z) * 16 + cell.x);
 }
 
-/// Returns the `slot`-th light index in `cell` (`0 <= slot < cell.count`).
-fn swtor_light_cell_index(lights: SwtorTexture, cell: SwtorLightCell, slot: u32) -> u32 {
-    if cell.cell_idx < 0 {
-        return slot;
+/// How many lights the cell `cell` of the grid lists.
+fn swtor_cell_count(lights: SwtorTexture, cell: u32) -> u32 {
+    if cell == NO_LIGHT_CELL {
+        return 0u;
     }
-    var pair_f: f32 = 0.0;
-    if slot < 6u {
-        let row0 = tex_load(lights, vec2<i32>(cell.cell_idx, 10));
-        let pair_idx = slot >> 1u;
-        pair_f = select(select(row0.y, row0.z, pair_idx == 1u), row0.w, pair_idx == 2u);
-    } else {
-        let rem = slot - 6u;
-        let row_y = 11 + i32(rem >> 3u);
-        let row = tex_load(lights, vec2<i32>(cell.cell_idx, row_y));
-        let pair_idx = (rem >> 1u) & 3u;
-        if pair_idx == 0u {
-            pair_f = row.x;
-        } else if pair_idx == 1u {
-            pair_f = row.y;
-        } else if pair_idx == 2u {
-            pair_f = row.z;
-        } else {
-            pair_f = row.w;
-        }
-    }
-    let packed = u32(pair_f);
-    return select(packed & 2047u, (packed >> 11u) & 2047u, (slot & 1u) != 0u);
+    return min(u32(swtor_light_numbers(lights, LIGHT_GRID + cell).x), LIGHTS_PER_CELL);
 }
 
-/// What [`swtor_listed_light_near`] read of a light, kept so that
-/// [`swtor_listed_light`] loads only the rows that are left.
-struct SwtorListedLightNear {
-    reaches: bool,
-    index: i32,
-    pos_range: vec4<f32>,
-    extents_rear: vec4<f32>,
-    flags: vec4<f32>,
+/// The number of the `slot`-th light in the cell `cell` (`slot` is below
+/// [`swtor_cell_count`]). The cell's first number is the count. Each number
+/// after it holds two lights.
+fn swtor_cell_light(lights: SwtorTexture, cell: u32, slot: u32) -> u32 {
+    let at = 1u + (slot >> 1u);
+    let pairs = swtor_light_numbers(lights, LIGHT_GRID + (at >> 2u) * LIGHT_COLUMNS + cell);
+    return (u32(pairs[at & 3u]) >> (11u * (slot & 1u))) & 2047u;
 }
 
-/// Fast pre-check combining the 24-bit Y-band bitmask (row 9), the per-surface
-/// flag bit (row 8), and the bounding-sphere reach test (rows 0 and 7) before
-/// loading the remaining light rows.
-fn swtor_listed_light_near(
+/// Whether the light `index` can light the surface at `world_position`. It looks
+/// at what the light is for, at the room it is restricted to, and at the box
+/// that holds every point it reaches.
+fn swtor_listed_light_reaches(
     lights: SwtorTexture,
     index: u32,
     world_position: vec3<f32>,
     surface_bit: u32,
-) -> SwtorListedLightNear {
-    var near: SwtorListedLightNear;
-    near.index = i32(index);
-    var band_active = swtor_y_band_active;
-    var by = swtor_y_band_val;
-    if !swtor_y_band_ready {
-        let y_header = tex_load(lights, vec2<i32>(1, 9));
-        band_active = y_header.z > 0.0;
-        if band_active {
-            by = i32(floor((world_position.y - y_header.x) * y_header.z));
-        }
-    }
-    if band_active {
-        if by < 0 || by >= 24 {
-            return near;
-        }
-        let mask_tex = tex_load(lights, vec2<i32>(2 + (near.index >> 2), 9));
-        let mask_u = u32(mask_tex[u32(near.index) & 3u]);
-        if (mask_u & (1u << u32(by))) == 0u {
-            return near;
-        }
-    }
-    near.flags = tex_load(lights, vec2<i32>(near.index, 8));
-    if (u32(near.flags.y) & surface_bit) == 0u {
-        return near;
+) -> bool {
+    let flags = swtor_light_numbers(lights, LIGHT_FLAGS + index);
+    if (u32(flags.y) & surface_bit) == 0u {
+        return false;
     }
     // The first number holds the light's type in its low three bits. Above
     // them is the room the light is restricted to, or 0 for no restriction.
-    let type_and_room = u32(near.flags.x);
-    let light_room = type_and_room >> 3u;
+    let light_room = u32(flags.x) >> 3u;
     if light_room != 0u && swtor_surface_room != 0u && light_room != swtor_surface_room {
-        return near;
+        return false;
     }
-    near.flags.x = f32(type_and_room & 7u);
-    near.pos_range = tex_load(lights, vec2<i32>(near.index, 0));
-    near.extents_rear = tex_load(lights, vec2<i32>(near.index, 7));
-    var light: GpuSwtorLocalLight;
-    light.pos_range = near.pos_range;
-    light.extents_rear = near.extents_rear;
-    near.reaches = swtor_local_light_reaches(light, world_position);
-    return near;
+    let lowest = swtor_light_numbers(lights, LIGHT_BOXES + 2u * index).xyz;
+    let highest = swtor_light_numbers(lights, LIGHT_BOXES + 2u * index + 1u).xyz;
+    return all(world_position >= lowest) && all(world_position <= highest);
 }
 
-/// The whole of a light [`swtor_listed_light_near`] found to reach.
-fn swtor_listed_light(lights: SwtorTexture, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
-    let x = near.index;
-    let flags = near.flags;
+/// The whole of the light `index`.
+fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
+    let flags = swtor_light_numbers(lights, LIGHT_FLAGS + index);
     let shadow_idx = select(0xFFFFFFFFu, u32(flags.w), flags.w >= 0.0);
     return GpuSwtorLocalLight(
-        near.pos_range,
-        tex_load(lights, vec2<i32>(x, 1)),
-        tex_load(lights, vec2<i32>(x, 2)),
-        tex_load(lights, vec2<i32>(x, 3)),
-        tex_load(lights, vec2<i32>(x, 4)),
-        tex_load(lights, vec2<i32>(x, 5)),
-        tex_load(lights, vec2<i32>(x, 6)),
-        near.extents_rear,
-        vec4<u32>(u32(flags.x), u32(flags.y), u32(flags.z), shadow_idx),
+        swtor_light_numbers(lights, LIGHT_POS_RANGE + index),
+        swtor_light_numbers(lights, LIGHT_COLOR_INTENSITY + index),
+        swtor_light_numbers(lights, LIGHT_DIR_COS_OUTER + index),
+        swtor_light_numbers(lights, LIGHT_PROJ_RIGHT_COS_INNER + index),
+        swtor_light_numbers(lights, LIGHT_PROJ_UP_TAN_OUTER + index),
+        swtor_light_numbers(lights, LIGHT_GOBO_UV_RECT + index),
+        swtor_light_numbers(lights, LIGHT_MAP_AND_SHADOW + index),
+        swtor_light_numbers(lights, LIGHT_EXTENTS_REAR + index),
+        vec4<u32>(u32(flags.x) & 7u, u32(flags.y), u32(flags.z), shadow_idx),
     );
 }
 
@@ -375,7 +331,7 @@ fn swtor_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 /// scrolling cloud shadows are disabled for the room, and in the `MINSPEC`
 /// tier, whose shaders do not sample them.
 fn swtor_sample_cloud_shadow(
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     world_pos: vec3<f32>,
     cloud_tex: SwtorTexture,
     cloud_samp: SwtorSampler,
@@ -384,17 +340,20 @@ fn swtor_sample_cloud_shadow(
 #ifdef MINSPEC
     return 1.0;
 #else
-    if lighting.cloud_flags.x < 0.5 || swtor_preview_view() {
+    if swtor_room_field(lighting, ROOM_CLOUD_FLAGS).x < 0.5 || swtor_preview_view() {
         return 1.0;
     }
-    let uv_cloud = fract((world_pos.xz * lighting.cloud_params.x + lighting.cloud_offset.xy) * 0.0625) * 16.0;
-    let uv_mask = fract((world_pos.xz * lighting.cloud_params.y + lighting.cloud_offset.zw) * 0.0625) * 16.0;
+    let offset = swtor_room_field(lighting, ROOM_CLOUD_OFFSET)
+        + swtor_room_field(lighting, ROOM_CLOUD_SPEED) * view_bindings::globals.time;
+    let params = swtor_room_field(lighting, ROOM_CLOUD_PARAMS);
+    let uv_cloud = fract((world_pos.xz * params.x + offset.xy) * 0.0625) * 16.0;
+    let uv_mask = fract((world_pos.xz * params.y + offset.zw) * 0.0625) * 16.0;
     let cloud_rgba = tex_level(cloud_tex, cloud_samp, uv_cloud, 0.0);
     var mask_w = tex_level(cloud_mask_tex, cloud_samp, uv_mask, 0.0) + vec4<f32>(0.00392157);
     mask_w = mask_w * mask_w;
     mask_w = mask_w / max(dot(mask_w, vec4<f32>(1.0)), 1e-5);
     let blended = dot(cloud_rgba, mask_w);
-    return clamp(lighting.cloud_params.z * blended + lighting.cloud_params.w, 0.0, 1.0);
+    return clamp(params.z * blended + params.w, 0.0, 1.0);
 #endif
 }
 
@@ -626,35 +585,43 @@ fn swtor_sample_ramp(
     return tex_level(ramp_tex, ramp_samp, vec2<f32>(u, v), 0.0).rgb;
 }
 
-/// Reads room lighting parameters from `SwtorLightingUniform`.
-fn swtor_read_room_params(lighting: SwtorLightingUniform) -> vec4<f32> {
+/// Reads the room's lighting parameters.
+fn swtor_read_room_params(lighting: SwtorTexture) -> vec4<f32> {
+    let params = swtor_room_field(lighting, ROOM_PARAMS);
     if swtor_preview_view() {
         // The preview's own rig: the key light's colour, full diffuse.
-        return vec4<f32>(lighting.room_params.x, lighting.room_params.y, 1.0, 0.0);
+        return vec4<f32>(params.x, params.y, 1.0, 0.0);
     }
-    return lighting.room_params;
+    return params;
 }
 
-/// Reads the room's primary diffuse light tint from `SwtorLightingUniform`.
-fn swtor_read_diffuse_tint(lighting: SwtorLightingUniform) -> vec3<f32> {
-    return max(lighting.diffuse_tint.rgb, vec3<f32>(0.05));
+/// Reads the room's primary diffuse light tint.
+fn swtor_read_diffuse_tint(lighting: SwtorTexture) -> vec3<f32> {
+    return max(swtor_room_field(lighting, ROOM_DIFFUSE_TINT).rgb, vec3<f32>(0.05));
+}
+
+/// Reads the bloom of glowing parts (`x`), and from which brightness a
+/// highlight blooms (`z`) and how strongly (`w`).
+fn swtor_read_bloom_params(lighting: SwtorTexture) -> vec4<f32> {
+    return swtor_room_field(lighting, ROOM_BLOOM_PARAMS);
 }
 
 /// Resolves the per-room primary light direction (`xyz`) and `SampleShadows`
-/// flag (`w` > 0.5) from `SwtorLightingUniform` for world geometry.
+/// flag (`w` > 0.5) for world geometry.
 fn swtor_resolve_room_light(
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     fallback_dir: vec3<f32>,
     global_casts_shadows: bool,
 ) -> vec4<f32> {
     var sample_shadows = select(0.0, 1.0, global_casts_shadows);
     var dir = fallback_dir;
-    if lighting.flags_and_sky_boost.x > 0.5 {
-        let room_shadows = lighting.room_light.w > 0.5;
+    if swtor_room_field(lighting, ROOM_FLAGS_AND_SKY_BOOST).x > 0.5 {
+        let room_light = swtor_room_field(lighting, ROOM_LIGHT);
+        let room_shadows = room_light.w > 0.5;
         if room_shadows {
             sample_shadows = select(0.0, 1.0, global_casts_shadows);
         } else {
-            let raw_dir = lighting.room_light.xyz;
+            let raw_dir = room_light.xyz;
             let len_sq = dot(raw_dir, raw_dir);
             dir = select(vec3<f32>(0.0, 1.0, 0.0), raw_dir * inverseSqrt(len_sq), len_sq > 1e-4);
             sample_shadows = 0.0;
@@ -667,7 +634,7 @@ fn swtor_resolve_room_light(
 /// for character shaders, honoring `CinematicShadowForceOff`,
 /// `CinematicShadowForceUseDirectionalOff`, and `CinematicShadowForceInGameLighting`.
 fn swtor_resolve_character_light(
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     fallback_dir: vec3<f32>,
     global_casts_shadows: bool,
 ) -> vec4<f32> {
@@ -678,14 +645,16 @@ fn swtor_resolve_character_light(
     let base = swtor_resolve_room_light(lighting, fallback_dir, global_casts_shadows);
     var dir = base.xyz;
     var sample_shadows = base.w;
-    let force_use_dir_off = lighting.shadow_override.z > 0.5;
-    let force_in_game = lighting.shadow_override.w > 0.5;
-    if !force_use_dir_off && !force_in_game && lighting.char_light_dir.w > 0.5 {
-        let raw_cd = lighting.char_light_dir.xyz;
+    let shadow_override = swtor_room_field(lighting, ROOM_SHADOW_OVERRIDE);
+    let char_light_dir = swtor_room_field(lighting, ROOM_CHAR_LIGHT_DIR);
+    let force_use_dir_off = shadow_override.z > 0.5;
+    let force_in_game = shadow_override.w > 0.5;
+    if !force_use_dir_off && !force_in_game && char_light_dir.w > 0.5 {
+        let raw_cd = char_light_dir.xyz;
         let cd_len_sq = dot(raw_cd, raw_cd);
         dir = select(dir, raw_cd * inverseSqrt(cd_len_sq), cd_len_sq > 1e-4);
     }
-    let override_mode = lighting.shadow_override.x;
+    let override_mode = shadow_override.x;
     if override_mode < -0.5 {
         sample_shadows = 0.0;
     } else if override_mode > 0.5 {
@@ -705,18 +674,25 @@ struct SwtorCssLight {
 /// and `cssAmbient*`), honoring `CinematicShadowForceAmbientOff` and
 /// `CinematicShadowForceInGameLighting`.
 fn swtor_eval_css_lighting(
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     N: vec3<f32>,
     wrapped: bool,
 ) -> SwtorCssLight {
-    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 || swtor_preview_view() {
+    let css_key_dir = swtor_room_field(lighting, ROOM_CSS_KEY_DIR);
+    if css_key_dir.w <= 0.5 || swtor_preview_view() {
         return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
-    let k_raw = lighting.css_key_dir.xyz;
+    let shadow_override = swtor_room_field(lighting, ROOM_SHADOW_OVERRIDE);
+    if shadow_override.w > 0.5 {
+        return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let css_key_color = swtor_room_field(lighting, ROOM_CSS_KEY_COLOR);
+    let css_ambient_color = swtor_room_field(lighting, ROOM_CSS_AMBIENT_COLOR);
+    let k_raw = css_key_dir.xyz;
     let k_len_sq = dot(k_raw, k_raw);
     let kd = select(vec3<f32>(0.0, 1.0, 0.0), k_raw * inverseSqrt(k_len_sq), k_len_sq > 1e-4);
 
-    let a_raw = lighting.css_ambient_dir.xyz;
+    let a_raw = swtor_room_field(lighting, ROOM_CSS_AMBIENT_DIR).xyz;
     let a_len_sq = dot(a_raw, a_raw);
     let ad = select(vec3<f32>(0.0, 1.0, 0.0), a_raw * inverseSqrt(a_len_sq), a_len_sq > 1e-4);
 
@@ -732,12 +708,12 @@ fn swtor_eval_css_lighting(
         clamp(mix(ndota, ndota * 0.5 + 0.5, 0.25), 0.0, 1.0),
         wrapped,
     );
-    let force_amb_off = lighting.shadow_override.y > 0.5;
-    let amb_rgb = select(lighting.css_ambient_color.rgb * a_dot, vec3<f32>(0.0), force_amb_off);
+    let force_amb_off = shadow_override.y > 0.5;
+    let amb_rgb = select(css_ambient_color.rgb * a_dot, vec3<f32>(0.0), force_amb_off);
     return SwtorCssLight(
         true,
-        lighting.css_ambient_color.w,
-        lighting.css_key_color.rgb * k_dot,
+        css_ambient_color.w,
+        css_key_color.rgb * k_dot,
         amb_rgb,
     );
 }
@@ -746,19 +722,26 @@ fn swtor_eval_css_lighting(
 /// metallic sheen modulation on both `cssAmbientDirection` and
 /// `cssKeyLightDirection`.
 fn swtor_eval_garment_css_lighting(
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     N: vec3<f32>,
     V: vec3<f32>,
     metal_eff: f32,
 ) -> SwtorCssLight {
-    if lighting.css_key_dir.w <= 0.5 || lighting.shadow_override.w > 0.5 || swtor_preview_view() {
+    let css_key_dir = swtor_room_field(lighting, ROOM_CSS_KEY_DIR);
+    if css_key_dir.w <= 0.5 || swtor_preview_view() {
         return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
-    let k_raw = lighting.css_key_dir.xyz;
+    let shadow_override = swtor_room_field(lighting, ROOM_SHADOW_OVERRIDE);
+    if shadow_override.w > 0.5 {
+        return SwtorCssLight(false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let css_key_color = swtor_room_field(lighting, ROOM_CSS_KEY_COLOR);
+    let css_ambient_color = swtor_room_field(lighting, ROOM_CSS_AMBIENT_COLOR);
+    let k_raw = css_key_dir.xyz;
     let k_len_sq = dot(k_raw, k_raw);
     let kd = select(vec3<f32>(0.0, 1.0, 0.0), k_raw * inverseSqrt(k_len_sq), k_len_sq > 1e-4);
 
-    let a_raw = lighting.css_ambient_dir.xyz;
+    let a_raw = swtor_room_field(lighting, ROOM_CSS_AMBIENT_DIR).xyz;
     let a_len_sq = dot(a_raw, a_raw);
     let ad = select(vec3<f32>(0.0, 1.0, 0.0), a_raw * inverseSqrt(a_len_sq), a_len_sq > 1e-4);
 
@@ -784,16 +767,16 @@ fn swtor_eval_garment_css_lighting(
     let diff_key = clamp(mix(ndotk, s_key, sheen_blend), 0.0, 1.0);
     let boost_key = mix(1.0, s_key * 0.5 + 0.5, metal_cubed);
 
-    let force_amb_off = lighting.shadow_override.y > 0.5;
+    let force_amb_off = shadow_override.y > 0.5;
     let amb_rgb = select(
-        lighting.css_ambient_color.rgb * (diff_amb * boost_amb),
+        css_ambient_color.rgb * (diff_amb * boost_amb),
         vec3<f32>(0.0),
         force_amb_off,
     );
     return SwtorCssLight(
         true,
-        lighting.css_ambient_color.w,
-        lighting.css_key_color.rgb * (diff_key * boost_key),
+        css_ambient_color.w,
+        css_key_color.rgb * (diff_key * boost_key),
         amb_rgb,
     );
 }
@@ -836,7 +819,7 @@ fn swtor_sample_cascade_pcf7(
     world_position: vec4<f32>,
     world_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
-    lighting: SwtorLightingUniform,
+    dither: vec3<f32>,
     disable_self_shadowing: bool,
     shadow_id: u32,
 ) -> f32 {
@@ -855,11 +838,11 @@ fn swtor_sample_cascade_pcf7(
     }
 
     let array_index = i32((*light).depth_texture_base_index + cascade_index);
-    let dither_mult = clamp(lighting.cloud_flags.y, 0.05, 4.0);
+    let dither_mult = clamp(dither.x, 0.05, 4.0);
     let rot = swtor_shadow_dither_xy(
         frag_coord_xy,
-        lighting.cloud_flags.z,
-        lighting.cloud_flags.w,
+        dither.y,
+        dither.z,
         dither_mult,
     );
 
@@ -897,7 +880,7 @@ fn swtor_sample_cascade_pcf3(
     world_position: vec4<f32>,
     world_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
-    lighting: SwtorLightingUniform,
+    dither: vec3<f32>,
     disable_self_shadowing: bool,
     shadow_id: u32,
 ) -> f32 {
@@ -916,11 +899,11 @@ fn swtor_sample_cascade_pcf3(
     }
 
     let array_index = i32((*light).depth_texture_base_index + cascade_index);
-    let dither_mult = clamp(lighting.cloud_flags.y, 0.05, 4.0);
+    let dither_mult = clamp(dither.x, 0.05, 4.0);
     let rot = swtor_shadow_dither_xy(
         frag_coord_xy,
-        lighting.cloud_flags.z,
-        lighting.cloud_flags.w,
+        dither.y,
+        dither.z,
         dither_mult,
     );
 
@@ -1002,7 +985,7 @@ fn swtor_sample_cascade_by_tier(
     world_position: vec4<f32>,
     world_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
-    lighting: SwtorLightingUniform,
+    dither: vec3<f32>,
     disable_self_shadowing: bool,
     shadow_id: u32,
     quality_tier: u32,
@@ -1024,13 +1007,13 @@ fn swtor_sample_cascade_by_tier(
     if cascade_index == 0u || (cascade_index == 1u && quality >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
-            lighting, disable_self_shadowing, shadow_id,
+            dither, disable_self_shadowing, shadow_id,
         );
     }
     if (cascade_index == 1u && quality >= 1u) || (cascade_index >= 2u && quality >= 2u) {
         return swtor_sample_cascade_pcf3(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
-            lighting, disable_self_shadowing, shadow_id,
+            dither, disable_self_shadowing, shadow_id,
         );
     }
     return swtor_sample_cascade_pcf1(
@@ -1049,7 +1032,29 @@ fn swtor_fetch_directional_shadow_ex(
     world_normal: vec3<f32>,
     view_z: f32,
     frag_coord_xy: vec2<f32>,
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
+    disable_self_shadowing: bool,
+    shadow_id: u32,
+) -> f32 {
+    return swtor_fetch_directional_shadow_with(
+        light_id, world_position, world_normal, view_z, frag_coord_xy,
+        swtor_room_field(lighting, ROOM_CLOUD_FLAGS).yzw,
+        swtor_room_field(lighting, ROOM_FOG_SKY).w,
+        disable_self_shadowing, shadow_id,
+    );
+}
+
+/// [`swtor_fetch_directional_shadow_ex`] with the room's numbers already read:
+/// `dither` is the size of the blur and its two offsets, and `tier` the quality
+/// of the shadows.
+fn swtor_fetch_directional_shadow_with(
+    light_id: u32,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    view_z: f32,
+    frag_coord_xy: vec2<f32>,
+    dither: vec3<f32>,
+    tier: f32,
     disable_self_shadowing: bool,
     shadow_id: u32,
 ) -> f32 {
@@ -1065,7 +1070,7 @@ fn swtor_fetch_directional_shadow_ex(
         return 1.0;
     }
 
-    let quality_tier = u32(clamp(round(lighting.fog_sky.w), 0.0, 5.0));
+    let quality_tier = u32(clamp(round(tier), 0.0, 5.0));
     let quality = quality_tier % 3u;
     var shadow: f32 = 1.0;
     var c_idx: u32 = near_n;
@@ -1078,7 +1083,7 @@ fn swtor_fetch_directional_shadow_ex(
     if c_idx < near_n {
         shadow = swtor_sample_cascade_by_tier(
             light_id, c_idx, world_position, world_normal, frag_coord_xy,
-            lighting, disable_self_shadowing, shadow_id, quality_tier,
+            dither, disable_self_shadowing, shadow_id, quality_tier,
         );
         let next_idx = c_idx + 1u;
         if next_idx < near_n
@@ -1091,7 +1096,7 @@ fn swtor_fetch_directional_shadow_ex(
                 let blend_t = smoothstep(next_near, max(this_far, next_near + 1e-4), depth);
                 let next_s = swtor_sample_cascade_by_tier(
                     light_id, next_idx, world_position, world_normal, frag_coord_xy,
-                    lighting, disable_self_shadowing, shadow_id, quality_tier,
+                    dither, disable_self_shadowing, shadow_id, quality_tier,
                 );
                 shadow = mix(shadow, next_s, blend_t);
             }
@@ -1103,8 +1108,8 @@ fn swtor_fetch_directional_shadow_ex(
     return mix(shadow, 1.0, fade_t);
 }
 
-/// Compatibility wrapper using default `SwtorLightingUniform` dither settings
-/// and no self-shadow masking.
+/// Compatibility wrapper using default dither settings and no self-shadow
+/// masking.
 fn swtor_fetch_directional_shadow(
     light_id: u32,
     world_position: vec4<f32>,
@@ -1112,16 +1117,14 @@ fn swtor_fetch_directional_shadow(
     view_z: f32,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
-    var default_lighting: SwtorLightingUniform;
-    default_lighting.cloud_flags = vec4<f32>(0.0, 1.0, 0.0, 0.0);
-    default_lighting.fog_sky = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    return swtor_fetch_directional_shadow_ex(
+    return swtor_fetch_directional_shadow_with(
         light_id,
         world_position,
         world_normal,
         view_z,
         frag_coord_xy,
-        default_lighting,
+        vec3<f32>(1.0, 0.0, 0.0),
+        1.0,
         false,
         0u,
     );
@@ -1294,12 +1297,7 @@ fn swtor_lamp_shadow_jitter(frag_coord_xy: vec2<f32>) -> vec2<f32> {
 /// the outer 1/32 of the map on each side. The seven comparisons count the
 /// same. `kernel` scales their distances, which are in pixels of the map
 /// (`lamp_shadow_kernel` in `swtor_lights.rs`).
-fn swtor_fetch_lamp_shadow(
-    light_id: u32,
-    world_position: vec3<f32>,
-    frag_coord_xy: vec2<f32>,
-    kernel: f32,
-) -> f32 {
+fn swtor_fetch_lamp_shadow(light_id: u32, world_position: vec3<f32>, kernel: f32) -> f32 {
     let shadow = spot_shadow::spot_shadow_view(light_id);
     let projected = spot_shadow::spot_shadow_project(shadow, world_position);
     if !projected.valid {
@@ -1311,7 +1309,7 @@ fn swtor_fetch_lamp_shadow(
     }
     let texel = shadow.params.x;
     let centre = clamp(projected.uv, vec2<f32>(texel), vec2<f32>(1.0 - texel));
-    let jitter = swtor_lamp_shadow_jitter(frag_coord_xy) * (1.25 * kernel * texel);
+    let jitter = swtor_lamp_jitter * (1.25 * kernel * texel);
     // A pixel that moves its samples farther also moves its surface farther
     // toward the lamp.
     let lift = 0.0375 * (abs(jitter.x) + abs(jitter.y));
@@ -1394,12 +1392,16 @@ fn swtor_fetch_local_shadow(
     if shadow_id == 0xFFFFFFFFu {
         return swtor_no_lamp_shadow();
     }
-    let visible = swtor_fetch_lamp_shadow(
-        shadow_id,
-        in.world_position.xyz,
-        in.frag_coord.xy,
-        light.map_and_shadow.z,
-    );
+    // The search can find another spot light for each pixel, so the chip would
+    // keep the map's numbers once for each of them.
+    var visible: f32 = 1.0;
+    loop {
+        let drawn = one_at_a_time(shadow_id);
+        if drawn == shadow_id {
+            visible = swtor_fetch_lamp_shadow(drawn, in.world_position.xyz, light.map_and_shadow.z);
+            break;
+        }
+    }
     return SwtorLampShadow(true, visible, lifted, facing);
 }
 
@@ -1658,13 +1660,6 @@ fn swtor_uber_local_light(
     }
 
     return lit;
-}
-
-/// Whether a local light's box can reach a point, before anything is sampled.
-fn swtor_local_light_reaches(light: GpuSwtorLocalLight, world_position: vec3<f32>) -> bool {
-    let to_light = light.pos_range.xyz - world_position;
-    let reach = light.extents_rear.xyz;
-    return dot(to_light, to_light) <= max(dot(reach, reach) * 4.0, light.pos_range.w * light.pos_range.w);
 }
 
 /// Evaluates one active SWTOR-native local light for `Uber` / world surfaces.
@@ -2126,7 +2121,7 @@ fn swtor_output_bloom_alpha(
     opacity: f32,
     spec_bloom: f32,
     emissive_bloom: f32,
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     alpha_as_bloom_amount: vec2<f32>,
     diffuse_alpha_max: f32,
 ) -> f32 {
@@ -2140,54 +2135,58 @@ fn swtor_output_bloom_alpha(
         return 1.0;
     }
     let mask = alpha_as_bloom_amount.y * min(opacity, diffuse_alpha_max)
-        + (spec_bloom + lighting.bloom_params.x * emissive_bloom) * alpha_as_bloom_amount.x;
+        + (spec_bloom + swtor_read_bloom_params(lighting).x * emissive_bloom) * alpha_as_bloom_amount.x;
     return clamp(mask, 0.0, 1.0);
 }
 
 /// Applies SWTOR's two-color distance fog using full-precision `f32` fog
-/// uniforms and clip-space distance `length(clip_pos.xyz)`. When
+/// numbers and clip-space distance `length(clip_pos.xyz)`. When
 /// `apply_sky_fog` is true (`Uber` world geometry), blends toward
 /// `FogColorSky` and multiplies the amount by that colour's own factor;
 /// character shaders pass `false`.
 fn swtor_apply_fog_ex(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
     apply_sky_fog: bool,
 ) -> vec4<f32> {
-    if lighting.flags_and_sky_boost.y < 0.5 {
+    let flags_and_sky_boost = swtor_room_field(lighting, ROOM_FLAGS_AND_SKY_BOOST);
+    if flags_and_sky_boost.y < 0.5 {
         return vec4<f32>(lit_srgb, 0.0);
     }
+    let fog_distances = swtor_room_field(lighting, ROOM_FOG_DISTANCES);
+    let fog_near_min = swtor_room_field(lighting, ROOM_FOG_NEAR_MIN);
+    let fog_far_max = swtor_room_field(lighting, ROOM_FOG_FAR_MAX);
 
     let cam_pos = view_bindings::view.world_position;
     let delta = world_pos - cam_pos;
     let view_dist = length(delta);
     let dist = swtor_clip_fog_distance(world_pos);
 
-    let fog_start = max(lighting.fog_distances.x, 1.0);
-    let fog_ramp = max(lighting.fog_distances.y, 1.0);
-    let fog_min = lighting.fog_near_min.w;
-    let fog_max = lighting.fog_far_max.w;
+    let fog_start = max(fog_distances.x, 1.0);
+    let fog_ramp = max(fog_distances.y, 1.0);
+    let fog_min = fog_near_min.w;
+    let fog_max = fog_far_max.w;
     let fog_span = max(fog_max - fog_min, 0.0);
 
     var fog_amt = clamp(dist / fog_start, 0.0, 1.0) * fog_min
         + clamp((dist - fog_start) / fog_ramp, 0.0, 1.0) * fog_span;
 
-    let is_two_color = lighting.flags_and_sky_boost.z > 0.5;
-    let colors_start = lighting.fog_distances.z;
-    let colors_end = max(lighting.fog_distances.w, colors_start + 1.0);
+    let is_two_color = flags_and_sky_boost.z > 0.5;
+    let colors_start = fog_distances.z;
+    let colors_end = max(fog_distances.w, colors_start + 1.0);
     let color_t = clamp((dist - colors_start) / (colors_end - colors_start), 0.0, 1.0);
     var fog_col = select(
-        lighting.fog_near_min.rgb,
-        mix(lighting.fog_near_min.rgb, lighting.fog_far_max.rgb, color_t),
+        fog_near_min.rgb,
+        mix(fog_near_min.rgb, fog_far_max.rgb, color_t),
         is_two_color,
     );
 
     if is_two_color && apply_sky_fog {
         // A factor of 1 changes nothing, and a smaller one thins the fog.
-        let sky_factor = lighting.flags_and_sky_boost.w;
+        let sky_factor = flags_and_sky_boost.w;
         let sky_t = clamp(((world_pos.y - cam_pos.y) * 1.75) / max(view_dist, 0.001), 0.0, 1.0);
-        fog_col = mix(fog_col, lighting.fog_sky.rgb, sky_t);
+        fog_col = mix(fog_col, swtor_room_field(lighting, ROOM_FOG_SKY).rgb, sky_t);
         fog_amt = fog_amt * (1.0 + sky_t * (sky_factor - 1.0));
     }
 
@@ -2199,7 +2198,7 @@ fn swtor_apply_fog_ex(
 fn swtor_apply_fog(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
 ) -> vec4<f32> {
     return swtor_apply_fog_ex(lit_srgb, world_pos, lighting, true);
 }
@@ -2209,7 +2208,7 @@ fn swtor_apply_fog(
 fn swtor_apply_character_fog(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,
-    lighting: SwtorLightingUniform,
+    lighting: SwtorTexture,
 ) -> vec4<f32> {
     return swtor_apply_fog_ex(lit_srgb, world_pos, lighting, false);
 }

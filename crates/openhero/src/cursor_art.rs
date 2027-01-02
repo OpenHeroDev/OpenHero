@@ -12,7 +12,7 @@ use std::path::Path;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage};
+use bevy::window::{ClosingWindow, CursorIcon, CustomCursor, CustomCursorImage};
 use play::interact::{CursorAction, CursorState, HoverResult};
 
 /// Default gold pointer cursor group ID.
@@ -284,13 +284,20 @@ pub(crate) fn sync_native_cursor_with_context(
         return;
     };
     cursors.current_id = Some(wanted_id);
+    let icon = CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
+        handle: cur.image,
+        hotspot: cur.hotspot,
+        ..default()
+    }));
+    // Bevy gives a new pointer to the window later in the same frame, and it
+    // stops the game with an error when the window is gone by then.
     commands
         .entity(window_entity)
-        .try_insert(CursorIcon::Custom(CustomCursor::Image(CustomCursorImage {
-            handle: cur.image,
-            hotspot: cur.hotspot,
-            ..default()
-        })));
+        .queue_silenced(move |mut window: EntityWorldMut| {
+            if !window.contains::<ClosingWindow>() {
+                window.insert(icon);
+            }
+        });
 }
 
 /// Parse standard Windows `RT_GROUP_CURSOR` (12) and `RT_CURSOR` (1) resources

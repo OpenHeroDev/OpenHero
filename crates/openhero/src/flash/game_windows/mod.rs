@@ -26,10 +26,11 @@ use super::currencies::Purse;
 use super::docks::{modern_window_covers, modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
+use super::retail_ui::{PointerState, RetailControl};
 use super::sheet_ui::{self, SheetState};
 use super::vendor::VendorSession;
 use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
-use super::{Feed, Overlay, Slot, custom_menus, ui_theme};
+use super::{Feed, Overlay, Slot, custom_menus};
 use crate::menu_focus::{
     Layer, MenuAct, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTargets,
     MenuWindows, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits, ids,
@@ -91,13 +92,12 @@ impl Win {
 pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
     let win = Win::ALL.into_iter().find(|w| w.id() == id)?;
     let (size, _) = layout::frame_size(win, Vec2::new(1920.0, 1080.0), 1.0.into());
-    let mut spec = rust_frame_spec_at(
-        id,
-        win.title(),
-        RustFrameChrome::DockedPanel,
-        size.to_array(),
-        None,
-    );
+    let chrome = match win {
+        Win::Escape => RustFrameChrome::Dialog,
+        Win::Abilities => RustFrameChrome::DockedPanel,
+        Win::Vendor => RustFrameChrome::Standard,
+    };
+    let mut spec = rust_frame_spec_at(id, win.title(), chrome, size.to_array(), None);
     if win == Win::Vendor {
         spec.anchor = RustFrameAnchor::CenterOffset(-layout::ASIDE, 0.0);
     }
@@ -325,9 +325,19 @@ pub(super) enum Act {
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 struct Part(Win, Act);
 
-/// The border a node has while the mouse is elsewhere.
-#[derive(Component, Clone, Copy)]
-struct Rim(Color);
+/// How a part looks with the pointer where it is. `lit` is the part under the
+/// pointer, and `held` is the one that a button went down on. While a button is
+/// held on one part, no other part lights up.
+fn pointer_on(part: Part, lit: Option<Part>, held: Option<Part>) -> PointerState {
+    let over = lit == Some(part);
+    match held {
+        _ if part.1 == Act::Block => PointerState::Up,
+        // The bar follows the mouse even beside it.
+        Some(held) if held == part && (over || part.1 == Act::Track) => PointerState::Down,
+        None if over => PointerState::Over,
+        _ => PointerState::Up,
+    }
+}
 
 #[derive(Component)]
 pub(crate) struct Root;
@@ -359,6 +369,8 @@ pub(crate) struct WindowsState {
     /// Where the button went down on a row.
     pressed: Option<(Drag, Vec2)>,
     drag: Option<Drag>,
+    /// The part that a mouse button is held on.
+    held: Option<Part>,
     clicked: Option<(Act, Instant)>,
     icons: HashMap<String, Option<Handle<Image>>>,
     sprites: Option<HashMap<&'static str, Handle<Image>>>,
@@ -507,7 +519,7 @@ pub(crate) struct Nodes<'w, 's> {
             &'static Part,
         ),
     >,
-    rims: Query<'w, 's, (Entity, &'static Rim, &'static mut BorderColor)>,
+    controls: Query<'w, 's, (&'static Part, &'static mut RetailControl)>,
 }
 
 /// What the player's hands do this frame.
@@ -708,6 +720,7 @@ pub(super) fn update(
             send(o, "cmdDragIconClear", vec![]);
         }
         (state.pressed, state.tracking, state.typing) = (None, None, false);
+        state.held = None;
         let loose = [state.ghost.take(), state.tip.take().map(|t| t.1)];
         for entity in loose.into_iter().flatten() {
             commands.entity(entity).despawn();
@@ -719,9 +732,8 @@ pub(super) fn update(
         return;
     };
     if state.sprites.is_none() {
-        state.sprites = Some(viewer_hud::uiart::load_sprites(
-            &install.0,
-            sheet_ui::SPRITES,
+        state.sprites = Some(viewer_hud::uiart::sprites(
+            sheet_ui::small_pictures(&install.0),
             &mut images,
         ));
     }
@@ -762,10 +774,11 @@ pub(super) fn update(
         let Ok((mut node, mut shown, mut z)) = nodes.roots.get_mut(root) else {
             continue;
         };
-        let Some([left, top, right, bottom]) = place else {
+        let Some(place) = place else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
         };
+        let [left, top, right, bottom] = layout::inside(win, place, stage);
         let part = |n: f32| Val::Percent(n * 100.0);
         let want = Node {
             left: part(left),
@@ -779,7 +792,7 @@ pub(super) fn update(
         z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(win.id())));
         let inside = logical * Vec2::new(right - left, bottom - top);
         let scale = (inside / layout::design(win)).min_element().max(0.2);
-        scales.insert(win, scale);
+        scales.insert(win, super::window_frame::steady(scale));
     }
 
     // --- What the player does ---
@@ -807,16 +820,10 @@ pub(super) fn update(
         crate::ui_sound::request("play_gui_interface_rollover");
     }
     *last_hot = hot;
-    for (entity, rim, mut border) in &mut nodes.rims {
-        let lit = hovered.is_some_and(|h| h.0 == entity) && state.drag.is_none();
-        border.set_if_neq(BorderColor::all(if lit {
-            ui_theme::BORDER_HOVER
-        } else {
-            rim.0
-        }));
-    }
-
     let left = MouseButton::Left;
+    if !hands.hand.pressed(left) && !hands.hand.pressed(MouseButton::Right) {
+        state.held = None;
+    }
     if hands.hand.just_pressed(left) && !menus.keyboard_open() {
         state.typing = hot == Some(Act::Search);
         if !matches!(hot, Some(Act::Open(_) | Act::Pick(..))) {
@@ -825,6 +832,7 @@ pub(super) fn update(
         if let (Some((_, Part(win, act))), Some(at)) = (hovered, cursor) {
             o.windows.set_focused(win.id(), true);
             rust_frames.bring_to_front(win.id());
+            state.held = Some(Part(win, act));
             state.pressed =
                 icon_of(act, &vendor, &facts.feed.bar).map(|icon| (Drag { act, icon }, at));
             if act == Act::Track {
@@ -844,8 +852,13 @@ pub(super) fn update(
     }
     if hands.hand.just_pressed(MouseButton::Right)
         && state.drag.is_none()
-        && let Some(act) = hot
+        && let Some((_, part)) = hovered
     {
+        let act = part.1;
+        // A right click does something on a row and nowhere else.
+        if is_row(act) {
+            state.held = Some(part);
+        }
         let alt = hands
             .keys
             .any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
@@ -901,6 +914,18 @@ pub(super) fn update(
         }
     }
     o.panel_drag = state.drag.is_some();
+    // A dragged icon lights nothing in the window.
+    let (lit, held) = if state.drag.is_some() {
+        (None, None)
+    } else {
+        (hovered.map(|h| h.1), state.held)
+    };
+    for (part, mut control) in &mut nodes.controls {
+        let now = Some(pointer_on(*part, lit, held));
+        if control.pointer != now {
+            control.pointer = now;
+        }
+    }
     let wheel = hands.hand.scroll().delta.y;
     if let Some((_, Part(win, _))) = hovered
         && wheel != 0.0
@@ -1040,6 +1065,8 @@ pub(super) fn update(
             vendor: &vendor,
             inventory: &facts.inventory,
             credits,
+            lit,
+            held,
             paint: paint(*scale),
         };
         let now = view.fingerprint(*win);
@@ -1136,6 +1163,13 @@ fn dropped(act: Act, bag_slot: Option<u32>, bar_slot: Option<u32>, over_hud: boo
         (Act::Ability(_), _, None) if over_hud => Drop::Hud,
         _ => Drop::Nowhere,
     }
+}
+
+fn is_row(act: Act) -> bool {
+    matches!(
+        act,
+        Act::Ability(_) | Act::Offer(_) | Act::Buyback(_) | Act::Repair(_)
+    )
 }
 
 /// The icon a part gives to a drag. A passive ability has no place on a bar.

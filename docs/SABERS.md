@@ -37,9 +37,13 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
 ![The workbench's Parts tab](images/saber-workbench-parts.png)
 
+The three tabs stand on the panel of the page. The sections of the hilt are
+buttons at the top of that panel, and the one that is picked has a gold rim. A
+faint grid lies behind the hilt.
+
 - **Parts** pulls the hilt apart at one section and shows the parts before and
   after the picked one. A section that has only one part is left out.
-  On a double-bladed hilt with two shrouds, the **Connector** button takes out
+  On a double-bladed hilt with two shrouds, the **Connector** checkbox takes out
   the connector, so the shrouds join each other, or puts it back.
 - **Materials** sets the main area and the accents of the whole hilt or of one
   section.
@@ -88,6 +92,11 @@ The code is in `crates/saber_parts/src/bench.rs` (what the buttons do) and
 `crates/openhero/src/flash/saber_bench/` (the window). The colours are read
 from the install in the background when the workbench is first opened
 (`colours.rs`). Until then, and without an install, there are 12.
+
+The grid behind the hilt (`grid.rs`) is one picture with as many pixels as the
+display area. It is made again only when the display area changes its size. The
+camera of the hilt draws on a clear background, so the grid shows around the
+hilt.
 
 The blade at the workbench is lit by `viewer_bodies::custom_saber::light_apart`
 on points that belong to no body. It carries the `DrawnApart` mark, which keeps

@@ -1,5 +1,6 @@
 use crate::buffer_builder::{BufferBuilder, BufferFull};
 use crate::descriptors::{Descriptors, Quad};
+use crate::frame_parts::FrameParts;
 use crate::{PosColorVertex, PosUvVertex, PosVertex, Transforms};
 use ruffle_render::transform::Transform;
 use std::ops::Range;
@@ -13,6 +14,8 @@ pub struct ChunkBuffers {
     pub transforms: wgpu::Buffer,
     pub vertex_buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
+    /// OpenHero patch: what is recorded already of the frame.
+    pub parts: FrameParts,
 }
 
 pub fn transforms_per_draw(limits: &wgpu::Limits) -> u64 {
@@ -51,6 +54,7 @@ impl ChunkBuffers {
             transforms,
             bind_group,
             vertex_buffer,
+            parts: FrameParts::default(),
         }
     }
 

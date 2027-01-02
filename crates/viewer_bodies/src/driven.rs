@@ -82,6 +82,94 @@ fn shots_of(events: &[(u32, f32)]) -> Vec<Shot> {
         .collect()
 }
 
+/// The part of a burst's clip that shows one of its shots. A player who fires
+/// one shot at a time sees only this part, so the clip gives out the notes of
+/// this shot and of no other.
+#[derive(Debug, Clone, PartialEq)]
+struct ShotCut {
+    clip: String,
+    /// The shot, by its time in the whole clip.
+    shot: Shot,
+    /// Where the part starts and where it stands still, in seconds into the
+    /// clip.
+    start: f32,
+    stop: f32,
+    /// Whether the clip goes on to its own end after the shot.
+    to_the_end: bool,
+    /// The weight that the layer had when the part began. The part fades in
+    /// from there.
+    weight: f32,
+}
+
+impl ShotCut {
+    /// How much of the clip is shown before its shot, in seconds. It is shorter
+    /// than the least time between two shots, which is 0.14 s, so every shot
+    /// leaves before the next one begins (chosen by feel).
+    const LEAD: f32 = 0.08;
+    /// How long the gun stays up after a shot, in seconds (chosen by feel).
+    const HOLD: f32 = 0.35;
+    /// How the part fades in and out, in seconds (chosen by feel).
+    const FADE_IN: f32 = 0.05;
+    const FADE_OUT: f32 = 0.2;
+    /// Notes that are closer together than this belong to the same shot, in
+    /// seconds.
+    const SAME_SHOT: f32 = 0.001;
+
+    /// The part of `clip` for the attack's shot `number`, counted from 0. An
+    /// attack with more shots than its clip starts again with the clip's first
+    /// shot. `None` for a clip that fires no shot.
+    fn of(clip: &str, facts: &ClipFacts, number: u32) -> Option<Self> {
+        let shot = *facts
+            .fires
+            .get(number as usize % facts.fires.len().max(1))?;
+        let notes = || {
+            let fires = facts.events.iter().filter(|(id, _)| is_fire_note(*id));
+            fires.map(|(_, at)| *at)
+        };
+        // A note of the other hand can lie between two shots, and it fires too.
+        let before = notes().rfind(|at| *at < shot.at - Self::SAME_SHOT);
+        let after = notes().find(|at| *at > shot.at + Self::SAME_SHOT);
+        let earliest = before.map_or(0.0, |at| at + Self::SAME_SHOT * 0.5);
+        Some(ShotCut {
+            clip: clip.to_string(),
+            shot,
+            start: (shot.at - Self::LEAD).max(earliest),
+            stop: after.map_or(facts.length, |at| {
+                (at - 0.005).max(shot.at + Self::SAME_SHOT * 0.5)
+            }),
+            to_the_end: after.is_none(),
+            weight: 0.0,
+        })
+    }
+
+    /// Makes `clip` play this part only.
+    fn fit_clip(&self, clip: &mut ActionClip) {
+        clip.start = self.start;
+        if !self.to_the_end {
+            let fade = clip
+                .blend_out
+                .map_or(Self::FADE_OUT, |s| s.min(Self::FADE_OUT));
+            clip.blend_out = Some(fade);
+            clip.length = self.stop + Self::HOLD + fade;
+        }
+    }
+
+    /// Holds a layer that plays this part at the part's end. `fades_in` is for
+    /// the layer that plays it now, and not for one that it replaced. The driver
+    /// counts a fade from the start of the whole clip, so this part needs its
+    /// own.
+    fn fit_play(&self, play: &mut Option<swtor_physics::driver::Play>, fades_in: bool) {
+        let Some(play) = play.as_mut().filter(|p| p.clip == self.clip) else {
+            return;
+        };
+        if fades_in && self.start > 0.0 {
+            let share = ((play.time - self.start) / Self::FADE_IN).clamp(0.0, 1.0);
+            play.weight = play.weight.min(self.weight + (1.0 - self.weight) * share);
+        }
+        play.time = play.time.min(self.stop);
+    }
+}
+
 /// A clip loaded for one skeleton, with the joint each of its bones drives.
 pub struct Loaded {
     pub clip: Jba,
@@ -1437,6 +1525,23 @@ pub fn allow_player_swing(ability: play::AbilityId, asked: Asked) {
     }
 }
 
+/// The player's attack that plays one shot at a time, and the number of the
+/// shot that plays now, counted from 0.
+static PLAYER_SHOT: std::sync::Mutex<Option<(play::AbilityId, u32)>> = std::sync::Mutex::new(None);
+
+/// Says which shot of the player's attack plays now. `None` plays the whole
+/// burst.
+pub fn play_player_shot(shot: Option<(play::AbilityId, u32)>) {
+    *PLAYER_SHOT.lock().unwrap() = shot;
+}
+
+/// The shot of the player's `ability` that plays now, when the attack plays one
+/// shot at a time.
+pub fn player_shot_of(ability: play::AbilityId) -> Option<u32> {
+    let shot = *PLAYER_SHOT.lock().unwrap();
+    shot.filter(|(of, _)| *of == ability).map(|(_, shot)| shot)
+}
+
 /// Whether the next swing of an attack can play.
 enum NextSwing {
     /// It plays by itself.
@@ -2469,6 +2574,12 @@ pub struct Driven {
     prev_full_event: Option<LayerNotes>,
     /// The notes given out so far for the clip on the upper-body layer.
     prev_upper_event: Option<LayerNotes>,
+    /// The part of its clip that the player's latest shot plays, when the attack
+    /// fires one shot at a time.
+    shot_cut: Option<ShotCut>,
+    /// The part that the shot before it played. Its layer can still be under
+    /// the new one.
+    cut_before: Option<ShotCut>,
     /// Previous locomotion phase time, for footstep clip-event dispatch.
     pub prev_loco_time: Option<(String, f32)>,
     /// Reusable local-pose scratch buffer for [`Driven::apply`].
@@ -2684,6 +2795,8 @@ impl Driven {
             swings: 0,
             prev_full_event: None,
             prev_upper_event: None,
+            shot_cut: None,
+            cut_before: None,
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
             offensive_abilities: HashMap::new(),
@@ -2742,6 +2855,8 @@ impl Driven {
             swings: 0,
             prev_full_event: None,
             prev_upper_event: None,
+            shot_cut: None,
+            cut_before: None,
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
             offensive_abilities: HashMap::new(),
@@ -2852,6 +2967,46 @@ impl Driven {
         bank.prewarm_abilities(install, set, weapon, bar);
     }
 
+    /// An ability is about to play `clip`. When it is the player's attack that
+    /// fires one shot at a time, only the part of that shot plays.
+    fn cut_to_player_shot(
+        &mut self,
+        ability: play::AbilityId,
+        clip: &mut ActionClip,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        folder: &str,
+    ) {
+        let number = (self.id == viewer::PLAYER.0 && !clip.looped)
+            .then(|| player_shot_of(ability))
+            .flatten();
+        let mut cut = number.and_then(|number| {
+            let facts = bank.facts(install, folder, &clip.clip)?;
+            ShotCut::of(&clip.clip, &facts, number)
+        });
+        if let Some(cut) = &mut cut {
+            cut.fit_clip(clip);
+            let layer = self.pose.as_ref().and_then(|pose| {
+                if clip.full_body {
+                    pose.full.as_ref()
+                } else {
+                    pose.upper.as_ref()
+                }
+            });
+            cut.weight = layer.map_or(0.0, |play| play.weight);
+            // The next shot can lie later in the same clip. Its notes begin anew
+            // all the same.
+            for notes in [&mut self.prev_full_event, &mut self.prev_upper_event]
+                .into_iter()
+                .flatten()
+                .filter(|notes| notes.clip == clip.clip)
+            {
+                notes.seen = f32::INFINITY;
+            }
+        }
+        self.cut_before = std::mem::replace(&mut self.shot_cut, cut);
+    }
+
     /// Makes `name` the ability clip: takes its blow and shot times at once
     /// and starts decoding its pose.
     fn set_ability_clip(
@@ -2864,6 +3019,14 @@ impl Driven {
         let facts = bank.facts(install, &set.folder, &name);
         self.strike = facts.as_ref().and_then(|f| f.strike);
         self.fires = facts.map(|f| f.fires.clone()).unwrap_or_default();
+        // A part of a clip has one shot, timed from where the part starts.
+        if let Some(cut) = self.shot_cut.as_ref().filter(|cut| cut.clip == name) {
+            self.fires = vec![Shot {
+                at: cut.shot.at - cut.start,
+                ..cut.shot
+            }];
+            self.strike = self.strike.map(|at| (at - cut.start).max(0.0));
+        }
         let _ = bank.clip(install, &set.folder, &set.skeleton, &name);
         self.ability_clip = Some(name);
     }
@@ -2893,7 +3056,7 @@ impl Driven {
             self.fires.clear();
             self.ability_clip = None;
         }
-        let request = {
+        let mut request = {
             let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
             match ask {
                 Ask::Fight => Request::EnterCombat,
@@ -3052,6 +3215,11 @@ impl Driven {
                 }
             }
         };
+        if let Ask::Ability(id) | Ask::Use(id) = ask
+            && let Request::Action(clip) | Request::Use(clip) = &mut request
+        {
+            self.cut_to_player_shot(id, clip, bank, install, folder);
+        }
         let bank = std::cell::RefCell::new(bank);
         let known = |name: &str| bank.borrow_mut().length(install, folder, skeleton, name);
         if self.id == viewer::PLAYER.0
@@ -3149,7 +3317,8 @@ impl Driven {
             return;
         };
         let name = choice.clip.clone();
-        let clip = script_clip(&choice, name.clone(), length, creature, self.activating);
+        let mut clip = script_clip(&choice, name.clone(), length, creature, self.activating);
+        self.cut_to_player_shot(ability, &mut clip, bank, install, folder);
         // The draw clip's length, for a body that is not yet in combat.
         let bank = std::cell::RefCell::new(bank);
         let known = |n: &str| bank.borrow_mut().length(install, folder, skeleton, n);
@@ -3171,7 +3340,9 @@ impl Driven {
     /// the random order on it is played again with its own number.
     ///
     /// A gun's burst whose script shoots needs none of this. Its one clip
-    /// fires every shot, or the script itself plays the clip again.
+    /// fires every shot, or the script itself plays the clip again. A player
+    /// who fires one shot at a time needs none of it either, because each later
+    /// shot is an ask of its own.
     pub fn start_flurry(
         &mut self,
         hit: &FlurryHit,
@@ -3187,6 +3358,9 @@ impl Driven {
         }
         self.flurry_started = true;
         if shoots(self.driver.weapon) && script_repeats_shots(ability) {
+            return;
+        }
+        if self.id == viewer::PLAYER.0 && player_shot_of(ability).is_some() {
             return;
         }
         let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
@@ -3735,10 +3909,14 @@ impl Driven {
             return out;
         };
         let mut out = Vec::new();
+        let cut = self.shot_cut.as_ref();
         let mut check = |play: Option<&swtor_physics::driver::Play>,
                          prev_slot: &mut Option<LayerNotes>| {
             let facts = play.and_then(|p| bank.facts(install, &set.folder, &p.clip));
-            step_layer_events(play, prev_slot, facts.as_deref(), &mut out);
+            let from = cut
+                .filter(|cut| play.is_some_and(|p| p.clip == cut.clip))
+                .map(|cut| cut.start);
+            step_layer_events(play, prev_slot, facts.as_deref(), from, &mut out);
         };
         check(pose.full.as_ref(), &mut self.prev_full_event);
         check(pose.upper.as_ref(), &mut self.prev_upper_event);
@@ -3944,7 +4122,15 @@ impl Driven {
                 .length(install, &base.folder, &base.skeleton, name)
         };
         let applied_prev = std::mem::take(&mut self.applied_last_frame);
-        let pose = self.driver.step(dt, motion, &self.sets, &lengths);
+        let mut pose = self.driver.step(dt, motion, &self.sets, &lengths);
+        if let Some(cut) = &self.shot_cut {
+            cut.fit_play(&mut pose.full, true);
+            cut.fit_play(&mut pose.upper, true);
+        }
+        if let Some(cut) = &self.cut_before {
+            cut.fit_play(&mut pose.full_prev, false);
+            cut.fit_play(&mut pose.upper_prev, false);
+        }
         let cover_pose = self.step_cover_pose(dt, pose.stance, bank, install, &base.folder);
         if pose.stance != self.stance || cover_pose != self.cover_pose {
             let old_set = self.movement_set(bank, install, base);
@@ -4358,7 +4544,9 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
         .collect();
     for e in events {
         match *e {
-            Event::Used { by, ability, .. } => {
+            // Each later shot of a split attack plays the attack's animation
+            // again, and [`Driven::cut_to_player_shot`] finds the part of it.
+            Event::Used { by, ability, .. } | Event::Shot { by, ability, .. } => {
                 asks.0.push((by, Ask::Ability(ability), NOW));
             }
             Event::Hit {
@@ -5504,7 +5692,7 @@ mod defeat_ragdoll_tests {
         let mut prev_slot = None;
         let mut ev1 = Vec::new();
         // Frame 1: the clip's facts are not known, play.time has reached 0.15s.
-        step_layer_events(Some(&play1), &mut prev_slot, None, &mut ev1);
+        step_layer_events(Some(&play1), &mut prev_slot, None, None, &mut ev1);
         assert!(!ev1.contains(&fmt_swtor::aam::RIGHT_WEAPON_ON));
 
         // Frame 2: the facts arrive and carry RIGHT_WEAPON_ON at 0.10s.
@@ -5517,7 +5705,7 @@ mod defeat_ragdoll_tests {
             ..play1
         };
         let mut ev2 = Vec::new();
-        step_layer_events(Some(&play2), &mut prev_slot, Some(&loaded), &mut ev2);
+        step_layer_events(Some(&play2), &mut prev_slot, Some(&loaded), None, &mut ev2);
         assert!(
             ev2.contains(&fmt_swtor::aam::RIGHT_WEAPON_ON),
             "RIGHT_WEAPON_ON must not be skipped while clip was in-flight: {ev2:?}"
@@ -5539,7 +5727,7 @@ mod defeat_ragdoll_tests {
                 weight: 1.0,
             };
             let mut out = Vec::new();
-            step_layer_events(Some(&play), &mut slot, Some(&clip), &mut out);
+            step_layer_events(Some(&play), &mut slot, Some(&clip), None, &mut out);
             out
         };
         let fire = fmt_swtor::aam::RIGHT_WEAPON_FIRE;
@@ -5606,6 +5794,133 @@ mod defeat_ragdoll_tests {
         other.advance_flurry(1.0, &mut bank, &install, &base);
         assert_eq!(left(&other), 1);
         wait_for_player_swings(None);
+    }
+
+    /// A burst of three shots of the right hand. The left hand's note lies
+    /// between the first two.
+    fn burst() -> ClipFacts {
+        let events = vec![
+            (fmt_swtor::aam::RIGHT_WEAPON_FIRE, 0.3),
+            (NOTE_FIRE_OFF_HAND, 0.4),
+            (fmt_swtor::aam::RIGHT_WEAPON_FIRE, 0.45),
+            (fmt_swtor::aam::RIGHT_WEAPON_FIRE, 0.7),
+        ];
+        ClipFacts {
+            length: 1.5,
+            strike: None,
+            fires: shots_of(&events),
+            events,
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_burst_has_the_note_of_its_own_shot_only() {
+        let facts = burst();
+        for (number, at) in [(0, 0.3), (1, 0.45), (2, 0.7), (3, 0.3)] {
+            let cut = ShotCut::of("burst", &facts, number).unwrap();
+            assert_eq!(cut.shot.at, at, "shot {number}");
+            assert!(cut.start < at && at < cut.stop && at - cut.start <= 0.081);
+            let mut slot = None;
+            let mut out = Vec::new();
+            // The layer stands still at the end of the part.
+            for time in [cut.start + 0.01, at + 0.001, cut.stop, cut.stop] {
+                let mut play = Some(swtor_physics::driver::Play {
+                    clip: "burst".into(),
+                    time,
+                    looped: false,
+                    weight: 1.0,
+                });
+                cut.fit_play(&mut play, true);
+                let from = Some(cut.start);
+                step_layer_events(play.as_ref(), &mut slot, Some(&facts), from, &mut out);
+            }
+            assert_eq!(out[0], NOTE_BEGIN);
+            let fired = out.iter().filter(|id| is_fire_note(**id)).count();
+            assert_eq!(fired, 1, "shot {number}: {out:?}");
+        }
+        let silent = ClipFacts {
+            fires: Vec::new(),
+            events: Vec::new(),
+            ..facts
+        };
+        assert!(ShotCut::of("burst", &silent, 0).is_none());
+    }
+
+    #[test]
+    fn a_part_of_a_burst_stops_before_the_next_shot() {
+        let facts = burst();
+        let first = ShotCut::of("burst", &facts, 0).unwrap();
+        let mut clip = ActionClip::once("burst", facts.length);
+        first.fit_clip(&mut clip);
+        assert_eq!(clip.start, first.start);
+        assert!(clip.length < facts.length && first.stop < 0.4);
+        let play = |time| {
+            Some(swtor_physics::driver::Play {
+                clip: "burst".into(),
+                time,
+                looped: false,
+                weight: 1.0,
+            })
+        };
+        let mut late = play(0.9);
+        first.fit_play(&mut late, true);
+        assert_eq!(late.unwrap().time, first.stop);
+        // The part fades in by itself.
+        let mut early = play(first.start);
+        first.fit_play(&mut early, true);
+        assert_eq!(early.unwrap().weight, 0.0);
+        // The last shot goes on to the end of the clip.
+        let last = ShotCut::of("burst", &facts, 2).unwrap();
+        let mut clip = ActionClip::once("burst", facts.length);
+        last.fit_clip(&mut clip);
+        assert_eq!((last.stop, clip.length), (facts.length, facts.length));
+    }
+
+    #[test]
+    fn the_player_plays_one_shot_for_each_ask() {
+        let base = empty_set();
+        let install = empty_install("openhero_driven_one_shot");
+        let mut bank = ClipBank::default();
+        bank.folders
+            .insert("bfnnew".to_string(), Arc::new(BTreeSet::new()));
+        bank.facts
+            .entry("bfnnew".to_string())
+            .or_default()
+            .insert("burst".to_string(), Some(Arc::new(burst())));
+        // No other test uses this ability or this static.
+        let id = play::AbilityId(990_081);
+        let mut player = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        player.id = viewer::PLAYER.0;
+        let mut cut = |player: &mut Driven| {
+            let mut clip = ActionClip::once("burst", 1.5);
+            player.cut_to_player_shot(id, &mut clip, &mut bank, &install, "bfnnew");
+            player.shot_cut.as_ref().map(|cut| cut.shot.at)
+        };
+        play_player_shot(Some((id, 1)));
+        assert_eq!(cut(&mut player), Some(0.45));
+        let mut other = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        other.id = 77;
+        assert_eq!(cut(&mut other), None, "another character fires the burst");
+        // A charged attack fires the whole burst.
+        play_player_shot(None);
+        assert_eq!(cut(&mut player), None);
+        assert!(player.cut_before.is_some());
+    }
+
+    #[test]
+    fn a_later_shot_asks_for_the_attack_again() {
+        let (by, ability) = (EntityId(1), play::AbilityId(990_082));
+        let mut asks = Asks::default();
+        let number = 1;
+        asks_from_events(
+            &[sim::Event::Shot {
+                by,
+                ability,
+                number,
+            }],
+            &mut asks,
+        );
+        assert!(matches!(asks.0[..], [(who, Ask::Ability(a), _)] if who == by && a == ability));
     }
 
     #[test]
@@ -6226,10 +6541,13 @@ struct LayerNotes {
 
 /// Gives out the notes that a layer's clip reached since the last frame. A
 /// clip that starts again, as in an enemy's burst, gives all its notes again.
+/// `from` is where a clip begins that does not play from its start, and its
+/// earlier notes are left out.
 fn step_layer_events(
     play: Option<&swtor_physics::driver::Play>,
     prev_slot: &mut Option<LayerNotes>,
     facts: Option<&ClipFacts>,
+    from: Option<f32>,
     out: &mut Vec<u32>,
 ) {
     let Some(play) = play else {
@@ -6246,7 +6564,7 @@ fn step_layer_events(
                 out.extend([NOTE_END, NOTE_BLEND_OUT]);
             }
             out.push(NOTE_BEGIN);
-            -0.001
+            from.filter(|at| *at > 0.0).unwrap_or(-0.001)
         }
     };
     let mut ended = !prev_t.is_finite();

@@ -195,7 +195,10 @@ fn apply_normal_mapping(
     if (standard_material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_TWO_COMPONENT_NORMAL_MAP) != 0u {
         // Only use the xy components and derive z for 2-component normal maps.
         Nt = vec3<f32>(Nt.rg * 2.0 - 1.0, 0.0);
-        Nt.z = sqrt(1.0 - Nt.x * Nt.x - Nt.y * Nt.y);
+        // OpenHero change: a steep normal can come out of a compressed map a
+        // little longer than 1. The square root of a number below 0 would
+        // then turn the pixel black.
+        Nt.z = sqrt(max(1.0 - dot(Nt.xy, Nt.xy), 0.0));
     } else {
         Nt = Nt * 2.0 - 1.0;
     }

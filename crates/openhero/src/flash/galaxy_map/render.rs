@@ -11,6 +11,10 @@
 //! carries the plan out. The plan has no handles of the graphics card, so the
 //! tests can read it.
 //!
+//! The shared controls of OpenHero's other windows use the same code for their
+//! sheet of pictures. Each [`SheetPicture`] is drawn once, and nothing of it
+//! stays here afterwards.
+//!
 //! All blending is done on sRGB values, as Flash does it. Colours are
 //! premultiplied with their alpha in every texture.
 
@@ -18,13 +22,13 @@ use std::collections::HashMap;
 use std::num::NonZero;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::image::ImageSampler;
-use bevy::math::{Affine2, IVec2, Rect, UVec2, Vec2};
+use bevy::math::{Affine2, IVec2, Rect, URect, UVec2, Vec2};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
@@ -57,6 +61,8 @@ use super::types::{Blend, ColourChange, DrawList, DrawOp, Filter, Pixels, ShapeI
 /// The format of every colour texture here.
 const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 const STENCIL: TextureFormat = TextureFormat::Stencil8;
+/// The format of a [`SheetPicture`], which ordinary interface nodes show.
+const SHEET_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 /// How many samples of a pixel smooth the edges of the shapes.
 const SAMPLES: u32 = 4;
 /// How long the textures stay after the map closes.
@@ -91,6 +97,7 @@ impl Plugin for MapRenderPlugin {
         app.add_plugins(UiMaterialPlugin::<MapMaterial>::default())
             .init_resource::<MapSurface>()
             .init_resource::<MapImage>()
+            .init_resource::<SheetSurface>()
             .add_systems(
                 PostUpdate,
                 present
@@ -108,12 +115,14 @@ impl Plugin for MapRenderPlugin {
                 ..Default::default()
             })
             .init_gpu_resource::<Painter>()
-            .add_systems(ExtractSchedule, extract)
+            .init_resource::<WantedSheets>()
+            .add_systems(ExtractSchedule, (extract, extract_sheets))
             .add_systems(
                 RenderGraph,
                 // The cameras draw in `Render`, and the last one draws the
                 // interface that shows the map.
-                draw_map
+                (draw_map, draw_sheets)
+                    .chain()
                     .after(RenderGraphSystems::Begin)
                     .before(RenderGraphSystems::Render),
             );
@@ -129,6 +138,41 @@ pub(crate) struct MapSurface {
     /// The window's size in physical pixels.
     pub(crate) size: UVec2,
     pub(crate) shown: bool,
+}
+
+/// A picture that is drawn once, for the shared controls.
+pub(crate) struct SheetPicture {
+    /// The movies. The list's shapes come from here.
+    pub(crate) library: Arc<Library>,
+    pub(crate) list: DrawList,
+    /// The texture from [`sheet_image`]. Its size is the picture's.
+    pub(crate) image: Handle<Image>,
+    /// Set once the graphics card has the picture.
+    pub(crate) drawn: AtomicBool,
+}
+
+/// The sheets that still have to be drawn. Whoever adds one takes it away again
+/// after it is drawn, and that frees its movies.
+#[derive(Resource, Default)]
+pub(crate) struct SheetSurface(pub(crate) Vec<Arc<SheetPicture>>);
+
+/// An empty texture for a [`SheetPicture`]. Its pixels are straight sRGB, so an
+/// `ImageNode` can show it.
+pub(crate) fn sheet_image(size: UVec2) -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        SHEET_FORMAT,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.label = Some("interface sheet");
+    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+    image.sampler = ImageSampler::linear();
+    image
 }
 
 /// Shows the finished picture of the map.
@@ -476,10 +520,27 @@ enum Pass {
     Colours,
     /// Copies a picture to half its size.
     Copy,
+    /// Writes a finished sheet with colours that are not multiplied by their
+    /// alpha.
+    Straight,
 }
 
 impl Pass {
-    const ALL: [Self; 4] = [Self::Blur, Self::Shadow, Self::Colours, Self::Copy];
+    const ALL: [Self; 5] = [
+        Self::Blur,
+        Self::Shadow,
+        Self::Colours,
+        Self::Copy,
+        Self::Straight,
+    ];
+
+    /// The format of the texture that the pass writes.
+    fn format(self) -> TextureFormat {
+        match self {
+            Self::Straight => SHEET_FORMAT,
+            _ => FORMAT,
+        }
+    }
 }
 
 /// One draw call.
@@ -491,6 +552,8 @@ struct Batch {
     below: Option<usize>,
     /// How many masks a pixel has to be inside of.
     level: u32,
+    /// The only part of the target that it may change.
+    cut: Option<URect>,
     indices: Range<u32>,
     instances: Range<u32>,
 }
@@ -664,6 +727,7 @@ struct Canvas {
     pending: Vec<Batch>,
     masks: Vec<Mask>,
     level: u32,
+    cut: Option<URect>,
     /// A copy of what was drawn, and where it is out of date.
     copy: Option<usize>,
     dirty: Option<Rect>,
@@ -748,6 +812,7 @@ impl<'a> Planner<'a> {
             pending: Vec::new(),
             masks: Vec::new(),
             level: 0,
+            cut: None,
             copy: None,
             dirty: None,
         }
@@ -806,6 +871,14 @@ impl<'a> Planner<'a> {
                 }
                 // The end of a layer that has no effect.
                 DrawOp::EndLayer { .. } => {}
+                DrawOp::BeginCut { area } => {
+                    let shift = canvas.min.as_vec2();
+                    let most = canvas.size.as_vec2();
+                    let min = (area.min - shift).floor().clamp(Vec2::ZERO, most);
+                    let max = (area.max - shift).ceil().clamp(min, most);
+                    canvas.cut = Some(URect::from_corners(min.as_uvec2(), max.as_uvec2()));
+                }
+                DrawOp::EndCut => canvas.cut = None,
                 DrawOp::BeginMask => {
                     let mask = if canvas.shaping() {
                         Mask::Ignored { shaping: true }
@@ -1026,6 +1099,7 @@ impl<'a> Planner<'a> {
                     && last.source == source
                     && last.below == below
                     && last.level == level
+                    && last.cut == canvas.cut
                     && last.indices == indices
                     && last.instances.end == instance
                     // Every one of these blends has to read the one before it.
@@ -1038,6 +1112,7 @@ impl<'a> Planner<'a> {
                 source,
                 below,
                 level,
+                cut: canvas.cut,
                 indices,
                 instances: instance..instance + 1,
             }),
@@ -1346,6 +1421,19 @@ fn extract(
     wanted.drawn = held.drawn.clone();
 }
 
+/// The sheets that are not drawn yet, in the render world.
+#[derive(Resource, Default)]
+struct WantedSheets(Vec<Arc<SheetPicture>>);
+
+fn extract_sheets(mut wanted: ResMut<WantedSheets>, surface: Extract<Option<Res<SheetSurface>>>) {
+    let Some(surface) = &*surface else {
+        return;
+    };
+    if !(surface.0.is_empty() && wanted.0.is_empty()) {
+        wanted.0.clone_from(&surface.0);
+    }
+}
+
 /// The pipelines and the layouts of what they read.
 struct Pipelines {
     numbers: BindGroupLayoutDescriptor,
@@ -1494,6 +1582,7 @@ impl Pipelines {
                 Pass::Shadow => "shadow",
                 Pass::Colours => "colours",
                 Pass::Copy => "copy",
+                Pass::Straight => "straight",
             };
             let mut layout = vec![numbers.clone(), picture.clone()];
             if pass == Pass::Shadow {
@@ -1510,7 +1599,7 @@ impl Pipelines {
                 fragment: Some(FragmentState {
                     shader: shader.clone(),
                     entry_point: Some(entry.into()),
-                    targets: vec![Some(FORMAT.into())],
+                    targets: vec![Some(pass.format().into())],
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1970,7 +2059,19 @@ impl Painter {
                     let mut pipe = None;
                     let mut level = None;
                     let mut source = None;
+                    let mut cut = None;
                     for batch in &plan.batches[batches.clone()] {
+                        if batch.cut.is_some_and(|cut| cut.is_empty()) {
+                            continue;
+                        }
+                        if cut != batch.cut {
+                            cut = batch.cut;
+                            let whole =
+                                URect::from_corners(UVec2::ZERO, plan.textures[*colour].size);
+                            let box_ = cut.unwrap_or(whole);
+                            let size = box_.size();
+                            pass.set_scissor_rect(box_.min.x, box_.min.y, size.x, size.y);
+                        }
                         if pipe != Some(batch.pipe) {
                             pipe = Some(batch.pipe);
                             pass.set_pipeline(gpu.ready.scene[&(batch.pipe, stencil.is_some())]);
@@ -2166,6 +2267,91 @@ fn draw_map(
         wanted.drawn.fetch_add(1, Ordering::Relaxed);
     }
     painter.pipelines = Some(pipelines);
+}
+
+/// Draw the sheets that are new. Each one has a painter of its own that is gone
+/// afterwards. Only the pipelines are shared with the map.
+#[allow(clippy::too_many_arguments)]
+fn draw_sheets(
+    sheets: Res<WantedSheets>,
+    wanted: Res<Wanted>,
+    painter: Option<ResMut<Painter>>,
+    images: Res<RenderAssets<GpuImage>>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut pending: ResMut<PendingCommandBuffers>,
+) {
+    let open = |sheet: &&Arc<SheetPicture>| !sheet.drawn.load(Ordering::Relaxed);
+    let Some(mut painter) = painter else {
+        return;
+    };
+    if !sheets.0.iter().any(|sheet| open(&sheet)) {
+        return;
+    }
+    let pipelines = painter
+        .pipelines
+        .get_or_insert_with(|| Pipelines::new(&cache, &wanted.shader));
+    for sheet in sheets.0.iter().filter(open) {
+        let Some(image) = images.get(&sheet.image) else {
+            continue;
+        };
+        let Some(ready) = pipelines.ready(&cache) else {
+            return;
+        };
+        let extent = image.texture_descriptor.size;
+        let size = UVec2::new(extent.width, extent.height);
+        let mut own = Painter::default();
+        let plan = Planner::plan(
+            &sheet.library,
+            &mut own.geometry,
+            &sheet.list,
+            size,
+            device.limits().max_texture_dimension_2d,
+        );
+        let mut gpu = Gpu {
+            device: &device,
+            queue: &queue,
+            cache: &cache,
+            ready,
+            encoder: device.create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("interface sheet"),
+            }),
+        };
+        let kind = Use::Plain;
+        let premultiplied = Target::new(&device, Spec { kind, size });
+        own.paint(&mut gpu, pipelines, &plan, &premultiplied.view);
+        // This pass reads no numbers, but every pass has to be given some. The
+        // plan's own are in the buffer already, and `true` leaves them alone.
+        let numbers = own.params.write(
+            &device,
+            &queue,
+            BufferUsages::UNIFORM,
+            &[0; PARAMS_STRIDE],
+            true,
+        );
+        let numbers = device.create_bind_group(
+            "galaxy map numbers",
+            &cache.get_bind_group_layout(&pipelines.numbers),
+            &BindGroupEntries::single(BufferBinding {
+                buffer: &numbers,
+                offset: 0,
+                size: NonZero::new(PARAMS as u64 * 4),
+            }),
+        );
+        let sampler = own.sampler(&device, true, false);
+        let bind = gpu.picture_bind(&pipelines.picture, &premultiplied.view, &sampler);
+        gpu.full_pass(
+            Pass::Straight,
+            &image.texture_view,
+            &numbers,
+            0,
+            &bind,
+            None,
+        );
+        pending.push([gpu.encoder.finish()]);
+        sheet.drawn.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Draw a list without a window and return its pixels, row by row from the

@@ -15,21 +15,19 @@ use bevy::prelude::*;
 pub(crate) const PANEL_BG: Color = Color::srgba(0.028, 0.062, 0.108, 0.96);
 /// Elevated card and sub-panel fill.
 pub(crate) const CARD_BG: Color = Color::srgba(0.044, 0.094, 0.156, 0.94);
-/// Dark footer bar beneath item tiles and preview cards.
-pub(crate) const CARD_FOOTER_BG: Color = Color::srgba(0.018, 0.042, 0.078, 0.96);
 /// Recessed dark input field background.
 pub(crate) const INPUT_BG: Color = Color::srgba(0.014, 0.032, 0.060, 0.96);
 /// Slightly brighter input background while focused.
 pub(crate) const INPUT_FOCUS_BG: Color = Color::srgba(0.022, 0.056, 0.102, 0.98);
 /// Inactive filter pill background.
 pub(crate) const PILL_BG: Color = Color::srgba(0.052, 0.112, 0.184, 0.92);
-/// Active filter pill background (paired with [`pill_active_gradient`]).
+/// Active filter pill background.
 pub(crate) const PILL_ACTIVE_BG: Color = Color::srgba(0.105, 0.295, 0.455, 0.96);
 /// Standard list row fill.
 pub(crate) const ROW_BG: Color = Color::srgba(0.042, 0.088, 0.146, 0.88);
 /// Hovered list row fill.
 pub(crate) const ROW_HOVER_BG: Color = Color::srgba(0.072, 0.156, 0.248, 0.94);
-/// Selected list row fill (paired with [`selected_row_gradient`]).
+/// Selected list row fill.
 pub(crate) const ROW_SELECTED_BG: Color = Color::srgba(0.115, 0.285, 0.435, 0.96);
 
 // ---------------------------------------------------------------------------
@@ -199,37 +197,6 @@ pub(crate) fn card_gradient() -> BackgroundGradient {
     ]))
 }
 
-/// Soft vertical header gradient tinted subtly with `accent`.
-pub(crate) fn card_header_gradient(accent: Color) -> BackgroundGradient {
-    let top = accent.with_alpha(0.20);
-    let bottom = Color::srgba(0.028, 0.064, 0.112, 0.92);
-    BackgroundGradient::from(LinearGradient::to_bottom(vec![
-        ColorStop::percent(top, 0.0),
-        ColorStop::percent(bottom, 100.0),
-    ]))
-}
-
-/// Soft radial top-center light for item tiles and 3D character preview backdrops.
-pub(crate) fn tile_backdrop_gradient() -> BackgroundGradient {
-    BackgroundGradient::from(RadialGradient::new(
-        UiPosition::TOP,
-        RadialGradientShape::FarthestCorner,
-        vec![
-            ColorStop::percent(Color::srgba(0.11, 0.25, 0.40, 0.92), 0.0),
-            ColorStop::percent(Color::srgba(0.048, 0.108, 0.178, 0.94), 52.0),
-            ColorStop::percent(Color::srgba(0.022, 0.050, 0.092, 0.96), 100.0),
-        ],
-    ))
-}
-
-/// Luminous cyan-navy gradient for active filter pills and selected tabs.
-pub(crate) fn pill_active_gradient() -> BackgroundGradient {
-    BackgroundGradient::from(LinearGradient::to_bottom(vec![
-        ColorStop::percent(Color::srgba(0.16, 0.42, 0.62, 0.96), 0.0),
-        ColorStop::percent(Color::srgba(0.09, 0.25, 0.40, 0.96), 100.0),
-    ]))
-}
-
 /// Vertical metallic-glass button gradient for each [`ButtonKind`].
 pub(crate) fn button_gradient(kind: ButtonKind) -> BackgroundGradient {
     let (top, bottom) = match kind {
@@ -260,29 +227,9 @@ pub(crate) fn button_gradient(kind: ButtonKind) -> BackgroundGradient {
     ]))
 }
 
-/// Soft left-to-right highlight gradient for selected list and slot rows.
-pub(crate) fn selected_row_gradient() -> BackgroundGradient {
-    BackgroundGradient::from(LinearGradient::to_right(vec![
-        ColorStop::percent(Color::srgba(0.15, 0.38, 0.58, 0.96), 0.0),
-        ColorStop::percent(Color::srgba(0.09, 0.24, 0.38, 0.94), 65.0),
-        ColorStop::percent(Color::srgba(0.06, 0.16, 0.26, 0.92), 100.0),
-    ]))
-}
-
 // ---------------------------------------------------------------------------
 // Shadows & glows
 // ---------------------------------------------------------------------------
-
-/// Subtle cyan outer glow for active filter pills and highlighted controls.
-pub(crate) fn active_pill_shadow() -> BoxShadow {
-    BoxShadow::new(
-        Color::srgba(0.28, 0.74, 0.98, 0.32),
-        Val::Px(0.0),
-        Val::Px(0.0),
-        Val::Px(1.0),
-        Val::Px(6.0),
-    )
-}
 
 /// Soft grounding drop shadow for cards and elevated containers.
 pub(crate) fn card_shadow() -> BoxShadow {
@@ -351,20 +298,15 @@ mod tests {
         for g in [
             panel_gradient(),
             card_gradient(),
-            card_header_gradient(TEXT_HEADER_CYAN),
-            tile_backdrop_gradient(),
-            pill_active_gradient(),
             button_gradient(ButtonKind::Primary),
             button_gradient(ButtonKind::Secondary),
             button_gradient(ButtonKind::Ghost),
             button_gradient(ButtonKind::Gold),
             button_gradient(ButtonKind::Danger),
-            selected_row_gradient(),
         ] {
             assert!(!g.0.is_empty());
             assert!(!g.0[0].is_empty());
         }
-        assert!(!active_pill_shadow().0.is_empty());
         assert!(!card_shadow().0.is_empty());
         assert!(!gold_glow().0.is_empty());
     }

@@ -779,6 +779,11 @@ impl FxScripts {
         let new = &self.runs[i];
         let event_of = |r: &LiveRun| r.blows.iter().flatten().next().map(|b| b.event);
         let event = event_of(new);
+        // Each shot that the player asks for is a use of its own, and both hands
+        // of a shot are one event.
+        let one_shot = new.caster == viewer::PLAYER
+            && viewer_bodies::driven::player_shot_of(new.ability).is_some();
+        let one_use = if one_shot { ONE_HIT } else { ONE_USE };
         for old in &self.runs[..i] {
             if old.caster != new.caster
                 || old.ability != new.ability
@@ -790,7 +795,7 @@ impl FxScripts {
             let age = new.born - old.born;
             let same = old.plan.name.eq_ignore_ascii_case(&new.plan.name);
             let both_shoot = old.plan.launches_projectile() && new.plan.launches_projectile();
-            if same && age > ONE_HIT || both_shoot && age > ONE_USE {
+            if same && age > ONE_HIT || both_shoot && age > one_use {
                 appearances.supersede(old.appearance);
             }
         }

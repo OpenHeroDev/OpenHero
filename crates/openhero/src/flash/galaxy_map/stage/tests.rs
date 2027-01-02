@@ -856,6 +856,8 @@ fn check(library: &Library, ops: &[DrawOp]) {
     let (mut layers, mut masks) = (0, 0);
     for op in ops {
         match op {
+            // The map never cuts.
+            DrawOp::BeginCut { .. } | DrawOp::EndCut => unreachable!(),
             DrawOp::BeginLayer { .. } => layers += 1,
             DrawOp::EndLayer { .. } => layers -= 1,
             DrawOp::BeginMask => masks += 1,

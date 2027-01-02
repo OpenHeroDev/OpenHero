@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::spawn_ledger::{Hold, PostRules, SpawnLedger};
+use viewer_music::vorbis::with_tables_read;
 
 mod body_size;
 mod foe_extra;
@@ -561,7 +562,8 @@ fn script_names(kit: &swtor_combat_data::arsenal::Kit) -> impl Iterator<Item = (
 /// Gives the effect runner each of a kit's abilities' scripts, with the
 /// clips their caster animations can play, and gives the body driver the
 /// ability's stun and knockdown animations. Answers how many abilities have
-/// a caster clip.
+/// a caster clip. Behind a loading screen, every core takes a part of the
+/// abilities.
 pub fn register_kit_clips<'a>(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -571,8 +573,7 @@ pub fn register_kit_clips<'a>(
     weapon: &str,
     owner: KitOwner,
 ) -> usize {
-    let mut named = 0;
-    for (id, name) in abilities {
+    let register = |(id, name): (AbilityId, &str)| {
         // Extract `PlayStunAnim` and knockdown actions from the ability's `epp`
         // scripts so stuns and knockdowns play their authored SWTOR animations.
         if let Ok(rec_fields) = catalog.fields_by_name(install, name) {
@@ -602,7 +603,7 @@ pub fn register_kit_clips<'a>(
                 }
             }
         }
-        if register_script_plans(
+        register_script_plans(
             install,
             catalog,
             source,
@@ -611,11 +612,15 @@ pub fn register_kit_clips<'a>(
             name,
             weapon,
             owner,
-        ) {
-            named += 1;
-        }
-    }
-    named
+        )
+    };
+    let abilities = abilities.into_iter();
+    let with_clip: Vec<bool> = if tor_vfs::priority::playing() {
+        abilities.map(register).collect()
+    } else {
+        each_on_a_core(abilities.collect(), register)
+    };
+    with_clip.into_iter().filter(|has_one| *has_one).count()
 }
 
 /// A file from `data/combat`, found in the working folder or beside the
@@ -754,6 +759,7 @@ pub fn start_sounds_build(
         let mut seen_event = std::collections::HashSet::new();
         let mut seen_file = std::collections::HashSet::new();
         let mut files = Vec::new();
+        let read = |s| banks.ogg(&install, s).ok().map(with_tables_read);
         for (id, name) in wanted {
             if !seen_ability.insert(id) {
                 continue;
@@ -767,7 +773,7 @@ pub fn start_sounds_build(
                 for l in &layers {
                     for s in &l.choices {
                         if seen_file.insert(*s) {
-                            files.push((*s, banks.ogg(&install, *s).ok()));
+                            files.push((*s, read(*s)));
                         }
                     }
                 }
@@ -785,7 +791,7 @@ pub fn start_sounds_build(
                     refs.push(s);
                 }
                 if seen_file.insert(s) {
-                    files.push((s, banks.ogg(&install, s).ok()));
+                    files.push((s, read(s)));
                 }
             }
             if !refs.is_empty() {
@@ -795,7 +801,7 @@ pub fn start_sounds_build(
         for (layer, refs) in swtor_combat_data::combat_audio::cut_sounds(&banks) {
             for &s in &refs {
                 if seen_file.insert(s) {
-                    files.push((s, banks.ogg(&install, s).ok()));
+                    files.push((s, read(s)));
                 }
             }
             combat_events.push((layer.to_string(), refs));
@@ -917,7 +923,8 @@ pub fn finish_catalog_build(mut commands: Commands, build: Option<ResMut<Catalog
 /// [`ArmBuild`]): both player class kits and
 /// the practice foes' records, then arms the player with the chosen loadout
 /// and each practice foe with its record's own abilities and health. With
-/// no install, the stand-in abilities stay.
+/// no install, the stand-in abilities stay. The practice foes are left out
+/// where none of them stands.
 pub fn prepare_arm(
     install: std::sync::Arc<tor_vfs::Install>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
@@ -928,6 +935,7 @@ pub fn prepare_arm(
     utilities: [u8; 8],
 ) -> ArmPrep {
     let started = std::time::Instant::now();
+    let mut marks = Marks::new();
     let mut log: Vec<String> = Vec::new();
     let source = swtor_world::catalog::InstallSource {
         catalog: &catalog,
@@ -974,7 +982,6 @@ pub fn prepare_arm(
         }
         None => swtor_combat_data::arsenal::Practice::default(),
     };
-    let mut marks = Marks::new();
     marks.mark("tables");
     // The loadout the player has now, and its class. Every other class's kit
     // is built if the options screen asks for one (`Armory::player_kit`),
@@ -985,7 +992,12 @@ pub fn prepare_arm(
     );
     marks.mark("player kits");
     let mut foes = std::collections::HashMap::new();
-    for record in FOE_LOOKS_MELEE.iter().chain(FOE_LOOKS_RANGED.iter()) {
+    // No practice foe stands in an area unless a setting asks for them. Reading
+    // the three records and their abilities took 0.35 to 0.9 seconds of a
+    // loading on a Steam Deck.
+    let practice_foes = area.is_none() || openhero_state::practice_foes_in_areas();
+    let records = FOE_LOOKS_MELEE.iter().chain(FOE_LOOKS_RANGED.iter());
+    for record in records.filter(|_| practice_foes) {
         match catalog.fields_by_name(&install, record) {
             Ok(fields) => {
                 let fight = swtor_combat_data::arsenal::npc_fight(
@@ -1178,20 +1190,31 @@ pub struct ArmBuild(pub bevy::tasks::Task<ArmPrep>);
 #[derive(Resource)]
 pub struct ArmReady(pub std::sync::Mutex<Option<ArmPrep>>);
 
-/// Starts [`ArmBuild`] once an area is loading and the catalog is ready.
-pub fn start_arm_build(
-    mut commands: Commands,
+/// Whether [`start_arm_build`] starts a worker in this frame: an area is
+/// loading, its abilities are not being read yet, and the install and the
+/// catalog are there to read them from.
+pub fn arm_build_is_due(
     load: Option<Res<AreaLoad>>,
     build: Option<Res<ArmBuild>>,
     ready: Option<Res<ArmReady>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
+) -> bool {
+    load.is_some()
+        && build.is_none()
+        && ready.is_none()
+        && shared_install.is_some()
+        && shared_catalog.is_some()
+}
+
+/// Starts [`ArmBuild`]. It runs when [`arm_build_is_due`].
+pub fn start_arm_build(
+    mut commands: Commands,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
     choice: Option<Res<openhero_state::AreaChoice>>,
     game: Res<Game>,
 ) {
-    if load.is_none() || build.is_some() || ready.is_some() {
-        return;
-    }
     let (Some(install), Some(catalog)) = (shared_install, shared_catalog) else {
         return;
     };
@@ -1202,20 +1225,18 @@ pub fn start_arm_build(
     let level = game.player_level;
     let area = choice.map(|choice| choice.id.clone());
     follow_ability_setting(&game);
-    info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
-    commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
-        async move {
-            prepare_arm(
-                install,
-                catalog,
-                loadout,
-                discipline,
-                Some(level),
-                area.as_deref(),
-                utilities,
-            )
-        },
-    )));
+    info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline}, level={level})");
+    commands.insert_resource(ArmBuild(viewer::loaders::pool().spawn(async move {
+        prepare_arm(
+            install,
+            catalog,
+            loadout,
+            discipline,
+            Some(level),
+            area.as_deref(),
+            utilities,
+        )
+    })));
 }
 
 /// Hands [`ArmBuild`]'s answer to [`arm`].
@@ -1296,6 +1317,12 @@ pub fn arm(
     set_area_levels(&mut game, &armory, &install, area.as_deref());
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
     arm_foes(&mut game, &armory, &install);
+    // That was the loadout change that waited for this area
+    // ([`loadout_can_change`]). One to another loadout is still to be made.
+    let gameplay = &game.menu.gameplay;
+    if (loadout, discipline.as_str()) == (gameplay.loadout, gameplay.discipline_key()) {
+        commands.remove_resource::<LoadoutRequest>();
+    }
     let line = format!(
         "abilities: {armed_count} player abilities and {} foe kits read in {:.1} s",
         armory.foes.len(),
@@ -1962,6 +1989,7 @@ fn decode_acb_barks(install: &tor_vfs::Install, lang: &str, key: &str) -> AcbBar
                     .entries_for(k)
                     .iter()
                     .filter_map(|(_, wem)| fmt_swtor::wwise::to_ogg(wem).ok())
+                    .map(with_tables_read)
                     .collect();
                 if !oggs.is_empty() {
                     decoded.push((k, oggs));
@@ -2420,21 +2448,19 @@ fn spawn_fx_sound_entity_with_meta(
         )
     } else {
         let start_vol = if fade_in > 0.02 { 0.01 } else { initial_vol };
-        (
-            commands.spawn((
-                viewer_music::sfx::AbilitySound,
-                viewer_music::sfx::ActiveVoiceMeta {
-                    priority,
-                    effective_gain: initial_vol,
-                    started_at,
-                    is_loop: looping,
-                    is_player,
-                },
-                AudioPlayer(handle),
-                settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
-            )),
-            1.0,
-        )
+        let mut sound = commands.spawn((
+            viewer_music::sfx::AbilitySound,
+            viewer_music::sfx::ActiveVoiceMeta {
+                priority,
+                effective_gain: initial_vol,
+                started_at,
+                is_loop: looping,
+                is_player,
+            },
+            settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
+        ));
+        viewer_music::sfx::play_file(&mut sound, handle, audio_sources, scaled_audio);
+        (sound, 1.0)
     };
     ec.insert((
         FxVoice {
@@ -3366,7 +3392,10 @@ pub fn play_fx_sounds(
                     .map(|choices| {
                         choices
                             .into_iter()
-                            .map(|s| (s, banks_arc.ogg(&install_arc, s).ok()))
+                            .map(|s| {
+                                let ogg = banks_arc.ogg(&install_arc, s).ok();
+                                (s, ogg.map(with_tables_read))
+                            })
                             .collect()
                     })
                     .collect()
@@ -3868,21 +3897,20 @@ pub fn play_combat_sounds(
             (1.0, vol)
         };
         let spawned = if let Some((owner, kind)) = ev.start_loop {
-            let ent = commands
-                .spawn((
-                    viewer_music::sfx::AbilitySound,
-                    viewer_music::sfx::ActiveVoiceMeta {
-                        priority,
-                        effective_gain: jitter_vol,
-                        started_at: app_now,
-                        is_loop: true,
-                        is_player: false,
-                    },
-                    CombatLoopSound { owner, kind },
-                    AudioPlayer(handle),
-                    PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
-                ))
-                .id();
+            let mut sound = commands.spawn((
+                viewer_music::sfx::AbilitySound,
+                viewer_music::sfx::ActiveVoiceMeta {
+                    priority,
+                    effective_gain: jitter_vol,
+                    started_at: app_now,
+                    is_loop: true,
+                    is_player: false,
+                },
+                CombatLoopSound { owner, kind },
+                PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
+            ));
+            viewer_music::sfx::play_file(&mut sound, handle, &audio_sources, &mut scaled_audio);
+            let ent = sound.id();
             same_frame_loops.insert((owner, kind), ent);
             ent
         } else if let Some(src) = audio_sources.get(&handle) {
@@ -3968,7 +3996,8 @@ pub fn load_kit_sounds(
                             let banks_arc = banks.clone();
                             tasks
                                 .push(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                                    (s, banks_arc.ogg(&install_arc, s).ok())
+                                    let ogg = banks_arc.ogg(&install_arc, s).ok();
+                                    (s, ogg.map(with_tables_read))
                                 }));
                         }
                     }
@@ -6218,6 +6247,20 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
     }
 }
 
+/// Whether a loadout change was asked for and can be made now.
+///
+/// While an area is loading it waits. [`arm`] makes it when the area starts,
+/// with the abilities that a worker has read meanwhile. Made at once, the same
+/// abilities were read on the main thread as well, and for the level of the
+/// practice arena, because no area is in play then. That froze the game for 0.8
+/// to 2.8 seconds on a Steam Deck, before the loading screen came up.
+pub fn loadout_can_change(
+    request: Option<Res<LoadoutRequest>>,
+    load: Option<Res<AreaLoad>>,
+) -> bool {
+    request.is_some() && load.is_none()
+}
+
 /// Swaps the player's loadout when the options screen asks: the bar, the
 /// basic attack and the resource, and the weapon in the body's hands. The
 /// body is built again with the new weapon, because a body's parts are made
@@ -6397,6 +6440,123 @@ mod script_weapon_tests {
         // The assault cannon has a table value of its own.
         assert_eq!(script_weapon_slots("BFG"), vec![(2, 8)]);
         assert_eq!(script_weapon(&WeaponMeshes::default()), "Saber");
+    }
+}
+
+#[cfg(test)]
+mod kit_script_tests {
+    use super::*;
+    use fmt_swtor::gom::epp;
+    use fmt_swtor::gom::fields::{Field, Fields, Value};
+    use fmt_swtor::gom::write::{bucket_of, bucket_record};
+
+    fn fields(values: Vec<(u64, Value)>) -> Vec<Field> {
+        let field = |(id, value)| Field { id, kind: 0, value };
+        values.into_iter().map(field).collect()
+    }
+
+    /// An install with `count` abilities. Each has a script of its own, with
+    /// one animation in it. A third of them knock down, and a third stun.
+    fn install_with_abilities(count: u64) -> (std::path::PathBuf, tor_vfs::Install) {
+        let record = |id: u64, name: String, values: Vec<(u64, Value)>| {
+            let fields = Fields {
+                header_ids: vec![],
+                class: 0,
+                fields: fields(values),
+            };
+            bucket_record(id, &name, &fields)
+        };
+        let mut records = Vec::new();
+        for n in 0..count {
+            let script = fields(vec![(
+                epp::SCRIPT_NAME,
+                Value::Str(format!("epp.test.script{n}")),
+            )]);
+            let scripts = vec![(Value::Int(0), Value::Object(script))];
+            records.push(record(
+                2 * n + 1,
+                format!("abl.test.ability{n}"),
+                vec![(epp::ABILITY_SCRIPTS, Value::Map(scripts))],
+            ));
+            let action = ["knockdown", "choke", "swing"][n as usize % 3];
+            let action = Value::Str(format!("{action}_{n}"));
+            let command = Value::Object(fields(vec![
+                (epp::COMMAND_KIND, Value::Enum(epp::PLAY_ACTION)),
+                (
+                    epp::COMMAND_STRINGS,
+                    Value::Map(vec![(Value::Enum(epp::KEY_ACTION), action)]),
+                ),
+            ]));
+            let step = fields(vec![(epp::COMMANDS, Value::List(vec![command]))]);
+            records.push(record(
+                2 * n + 2,
+                format!("epp.test.script{n}"),
+                vec![(epp::STEPS, Value::List(vec![Value::Object(step)]))],
+            ));
+        }
+        let root = std::env::temp_dir().join(format!("openhero-kit-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let bucket = tor_vfs::hash::file_hash("/resources/systemgenerated/buckets/test_0.bkt");
+        let archive = tor_vfs::myp::build(&[(bucket, &bucket_of(&records), false)]);
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), archive).unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        (root, install)
+    }
+
+    /// The abilities of a kit get the same scripts, stuns and knockdowns from
+    /// one thread and from many.
+    #[test]
+    fn many_threads_register_what_one_thread_does() {
+        const COUNT: u64 = 60;
+        let (root, install) = install_with_abilities(COUNT);
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let register = |first: u64| {
+            let abilities: Vec<(AbilityId, String)> = (0..COUNT)
+                .map(|n| (AbilityId(first + n), format!("abl.test.ability{n}")))
+                .collect();
+            let with_clip = register_kit_clips(
+                &install,
+                &catalog,
+                &source,
+                &Default::default(),
+                abilities.iter().map(|(id, name)| (*id, name.as_str())),
+                "Saber",
+                KitOwner::Other,
+            );
+            let made: Vec<_> = abilities
+                .iter()
+                .map(|(id, _)| {
+                    let scripts: Vec<_> = viewer_bodies::fx::ability_scripts(*id)
+                        .iter()
+                        .map(|plan| (plan.name.clone(), plan.action_clips.clone()))
+                        .collect();
+                    let stun = viewer_bodies::driven::ability_stun(*id);
+                    (scripts, stun, viewer_bodies::driven::ability_knockdown(*id))
+                })
+                .collect();
+            (with_clip, made)
+        };
+        // Behind a loading screen, every core takes a part of them.
+        let from_many = register(7_000_000);
+        tor_vfs::priority::set_playing(true);
+        let from_one = register(8_000_000);
+        tor_vfs::priority::set_playing(false);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(from_many, from_one);
+
+        let (with_clip, made) = from_many;
+        assert_eq!(with_clip, COUNT as usize);
+        for (n, (scripts, stun, knockdown)) in made.iter().enumerate() {
+            assert_eq!(scripts.len(), 1);
+            assert_eq!(scripts[0].0, format!("epp.test.script{n}"));
+            assert_eq!(*knockdown, n % 3 == 0);
+            let choke = swtor_world::clipset::IncapKind::Choke;
+            assert_eq!(*stun == choke, n % 3 == 1);
+        }
     }
 }
 

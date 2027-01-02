@@ -8,9 +8,6 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-/// Sprite sheet manifest containing faction emblems and discipline role icons.
-const SHEET_ICONS: &str = include_str!("../../../../data/ui/sheet_icons.txt");
-
 /// Caches decoded Bevy [`Image`] handles for character creation UI textures.
 #[derive(Resource, Default)]
 pub(crate) struct CcsIconCache {
@@ -101,12 +98,8 @@ impl CcsIconCache {
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
         if self.sprites.is_none() {
-            let shared = install?;
-            self.sprites = Some(viewer_hud::uiart::load_sprites(
-                &shared.0,
-                SHEET_ICONS,
-                images,
-            ));
+            let cut = crate::flash::sheet_ui::small_pictures(&install?.0);
+            self.sprites = Some(viewer_hud::uiart::sprites(cut, images));
         }
         self.sprites.as_ref().and_then(|m| m.get(name).cloned())
     }

@@ -930,6 +930,27 @@ impl<'gc> Object<'gc> {
         }
     }
 
+    /// Whether this is the object of a part that left the stage and is gone.
+    /// (OpenHero patch.)
+    pub(crate) fn is_removed_part(self) -> bool {
+        matches!(self.native_no_super(), NativeObject::RemovedPart)
+    }
+
+    /// Takes a part that left the stage out of its object, with everything that
+    /// the part had. Variables that still have the object do not keep the part
+    /// in memory then. (OpenHero patch.)
+    pub(crate) fn forget_part(self, mc: &Mutation<'gc>) {
+        let mut write = self.0.borrow_mut(mc);
+        if write.native.as_display_object().is_some() {
+            *write = ObjectData {
+                native: NativeObject::RemovedPart,
+                properties: PropertyMap::new(),
+                interfaces: None,
+                watchers: PropertyMap::new(),
+            };
+        }
+    }
+
     /// Get the underlying super object, if it exists.
     pub(super) fn as_super_object(self) -> Option<SuperObject<'gc>> {
         if let NativeObject::Super(zuper) = self.native_no_super() {

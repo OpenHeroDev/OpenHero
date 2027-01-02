@@ -233,6 +233,13 @@ pub(crate) enum DrawOp {
         colour: ColourChange,
         blend: Blend,
     },
+    /// What follows shows only inside this box, up to [`DrawOp::EndCut`]. The
+    /// box is exact, unlike the area of a layer. It does not go inside layers
+    /// or another cut.
+    BeginCut {
+        area: Rect,
+    },
+    EndCut,
     /// What follows shapes a mask and shows no colour.
     BeginMask,
     /// What follows shows only inside the mask.

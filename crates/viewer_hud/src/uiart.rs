@@ -206,20 +206,18 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
     art
 }
 
-/// Reads the pieces a sprite table names, for a window that keeps its own
-/// table. A piece the install does not have is left out.
-pub fn load_sprites(
-    install: &tor_vfs::Install,
-    table: &'static str,
+/// The pictures of pieces that [`cut_sprites`] has cut.
+pub fn sprites(
+    cut: &[(&'static str, fmt_swtor::dds::Decoded)],
     images: &mut Assets<Image>,
 ) -> HashMap<&'static str, Handle<Image>> {
-    cut_sprites(install, table)
-        .into_iter()
-        .map(|(name, cut)| (name, texture(images, &cut)))
+    cut.iter()
+        .map(|(name, cut)| (*name, texture(images, cut)))
         .collect()
 }
 
-/// The pixels of each piece a sprite table names.
+/// The pixels of each piece a sprite table names, for a window that keeps its
+/// own table. A piece the install does not have is left out.
 pub fn cut_sprites(
     install: &tor_vfs::Install,
     table: &'static str,

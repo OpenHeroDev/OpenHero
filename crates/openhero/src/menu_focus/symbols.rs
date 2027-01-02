@@ -1,12 +1,15 @@
 //! The buttons of the gamepad in use, as small drawings and as words.
 //!
-//! OpenHero draws them itself from circles, bars and letters. The hint bar
+//! OpenHero draws them itself from circles, bars and letters, because SWTOR
+//! has no pictures of them. Their bodies have the colours of SWTOR's interface,
+//! and the letters and shapes those of the gamepads. The hint bar
 //! uses [`draw`], and a tooltip that names a button uses [`press_to`]. A text
 //! about the game's controls uses [`source_name`]. The Xbox names are those of
 //! [`input::options::source_name`].
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
@@ -19,12 +22,15 @@ use super::nav::Dir;
 use super::steam_pads::{self, RealPad, SteamPads, VALVE};
 use super::targets::{Actions, Axis};
 use super::{MenuFocus, MenuFocusSet, MenuFocusSettings, Symbols};
+use crate::flash::retail_ui::TEXT_BRIGHT;
 use crate::flash::ui_theme;
 
 /// The inside of a drawn button, and its rim.
-const BODY: Color = Color::srgb(0.07, 0.09, 0.12);
-const RIM: Color = Color::srgb(0.80, 0.87, 0.93);
-const PLAIN: Color = ui_theme::TEXT_PRIMARY;
+const BODY: Color = Color::srgb(0.0, 0.07, 0.13);
+const RIM: Color = TEXT_BRIGHT;
+/// The cap of a stick.
+const CAP: Color = Color::srgb(0.04, 0.18, 0.28);
+const PLAIN: Color = TEXT_BRIGHT;
 const GREEN: Color = Color::srgb(0.49, 0.83, 0.42);
 const RED: Color = Color::srgb(0.96, 0.45, 0.42);
 const BLUE: Color = Color::srgb(0.47, 0.70, 0.98);
@@ -223,7 +229,7 @@ fn choose(
     now.family = shown(settings.symbols, now.detected, now.by_steam);
     now.swap = settings.swap_a_and_b;
     symbols.set_if_neq(now);
-    WORDS.store(pack(focus.is_shown(), now), Ordering::Relaxed);
+    set_words(pack(focus.is_shown(), now));
 }
 
 // --- Words ----------------------------------------------------------------
@@ -231,7 +237,21 @@ fn choose(
 /// What texts name, because much of the code that writes them has no access to
 /// Bevy's resources: whether a gamepad is in use, A and B swapped, and the
 /// family. It is 0, the mouse, until [`choose`] runs.
+#[cfg(not(test))]
 static WORDS: AtomicU8 = AtomicU8::new(0);
+
+// Tests run side by side, so each has words of its own.
+#[cfg(test)]
+thread_local! {
+    static WORDS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn set_words(words: u8) {
+    #[cfg(not(test))]
+    WORDS.store(words, Ordering::Relaxed);
+    #[cfg(test)]
+    WORDS.set(words);
+}
 
 fn pack(pad: bool, symbols: PadSymbols) -> u8 {
     u8::from(pad) | u8::from(symbols.swap) << 1 | (symbols.family as u8) << 2
@@ -255,7 +275,11 @@ fn unpack(words: u8) -> (bool, PadSymbols) {
 }
 
 fn words() -> (bool, PadSymbols) {
-    unpack(WORDS.load(Ordering::Relaxed))
+    #[cfg(not(test))]
+    let words = WORDS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let words = WORDS.get();
+    unpack(words)
 }
 
 /// Whether a tooltip should name the gamepad's buttons and not the mouse's.
@@ -376,6 +400,12 @@ enum Look {
     Wide(Cow<'static, str>),
 }
 
+/// Whether the drawing of a button is wider than it is high.
+pub(crate) fn is_wide(button: PadButton) -> bool {
+    use PadButton as P;
+    !matches!(button, P::South | P::East | P::West | P::North)
+}
+
 fn look(family: Family, button: PadButton) -> Look {
     use PadButton as P;
     let letter = |tone| Look::Letter(name(family, button), tone);
@@ -460,11 +490,8 @@ pub(crate) fn draw(
             // A stick from above: its cap inside the ring it moves in.
             to.spawn(disc(size, line, RIM.with_alpha(0.55)))
                 .with_children(|b| {
-                    b.spawn((
-                        outline(size * 0.68, line, true, RIM),
-                        BackgroundColor(ui_theme::PILL_BG),
-                    ))
-                    .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
+                    b.spawn((outline(size * 0.68, line, true, RIM), BackgroundColor(CAP)))
+                        .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
                 });
         }
         Symbol::DPad(axis) => {

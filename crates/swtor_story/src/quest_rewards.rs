@@ -14,6 +14,7 @@
 //! like); none of those are in these tables.
 
 use fmt_swtor::gom::fields::{Fields, Value};
+use fmt_swtor::gom::known::ItemRecord;
 use std::collections::HashMap;
 
 use swtor_world::catalog::PrototypeCatalog;
@@ -271,41 +272,61 @@ pub struct ItemLook {
     pub stacks: bool,
 }
 
-/// Each item's look, its name from the `str.itm` table in `lang` (read once
-/// for the lot); an item the install does not hold is left out.
+/// Each item's look, its name from the `str.itm` table in `lang`; an item the
+/// install does not hold is left out.
 pub fn item_looks(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
     items: &[u64],
     lang: &str,
 ) -> HashMap<u64, ItemLook> {
-    use fmt_swtor::stb;
-    let records: Vec<(u64, String, fmt_swtor::gom::known::ItemRecord)> = items
+    let mut fqns = Vec::new();
+    let records = items
         .iter()
         .filter_map(|&id| {
             let (fqn, fields) = catalog.fields_and_name_by_id(install, id).ok()?;
-            let record = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
-            Some((id, fqn, record))
+            fqns.push((id, fqn));
+            Some((id, ItemRecord::from_fields(&fields)))
         })
         .collect();
-    let bytes = install.read(&stb::path(lang, "itm")).and_then(Result::ok);
-    let entries = bytes
-        .as_deref()
-        .and_then(|b| stb::read(b).ok())
+    let names = install.read_kept(&fmt_swtor::stb::path(lang, "itm"));
+    let mut looks = looks_of(records, names.as_deref());
+    // An item of an addon brings its own name.
+    for (id, fqn) in fqns {
+        if let Some(look) = looks.get_mut(&id).filter(|look| look.name.is_empty())
+            && let Some(name) = swtor_world::new_items::display_name(install, &fqn)
+        {
+            look.name = name;
+        }
+    }
+    looks
+}
+
+/// The looks of `records`, with their names from `names`, the `str.itm` table.
+/// Without the table, or for a name it does not hold, the name stays empty.
+fn looks_of(records: Vec<(u64, ItemRecord)>, names: Option<&[u8]>) -> HashMap<u64, ItemLook> {
+    use fmt_swtor::stb;
+    let string = |record: &ItemRecord| {
+        let (_, sid) = stb::parse_ref(record.name_encoded.as_deref()?)?;
+        Some(sid)
+    };
+    let mut wanted: Vec<u64> = records
+        .iter()
+        .filter_map(|(_, record)| Some(string(record)? >> 32))
+        .collect();
+    wanted.sort_unstable();
+    let entries = names
+        .and_then(|b| stb::read_where(b, |id| wanted.binary_search(&(id >> 32)).is_ok()).ok())
         .unwrap_or_default();
     records
         .into_iter()
-        .map(|(id, fqn, record)| {
-            let name = record
-                .name_encoded
-                .as_deref()
-                .and_then(stb::parse_ref)
-                .and_then(|(_, sid)| {
+        .map(|(id, record)| {
+            let name = string(&record)
+                .and_then(|sid| {
                     stb::lookup(&entries, sid)
                         .first()
                         .map(|e| e.text.to_string())
                 })
-                .or_else(|| swtor_world::new_items::display_name(install, &fqn))
                 .unwrap_or_default();
             let look = ItemLook {
                 name,
@@ -478,6 +499,75 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    /// A string table with one line for each of `texts`.
+    fn names(texts: &[(u64, &str)]) -> Vec<u8> {
+        let mut table = vec![1, 0, 0];
+        table.extend((texts.len() as u32).to_le_bytes());
+        let mut offset = table.len() + texts.len() * 26;
+        for (id, text) in texts {
+            let len = (text.len() as u32).to_le_bytes();
+            table.extend(id.to_le_bytes());
+            table.extend([65, 1]);
+            table.extend(1.0f32.to_le_bytes());
+            table.extend(len);
+            table.extend((offset as u32).to_le_bytes());
+            table.extend(len);
+            offset += text.len();
+        }
+        table.extend(texts.iter().flat_map(|(_, text)| text.bytes()));
+        table
+    }
+
+    #[test]
+    fn items_get_their_names_from_the_table() {
+        let item = |string: Option<u64>| ItemRecord {
+            name_encoded: string.map(|s| format!("str.itm#{}", s << 32)),
+            icon: Some("icon".to_string()),
+            base_quality: Some(3),
+            stack_size: Some(99),
+            ..Default::default()
+        };
+        let items = || {
+            vec![
+                (1, item(Some(7))),
+                (2, item(Some(9))),
+                (3, item(Some(8))),
+                (4, item(None)),
+            ]
+        };
+        let table = names(&[
+            (5 << 32, "somebody else's"),
+            (7 << 32, "Medpac"),
+            (7 << 32 | 1, "Heals you."),
+            // Only the description has a line.
+            (9 << 32 | 1, "Glows."),
+        ]);
+        let looks = looks_of(items(), Some(&table));
+        let name = |id: u64| looks[&id].name.as_str();
+        assert_eq!([name(1), name(2)], ["Medpac", "Glows."]);
+        assert_eq!(
+            [name(3), name(4)],
+            ["", ""],
+            "no line, and no string at all"
+        );
+        let look = ItemLook {
+            name: "Medpac".to_string(),
+            icon: "icon".to_string(),
+            quality: 3,
+            stacks: true,
+        };
+        assert_eq!(looks[&1], look);
+
+        // Without the table, or with one that cannot be read, the rest of an
+        // item's look is still there.
+        let nameless = ItemLook {
+            name: String::new(),
+            ..look
+        };
+        assert_eq!(looks_of(items(), None)[&1], nameless);
+        assert_eq!(looks_of(items(), Some(b"broken"))[&1], nameless);
     }
 
     #[test]

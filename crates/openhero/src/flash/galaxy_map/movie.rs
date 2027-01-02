@@ -44,7 +44,7 @@ pub(super) fn log_once(message: &str) {
     static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let Ok(mut seen) = SEEN.lock() else { return };
     if seen.get_or_insert_default().insert(message.to_string()) {
-        bevy::log::warn!("galaxy map: {message}");
+        bevy::log::warn!("interface movies: {message}");
     }
 }
 
@@ -66,6 +66,10 @@ pub(crate) struct CharId(pub(crate) u32);
 /// A clip that code can put on the stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Symbol(pub(super) CharId);
+
+/// A clip to read for [`Library::load_clips`]: the movie and the exported name.
+/// An empty name is the movie's main timeline.
+pub(crate) type ClipName<'a> = (&'a str, &'a str);
 
 /// Something a display list can place.
 #[derive(Debug)]
@@ -259,15 +263,7 @@ impl Library {
     /// a movie's plain SWF bytes by its name. This decodes pictures and cuts
     /// shapes into triangles, so call it on a background task.
     pub(crate) fn load(read: &dyn Fn(&str) -> Option<Arc<Vec<u8>>>, roots: &[&str]) -> Library {
-        let mut builder = Builder {
-            source: read,
-            movies: HashMap::new(),
-            made: HashMap::new(),
-            pictures: HashMap::new(),
-            slices: HashMap::new(),
-            open: Vec::new(),
-            library: Library::empty(),
-        };
+        let mut builder = Builder::new(read);
         for movie in roots {
             builder.whole_movie(&stem(movie), true);
         }
@@ -286,6 +282,52 @@ impl Library {
             }
         }
         builder.library
+    }
+
+    /// Read only these clips and everything in them. The rest of their movies
+    /// is left out. Call it on a background task, as [`Library::load`].
+    pub(crate) fn load_clips(
+        read: &dyn Fn(&str) -> Option<Arc<Vec<u8>>>,
+        clips: &[ClipName],
+    ) -> Library {
+        let mut builder = Builder::new(read);
+        for (movie, name) in clips {
+            let movie = stem(movie);
+            if name.is_empty() {
+                builder.main_timeline(&movie);
+            } else if let Some(id) = builder.export(&movie, name) {
+                builder
+                    .library
+                    .exports
+                    .insert((movie, (*name).to_string()), id);
+            }
+        }
+        builder.library
+    }
+
+    /// The clip inside another one that `path` leads to, as the first frames
+    /// place it. The steps of the path are separated by dots. Each one is a
+    /// clip's name, or `#` and the depth of a clip without a name.
+    pub(crate) fn nested(&self, symbol: &Symbol, path: &str) -> Option<Symbol> {
+        let mut at = symbol.0;
+        for step in path.split('.').filter(|step| !step.is_empty()) {
+            let depth = step.strip_prefix('#').and_then(|n| n.parse::<u16>().ok());
+            let list = &self.sprite(at)?.frames.first()?.list;
+            at = list
+                .iter()
+                .find(|placed| match depth {
+                    Some(depth) => placed.depth == depth,
+                    None => placed.name.as_deref() == Some(step),
+                })?
+                .character;
+        }
+        Some(Symbol(at))
+    }
+
+    /// Whether the clip's own timeline has a frame with this label.
+    pub(crate) fn has_label(&self, symbol: &Symbol, label: &str) -> bool {
+        self.sprite(symbol.0)
+            .is_some_and(|sprite| sprite.labels.contains_key(&label.to_ascii_lowercase()))
     }
 
     /// An exported clip of a movie, by its name.
@@ -371,7 +413,30 @@ struct Builder<'a> {
     library: Library,
 }
 
+impl<'a> Builder<'a> {
+    fn new(source: &'a dyn Fn(&str) -> Option<Arc<Vec<u8>>>) -> Self {
+        Self {
+            source,
+            movies: HashMap::new(),
+            made: HashMap::new(),
+            pictures: HashMap::new(),
+            slices: HashMap::new(),
+            open: Vec::new(),
+            library: Library::empty(),
+        }
+    }
+}
+
 impl Builder<'_> {
+    /// Read a movie's main timeline.
+    fn main_timeline(&mut self, movie: &str) {
+        if let Some(raw) = self.movie(movie) {
+            let sprite = self.sprite(movie, &raw.root);
+            let id = self.push(Character::Sprite(sprite));
+            self.library.roots.insert(movie.to_string(), id);
+        }
+    }
+
     fn note(&mut self, message: String) {
         log_once(&message);
         if !self.library.left_out.contains(&message) {
@@ -417,9 +482,7 @@ impl Builder<'_> {
             }
         }
         if root {
-            let sprite = self.sprite(movie, &raw.root);
-            let id = self.push(Character::Sprite(sprite));
-            self.library.roots.insert(movie.to_string(), id);
+            self.main_timeline(movie);
         }
     }
 

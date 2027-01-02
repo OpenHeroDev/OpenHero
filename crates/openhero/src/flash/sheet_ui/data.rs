@@ -11,19 +11,16 @@ use super::super::char_stats::Inputs;
 use super::super::discipline::{self, StyleSheet};
 use super::super::inventory_ui::PlayerInventory;
 use super::super::kit::Tip;
-use super::super::ui_theme;
+use super::super::retail_ui::{self, CANNOT_PAY, HEADING, MONEY, Quality, TEXT_BRIGHT, TITLE_BLUE};
 use crate::taxi::credits_text;
 
-/// The colour SWTOR rings an item of this quality with.
-pub(in crate::flash) fn quality_colour(quality: u32) -> Color {
-    match quality {
-        1 => Color::srgb_u8(0x00, 0xBE, 0xFF),
-        3 => Color::srgb_u8(0x02, 0xAF, 0x02),
-        4 => Color::srgb_u8(0x0F, 0x6E, 0xFF),
-        5 => Color::srgb_u8(0x76, 0x04, 0xF7),
-        6.. => Color::srgb_u8(0xFD, 0xD5, 0x4D),
-        _ => Color::WHITE,
-    }
+/// The text of a tooltip, and the same for what matters less.
+const WHITE: Color = Color::WHITE;
+const MUTED: Color = Color::srgba(1.0, 1.0, 1.0, 0.6);
+
+/// The colour SWTOR writes the name of an item of this quality in.
+pub(in crate::flash) fn quality_colour(number: u32) -> Color {
+    retail_ui::quality_colour(Quality::from_number(number))
 }
 
 /// An ability of the ability tree.
@@ -272,7 +269,7 @@ pub(in crate::flash) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, 
 
 /// `tip` with what the character lacks to equip the item, in red.
 pub(in crate::flash) fn with_unmet(mut tip: Tip, unmet: &[swtor_world::gear_rules::Unmet]) -> Tip {
-    let lines = unmet.iter().map(|why| (why.text(), ui_theme::TEXT_DANGER));
+    let lines = unmet.iter().map(|why| (why.text(), CANNOT_PAY));
     tip.lines.extend(lines);
     tip
 }
@@ -298,30 +295,24 @@ pub(in crate::flash) fn item_tip_with(
             format!("{} {armour}", slot_display_name(slot))
                 .trim()
                 .to_string(),
-            ui_theme::TEXT_COUNT,
+            TEXT_BRIGHT,
         );
     }
     if let Some(w) = &item.weapon {
         say(
             format!("{}-{} {} Damage", w.min, w.max, w.damage_type),
-            ui_theme::TEXT_PRIMARY,
+            WHITE,
         );
     }
     if item.armor_rating > 0 {
-        say(
-            format!("{} Armor Rating", item.armor_rating),
-            ui_theme::TEXT_PRIMARY,
-        );
+        say(format!("{} Armor Rating", item.armor_rating), WHITE);
     }
     if let (Some(_), Some((now, most))) = (item.equip_slot, durability) {
-        say(format!("Durability: {now}/{most}"), ui_theme::TEXT_MUTED);
+        say(format!("Durability: {now}/{most}"), MUTED);
     }
-    say(item_description(item), ui_theme::TEXT_SUCCESS);
-    say(
-        format!("{price}: {} credits", credits_text(credits)),
-        ui_theme::TEXT_MUTED,
-    );
-    say(hint.to_string(), ui_theme::TEXT_HEADER_CYAN);
+    say(item_description(item), MONEY);
+    say(format!("{price}: {} credits", credits_text(credits)), MUTED);
+    say(hint.to_string(), TITLE_BLUE);
     Tip {
         title: item.name.clone(),
         colour: quality_colour(item.quality),
@@ -339,20 +330,20 @@ pub(in crate::flash) fn ability_tip(
 ) -> Tip {
     let mut lines = vec![(
         if passive { "Passive" } else { "Active" }.to_string(),
-        ui_theme::TEXT_COUNT,
+        TEXT_BRIGHT,
     )];
     if cooldown > 0.0 {
-        lines.push((format!("Cooldown: {cooldown:.0}s"), ui_theme::TEXT_COUNT));
+        lines.push((format!("Cooldown: {cooldown:.0}s"), TEXT_BRIGHT));
     }
     if !description.is_empty() {
-        lines.push((description.to_string(), ui_theme::TEXT_PRIMARY));
+        lines.push((description.to_string(), WHITE));
     }
     if !hint.is_empty() {
-        lines.push((hint.to_string(), ui_theme::TEXT_HEADER_CYAN));
+        lines.push((hint.to_string(), TITLE_BLUE));
     }
     Tip {
         title: name.to_string(),
-        colour: ui_theme::TEXT_HEADER_GOLD,
+        colour: HEADING,
         lines,
     }
 }

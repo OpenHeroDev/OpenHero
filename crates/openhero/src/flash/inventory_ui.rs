@@ -441,14 +441,17 @@ pub(crate) fn armor_table(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> &'static fmt_swtor::gom::known::ArmorTable {
-    static TABLE: std::sync::OnceLock<fmt_swtor::gom::known::ArmorTable> =
-        std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        catalog
-            .fields_by_name(install, fmt_swtor::gom::known::ARMOR_TABLE)
-            .map(|f| fmt_swtor::gom::known::ArmorTable::from_fields(&f))
-            .unwrap_or_default()
-    })
+    use fmt_swtor::gom::known::{ARMOR_TABLE, ArmorTable};
+    static TABLE: std::sync::OnceLock<ArmorTable> = std::sync::OnceLock::new();
+    static NONE: ArmorTable = ArmorTable { by_weight: vec![] };
+    if let Some(table) = TABLE.get() {
+        return table;
+    }
+    // A failed read is not kept, so the next one tries again.
+    match catalog.fields_by_name(install, ARMOR_TABLE) {
+        Ok(fields) => TABLE.get_or_init(|| ArmorTable::from_fields(&fields)),
+        Err(_) => &NONE,
+    }
 }
 
 /// A weapon's damage by its kind, quality and item level, as its tooltip shows
@@ -739,17 +742,35 @@ fn restore_counts(bag: &mut [(u8, ItemEntry, String)], counts: &[(u8, u32)]) {
     }
 }
 
+/// What the played character saved, with the starting weapon of their own
+/// style. `None` for a new character, who has saved nothing.
+fn saved_gear(style: &str) -> Option<super::outfitter::SavedGear> {
+    let mut saved = super::outfitter::SavedGear::load()?;
+    fit_starters(&mut saved.equipped, &saved.bag, style);
+    Some(saved)
+}
+
+/// The record of the weapon that the played character will hold in the main
+/// hand once their gear has been read ([`resolve_seed`]).
+pub(crate) fn main_hand_to_be() -> Option<String> {
+    let style = crate::charselect::style();
+    let worn = match saved_gear(style) {
+        Some(saved) => saved.equipped,
+        None => starter_records(origin(), style),
+    };
+    worn.into_iter()
+        .rfind(|(slot, _)| *slot == SLOT_MAIN_HAND)
+        .map(|(_, record)| record)
+}
+
 pub(crate) fn resolve_seed(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> Seed {
     let key = seed_key();
     let style = crate::charselect::style();
-    let (equipped, bag, counts, hide_helmet) = match super::outfitter::SavedGear::load() {
-        Some(mut saved) => {
-            fit_starters(&mut saved.equipped, &saved.bag, style);
-            (saved.equipped, saved.bag, saved.counts, saved.hide_helmet)
-        }
+    let (equipped, bag, counts, hide_helmet) = match saved_gear(style) {
+        Some(saved) => (saved.equipped, saved.bag, saved.counts, saved.hide_helmet),
         None => {
             let given: Vec<(u8, String)> = std::env::var("OPENHERO_GIVE_ITEMS")
                 .unwrap_or_default()
@@ -997,6 +1018,18 @@ impl PlayerInventory {
             .flatten()
     }
 
+    /// The record of the weapon in the main hand.
+    pub(crate) fn main_hand_record(&self) -> Option<String> {
+        let weapon = self.equipped[SLOT_MAIN_HAND as usize - 1].as_ref()?;
+        self.item_records.get(&weapon.id).cloned()
+    }
+
+    /// Whether the slots hold the gear of the character that `key` names
+    /// ([`seed_key`]), read from the install.
+    pub(crate) fn holds_gear_of(&self, key: &str) -> bool {
+        self.seeded_with_catalog && self.seeded_class.as_deref() == Some(key)
+    }
+
     /// Clears the seeded marker so the next sync re-reads `gear.txt` from disk.
     pub(crate) fn clear_seed(&mut self) {
         self.seeded_class = None;
@@ -1018,7 +1051,7 @@ impl PlayerInventory {
     ) {
         if let (Some(inst), Some(cat)) = (install, catalog) {
             let key = seed_key();
-            if self.seeded_with_catalog && self.seeded_class.as_deref() == Some(&key) {
+            if self.holds_gear_of(&key) {
                 return;
             }
             let seed = match self.gear_icons.as_mut().and_then(|g| g.seed.take()) {

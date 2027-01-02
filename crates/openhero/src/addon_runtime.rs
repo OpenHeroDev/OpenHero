@@ -628,11 +628,12 @@ fn apply_reload_diff(
         viewer_bodies::clear_player_look_cache();
     }
 
-    // 3. VFX textures and models.
-    if diff.affects_fx
-        && let Some(mut fx_cache) = world.get_resource_mut::<viewer_fx::fx::FxTextureCache>()
-    {
-        fx_cache.clear_for_reload();
+    // 3. Weapon effects, and VFX textures and models.
+    if diff.affects_fx {
+        viewer_bodies::fx::forget_weapon_fx();
+        if let Some(mut fx_cache) = world.get_resource_mut::<viewer_fx::fx::FxTextureCache>() {
+            fx_cache.clear_for_reload();
+        }
     }
 
     // 3b. Audio banks and decoded WEM caches.

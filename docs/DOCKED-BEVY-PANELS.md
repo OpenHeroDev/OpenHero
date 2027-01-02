@@ -1,6 +1,8 @@
 # Docked Bevy panels and custom menubar items
 
-OpenHero runs Star Wars The Old Republic's Scaleform HUD inside Ruffle and renders the HUD as an image overlay (`OverlayNode`). Because Bevy owns the application window and Ruffle renders on its own thread, Bevy UI panels can dock onto rectangular regions of either shipped Scaleform windows or custom Flash window shells. This lets complex data-heavy tools use Bevy UI while the surrounding titlebar, close button, dragging, and Escape stack remain native Flash. For custom Flash menus built from native CLIK widgets, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
+OpenHero runs most of SWTOR's interface as the game's own Flash movies inside Ruffle, and it draws its own windows with Bevy. Those windows use SWTOR's interface art, read from the player's game files while the program runs. OpenHero contains none of that art.
+
+This document is the style guide for the Bevy windows. It also says how a window is docked in its frame and how a SWTOR window is rebuilt. For menus built from SWTOR's Flash controls, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md). For how SWTOR's movies work, see [SCALEFORM-MOVIE-GUIDE.md](SCALEFORM-MOVIE-GUIDE.md).
 
 ## Docking onto shipped Scaleform windows
 
@@ -10,13 +12,18 @@ Shipped Scaleform windows expose target rectangles through `PrefsDockState` in `
 
 The old `PreferencesWindow` overlays (`menubar_dock` and `issue_dock`) are removed because the Preferences window now runs in Bevy UI (`openhero_preferences`).
 
-## Docking inside custom Flash window shells
+## Window frames
 
-Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` shell via `docks::modern_window_shell_spec_at` in `crates/openhero/src/flash/docks.rs`, then dock a Bevy `Node` inside its glowing blue inner border. Flash owns the titlebar, drag hit area, `X` close button, bottom bezel, Escape-stack ordering, and drag position persistence (`Moved(x, y)`), while Bevy renders the interior list, grid, or preview widgets.
+`crates/openhero/src/flash/window_frame.rs` draws the frames in Bevy. It handles the title, the close button, dragging, the order of the windows and their places. The window draws everything inside the frame.
 
-`docks::modern_window_dock_frac` reads the live window bounds from `HudThread::window_hit_rects()` and subtracts four logical-pixel insets (`MODERN_WINDOW_INSET_LEFT = 18.0`, `MODERN_WINDOW_INSET_TOP = 62.0`, `MODERN_WINDOW_INSET_RIGHT = 26.0`, `MODERN_WINDOW_INSET_BOTTOM = 46.0`) to produce normalized screen fractions `[left, top, right, bottom]`.
+| `RustFrameChrome` | SWTOR's frame | Used by |
+| --- | --- | --- |
+| `DockedPanel` | `window_small`, with a black title in a bright bar | Most windows |
+| `ModernWindow` | `window`, with a strip for tabs and no title | The character sheet |
+| `Dialog` | `common_dialog_window`, the small frame of questions | The Escape menu |
+| `Standard` | `StandardWindowFrame`, the older large frame | Preferences and the vendor |
 
-`DockedPanel` is SWTOR's `window_small` frame, which its inventory window uses, with the dark content box switched off. The title is black on the blue header. `ModernWindow` is SWTOR's `window` frame. Both share the same outline, but `ModernWindow` lays a dark strip for tabs over the header. The character sheet uses `ModernWindow` without a title, as SWTOR's does, and has its own insets in `sheet_ui/layout.rs`.
+`docks::insets` gives the distance from each edge of the frame to the inside of the window. `docks::modern_window_dock_frac` turns the inside into fractions of the screen.
 
 | Menu ID | Title | Shell size | Module | Notes |
 | --- | --- | --- | --- | --- |
@@ -28,8 +35,8 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` sh
 | `openhero_escape` | `OPTIONS` | Fitted to the stage as it opens | `crates/openhero/src/flash/game_windows/` | The Escape menu. |
 | `openhero_abilities` | `ABILITIES` | Fitted to the stage as it opens | `crates/openhero/src/flash/game_windows/` | The player's abilities with a search box. |
 | `openhero_vendor` | The vendor's name | Fitted to the stage as it opens | `crates/openhero/src/flash/game_windows/` | The FOR SALE, BUY BACK and REPAIR pages of a vendor. |
-| `openhero_save_game` | `SAVE GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot creation and overwrite UI opened from the Escape menu `Save` button. |
-| `openhero_load_game` | `LOAD GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot browser opened from the Escape menu `Load` button or Character Select `LOAD` button. |
+| `openhero_save_game` | `SAVE GAME` | `768x728` | `crates/openhero/src/save_menu.rs` | Save slot creation and overwrite UI opened from the Escape menu `Save` button. |
+| `openhero_load_game` | `LOAD GAME` | `768x728` | `crates/openhero/src/save_menu.rs` | Save slot browser opened from the Escape menu `Load` button or Character Select `LOAD` button. |
 | `openhero_travel` | `SELECT MAP` | `860x620` | `crates/openhero/src/picker_dock.rs` | Searchable area picker for switching maps (`PickerDockState`). |
 | `openhero_spawner` | `SPAWN NPC` | `920x680` | `crates/openhero/src/picker_dock.rs` | Searchable NPC spawner menu (`PickerDockState`). |
 
@@ -38,7 +45,7 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` sh
 These two windows replace SWTOR's own character sheet and inventory movies. `sheet_ui::set_open` opens and closes them, and only one of them is open at a time. The character sheet also closes the Wardrobe, because both show the 3D preview.
 
 - `layout.rs` holds every position in design units. One slot is 51 units wide and the next slot starts 60 units further. The body is 1550 by 790 units. A test compares the grid with SWTOR screenshots.
-- `draw.rs` draws the windows with the shared theme. The small icons come from SWTOR's atlases through `data/ui/sheet_icons.txt`. A piece written `WxH@n` is the movie's n-th region of that size, counted from 0.
+- `draw.rs` draws the windows with the shared SWTOR controls. The small icons come from SWTOR's atlases through `data/ui/sheet_icons.txt`. A piece written `WxH@n` is the movie's n-th region of that size, counted from 0.
 - `data.rs` reads the ability tree and writes the tooltips and the Details list.
 - `mod.rs` handles the mouse and the keyboard. It puts commands in `Overlay::local_commands` under the names SWTOR's movies use, so `drain_hud_commands` has one set of rules for both.
 - A drag that leaves the window is carried by the HUD's own dragger, so an item can be dropped on another HUD window or on the world.
@@ -85,8 +92,8 @@ Keep a window in Flash when it works, or when most of it is animated artwork tha
 ### Building the window
 
 1. Give the window an `openhero_` menu ID. Add it to `BUILTIN_DOCKED_IDS` and `docked_shell_spec` in `custom_menus.rs`.
-2. Pick the frame. Use `DockedPanel`, which has the title in its blue header, for almost every window. Use `ModernWindow` without a title only when the window's main tabs stand in the header.
-3. Leave the frame, the title, the close button and the dragging to Flash. Draw everything inside the frame in plain Bevy UI with `ui_theme.rs`. Do not copy Flash outlines or button art. Item icons, ability icons and small symbols still come from the game's files.
+2. Pick the frame that SWTOR's own window has, from the table of window frames above.
+3. Leave the frame, the title, the close button and the dragging to `window_frame.rs`. Draw everything inside the frame with the shared SWTOR controls. Match the sizes, the spacing and the text colours of SWTOR's window.
 4. Keep every position in design units in one place, and scale them to the frame. Size the frame for the stage as it opens, so it fits at 1280 by 720 and grows on larger screens.
 5. Send what the player does through `Overlay::local_commands`, under the command names SWTOR's movie uses. `drain_hud_commands` then has one set of rules for the movie and for the Bevy window. Do not write a second copy of a rule in the window.
 6. Read what the window shows from OpenHero's own state, not from the movie.
@@ -118,9 +125,55 @@ For Preferences, the Flash `PreferencesWindow` movie and the standalone `openher
 
 The Mission Log is the next window to rebuild. It shows a list beside a page of text, and it is the last window of this kind that needs `reveal_loaded_panel_windows` and the start-up warm-up for its content.
 
-## Shared Bevy UI theme
+## Shared SWTOR controls
 
-Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src/flash/ui_theme.rs` so they match SWTOR's window frames. The theme provides surface and border color constants, corner radius constants (`RADIUS_SM`, `RADIUS_MD`, `RADIUS_LG`), vertical and radial `BackgroundGradient` presets, `BoxShadow` glow helpers, `ButtonKind` color and gradient tables, and `text_font` helpers using the loaded `SWTOREuro` font (`GameUiFont`).
+`crates/openhero/src/flash/retail_ui/` has the controls that all the windows share.
+
+### How they work
+
+A window spawns ordinary Bevy nodes. A `RetailPart` on a node names the piece of SWTOR's art that the node shows. A `RetailControl` holds whether the control is selected or disabled. The systems in `dress.rs` put the picture behind the node and change it with the mouse. The window's own code never handles pictures.
+
+The art is drawn once, with the loader and the renderer of the galaxy map. Every state of every control gets a place on one sheet. Large frames have a sheet of their own. Both sheets are made in the background while the program starts, so they are ready before the first window opens. The nodes then show pieces of the sheet. The glow of a control reaches beyond its node and does not change the layout.
+
+Without the game's files a node keeps the plain colours of `ui_theme.rs`. Its size and place are the same.
+
+### Which control to use
+
+SWTOR has two generations of controls. A window should keep to one of them.
+
+| Need | Older windows, such as Preferences | Newer windows, such as the character sheet |
+| --- | --- | --- |
+| Frame | `Standard`, `Dialog` | `DockedPanel`, `ModernWindow` |
+| Button | `ButtonPlain` | `ButtonNotched`, `ButtonNotchedBig` |
+| Confirm, destroy, pay | `ButtonPlain`, `ButtonRed` | `ButtonGold`, `ButtonRed`, `ButtonGreen` |
+| Tabs | `TabBottom` | `TabTop` for the main tabs, `TabSub` inside the window |
+| Lines | `DividerRow` between rows | `Divider` and `DividerFade` |
+| Scroll bar | `ScrollTrack` and `ScrollThumb` | `ScrollTrackThin` and `ScrollThumbThin` |
+| List row | `ListRow` | `ListRowWide` |
+
+Both use the same checkboxes, radio buttons, dropdowns, text boxes, slots and dividers. `ContentFrame` is the normal box for a group of controls.
+
+### Rules
+
+1. Use the functions in `widgets.rs`. They take a node from the caller, so the window decides the place and the size.
+2. Put the window's own markers and its `MenuTarget` on the node that the function returns.
+3. Change `RetailControl` or `RetailScroll` to change what a control shows, and only when the value differs. Do not write background or border colours to a node with a `RetailPart`, because the systems remove them.
+4. The picture is the first child of its node. Code that looks for a child has to use a marker.
+5. Do not clip a control itself, or its glow is cut off. Clip the list around it.
+6. A window that finds out itself what the mouse is over sets `RetailControl::pointer`. All others leave it empty.
+7. Use the colours and sizes of `retail_ui`. Headings are amber (`HEADING`), text is light blue (`TEXT`), numbers that the player changes are yellow (`VALUE`), and item names use `quality_colour`.
+8. Text has 14 design pixels, headings 16, titles 20, and tooltips 12.
+9. A window that SWTOR does not have follows the most similar window that it does have.
+
+### What is inferred
+
+- SWTOR's newer controls play an animation when their state changes. OpenHero fades between the two pictures over the same time.
+- Many of SWTOR's clips have no usable grid for stretching. The comments in `parts.rs` say where the fixed edges were chosen.
+- The letters on buttons have the normal weight with a little extra space between them, as in pictures of the live game.
+
+### What keeps the old theme
+
+`ui_theme.rs` still draws character creation, the reply stick and the on-screen keyboard of the gamepad. It also gives the shared controls their plain colours while there is no art.
 
 ## Pointer and keyboard routing
 
@@ -133,3 +186,20 @@ Top-bar categories and dropdown entries are managed by `MenubarRegistry` and `Me
 - Categories (`MenubarCategory`) include `Character`, `Content`, `Exploration`, `Social`, `Options`, and `Cartel`. Disabled categories are hidden and excluded from `as.Menubar.doLayout()`.
 - Built-in `MenuBarPulldownOption` objects are snapshotted once on `as.Menubar` with their original `on*PulldownSelect` handler name (`__openhero_orig_handler`), so moving an item between categories preserves its original action.
 - Custom items are registered at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)`. When selected in the HUD, `ExternalInterface` emits `cmdOpenHeroMenubarSelect` with the item `id`, which `crates/openhero/src/flash/commands.rs` routes to built-in custom menus, `WindowRegistry::toggle`, or `onMenubarSelect`.
+
+## Windows that flicker
+
+A window that moves must not draw its content anew. The place of a window on the screen has small rounding errors, so a scale that is computed from it changes a little in every frame. Pass each such scale through `window_frame::steady` before you draw with it or put it into the value that decides whether the window is redrawn. Never put the place of the window into that value.
+
+The kit gives new nodes their art before Bevy sorts the nodes from back to front. A system of your own that spawns nodes in `PostUpdate` must run before `UiSystems::Prepare` and before `UiSystems::Stack`. Otherwise its nodes lie behind everything else for one frame.
+
+## Tabs need something to stand on
+
+SWTOR's top tabs (`TabTop`, `TabVendor`, `TabSub`) have no lower edge. Place them so that their lower edge touches the upper edge of the panel whose page they choose. `TabBottom` hangs from a line in the same way. Use buttons for choices that change no page.
+
+The mark of a checkbox is a plain square in SWTOR's colours, because SWTOR's own picture is too coarse. `widgets::checkbox` draws it, and `widgets::check_mark` draws it into a box that a window places itself.
+
+## Two traps of Bevy's layout
+
+- A text node must not have `min_width: Val::Px(0.0)` unless it also grows with `flex_grow`. Bevy takes the least width as the width, so the text disappears. Put the text inside a node with that setting instead.
+- A stretched node with margins gets a width below zero while its window has no size yet, and Bevy stops the game for that. Give the node `min_width: Val::ZERO`, or use padding. A text node always uses padding.

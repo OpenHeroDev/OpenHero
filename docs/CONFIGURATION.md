@@ -224,6 +224,7 @@ range. A value that OpenHero cannot read is ignored, and the default is used.
 | Free Pointer Speed | `gamepad_menu_pointer_speed` | 0.2 to 2 screen heights per second | 0.8 |
 | Button Symbols | `gamepad_menu_symbols` | `automatic`, `xbox`, `playstation`, `nintendo` or `steam_deck` | `automatic` |
 | Show Hint Bar | `gamepad_menu_hints` | 0 or 1 | 1 |
+| Show Hints in Conversations | `gamepad_menu_conversation_hints` | 0 or 1 | 1 |
 | Window Ring | `gamepad_menu_ring` | `stay_open` or `hold_and_release` | `stay_open` |
 
 While Use Windows With the Gamepad is off, the gamepad keeps controlling the

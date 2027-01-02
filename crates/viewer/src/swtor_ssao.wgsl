@@ -38,7 +38,12 @@ fn tap_pair(uv: vec2<f32>, offset: vec2<f32>, d: f32, reach: f32) -> f32 {
 
 @fragment
 fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let uv = in.uv;
+    // This picture has half the size of the depth picture, so a pixel of it lies
+    // on the corner of four depth pixels. It takes the middle of one of them.
+    // Otherwise rounding picks the depth pixels, the two taps of a pair are not
+    // equally far away, and slanted surfaces get faint lines and a grey film.
+    let size = view.main_pass_viewport.zw;
+    let uv = (floor(in.uv * size + 0.25) + 0.5) / size;
     let d = depth_at(uv);
     // The formula gives no occlusion at the far end, and the taps would
     // only confirm it.
@@ -56,7 +61,7 @@ fn occlusion(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         vec2<f32>(0.0100199, -0.192422),
     );
     // The noise depends on the place on screen alone, so it never moves.
-    let noise = fract(sin(dot(uv, vec2<f32>(12.9898, 78.233))) * 43758.5);
+    let noise = fract(sin(dot(in.uv, vec2<f32>(12.9898, 78.233))) * 43758.5);
     let aspect = view.main_pass_viewport.w / view.main_pass_viewport.z;
     let nearest = max(d, 1e-6);
     var small = 0.0;

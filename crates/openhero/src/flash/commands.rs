@@ -56,6 +56,18 @@ fn closed_window_toggle(key: &str) -> Option<&'static str> {
     }
 }
 
+/// The event that closes a window which the movie draws itself. Escape and the
+/// window's key send it too. After a click on the X without it, the files of
+/// the window stayed in memory.
+fn closed_event(toggle: &str) -> Option<&'static str> {
+    match toggle {
+        "mission_log" => Some("onChangedMissionLogEnabled"),
+        "ship" => Some("onChangedShipSheetEnabled"),
+        "crew_skills" => Some("onChangedGuiCrewSkillsEnabled"),
+        _ => None,
+    }
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct CommandContext<'w> {
     pub virtual_room: Option<ResMut<'w, crate::portrait::VirtualRoomState>>,
@@ -191,6 +203,7 @@ fn put_on(
         game.world.set_stealth(crate::PLAYER, false);
     }
     game.bar_layout = crate::charselect::bar_of(kit);
+    game.wheel_places.layout = crate::charselect::wheel_of(kit);
     inventory.wear(kit.gear.clone());
     if let Some(outfit) = kit.outfit {
         super::outfitter::show_outfit(outfit);
@@ -1184,6 +1197,13 @@ pub(super) fn drain_hud_commands(
             ("cmdAbandonQuest", Some(qid)) => {
                 let target_id = qid as u32;
                 if let Some(id) = held_mission(&game.world.quests, target_id) {
+                    let index = ctx.quest_index.as_deref();
+                    let mission = index.and_then(|i| i.missions.as_ref()?.get(id));
+                    info!(
+                        "missions: the player gave up {} at step {:?}",
+                        mission.map_or("?", |m| m.label()),
+                        game.world.quests.step(id)
+                    );
                     abandon_mission(game, id);
                     o.untracked_quests.remove(&target_id);
                     crate::ui_sound::request("play_gui_interface_questabandoned");
@@ -1670,7 +1690,8 @@ pub(super) fn drain_hud_commands(
                     Some(Value::String(s)) => s.to_ascii_lowercase(),
                     _ => String::new(),
                 };
-                match closed_window_toggle(&key) {
+                let toggle = closed_window_toggle(&key);
+                match toggle {
                     // SWTOR's own movies for these stay closed: the windows
                     // are `sheet_ui`'s and `game_windows`'.
                     Some("char_sheet" | "inventory" | "abilities") => {}
@@ -1687,6 +1708,9 @@ pub(super) fn drain_hud_commands(
                             debug!("SWTOR HUD closed window {key}, which has no host toggle");
                         }
                     }
+                }
+                if let Some(event) = toggle.and_then(closed_event) {
+                    o.thread.invoke(event, vec![Value::Bool(false)]);
                 }
             }
             // Both the world map window and the always-on area map overlay
@@ -2332,6 +2356,10 @@ mod tests {
         abandon_mission(&mut game, 0x42);
         assert_eq!(game.world.quests.progress(0x42), None);
         assert!(game.world.quests.progress(0x43).is_some());
+        assert!(
+            game.world.quests.abandoned().eq([0x42]),
+            "who gave it can give it again"
+        );
         assert!(game.scene.quests_unsaved);
         // The mission can be taken again, from its first step.
         game.world.quests.take(0x42);
@@ -2339,6 +2367,18 @@ mod tests {
             game.world.quests.progress(0x42),
             Some(sim::quests::Progress::At(1))
         );
+    }
+
+    #[test]
+    fn the_movie_hears_that_its_own_windows_are_closed() {
+        let event = |window: &str| closed_window_toggle(window).and_then(closed_event);
+        assert_eq!(event("LogWindow"), Some("onChangedMissionLogEnabled"));
+        assert_eq!(event("ShipWindow"), Some("onChangedShipSheetEnabled"));
+        assert_eq!(event("CrewSkills"), Some("onChangedGuiCrewSkillsEnabled"));
+        // OpenHero draws these, or closes them in another way.
+        for other in ["Inventory", "CharacterSheet", "Preferences", "WorldMap"] {
+            assert_eq!(event(other), None, "{other}");
+        }
     }
 
     #[test]

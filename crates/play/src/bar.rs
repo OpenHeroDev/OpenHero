@@ -18,10 +18,10 @@ pub const EXECUTE_HEALTH_THRESHOLD: f32 = 0.30;
 /// The bar of a kit whose own order is `kit`, laid out as the player left it.
 /// Abilities stay where they were put. A place whose ability the kit does not
 /// have, and then the end, take the kit's abilities that have none yet, so
-/// that none goes missing.
-pub fn arrange(layout: &[AbilityId], kit: &[AbilityId]) -> Vec<AbilityId> {
+/// that none goes missing. The ability wheel keeps its order in the same way.
+pub fn arrange<T: Copy + PartialEq>(layout: &[T], kit: &[T]) -> Vec<T> {
     let mut rest = kit.iter().filter(|id| !layout.contains(id));
-    let mut bar: Vec<AbilityId> = layout
+    let mut bar: Vec<T> = layout
         .iter()
         .filter_map(|id| {
             if kit.contains(id) {

@@ -1334,9 +1334,10 @@ pub struct Unit {
     pub light_recovery_until: Ms,
     /// Timestamp when a Heavy Attack charge started (`None` when not charging).
     pub heavy_charge_started_at: Option<Ms>,
-    /// The melee attack whose later swings wait to be asked for
-    /// (`Intent::NextSwing`) instead of landing with the first. `None` lands
-    /// every swing at once, as in SWTOR.
+    /// The attack whose later swings wait to be asked for
+    /// (`Intent::NextSwing`) instead of landing with the first. The shots of a
+    /// ranged attack wait in the same way (`Intent::NextShot`). `None` lands
+    /// everything at once, as in SWTOR.
     pub one_swing_at_a_time: Option<AbilityId>,
     /// Off-Balance debuff expiry timestamp (5000ms duration).
     pub off_balance_until: Ms,
@@ -1671,6 +1672,14 @@ pub enum Event {
     Swing {
         by: EntityId,
         ability: AbilityId,
+    },
+    /// The next shot of a ranged attack that fires one shot at a time
+    /// (`Unit::one_swing_at_a_time`). Its hit comes after it. The first shot
+    /// is number 0 and comes as [`Event::Used`], so `number` starts at 1.
+    Shot {
+        by: EntityId,
+        ability: AbilityId,
+        number: u32,
     },
     Hit {
         by: EntityId,
@@ -3845,6 +3854,7 @@ impl World {
                 }
             }
             Intent::NextSwing => self.next_swing(who),
+            Intent::NextShot { aim } => self.next_shot(who, *aim),
             Intent::SweepHit(on) => self.sweep_hit(who, *on),
             Intent::HeavyAttack {
                 ability,
@@ -5513,9 +5523,10 @@ impl World {
     }
 
     /// What an attack still does when its first strike did not land. A ranged
-    /// attack fires the rest of its shots, each with its own roll. Of any
-    /// other attack only the off hand still strikes. One of these strikes can
-    /// be the headshot, or defeat the target.
+    /// attack fires the rest of its shots, each with its own roll. Shots that
+    /// wait to be asked for stay waiting. Of any other attack only the off
+    /// hand still strikes. One of these strikes can be the headshot, or defeat
+    /// the target.
     fn strikes_after_a_miss(
         &mut self,
         by: EntityId,
@@ -5526,6 +5537,9 @@ impl World {
         rolled: Option<RolledBlows>,
     ) {
         let ranged = def.attack == Attack::Ranged;
+        if ranged && self.lands_one_swing(by, def) {
+            return;
+        }
         let before = self.unit(t).map_or(0, |u| u.hp);
         let landed = if ranged {
             self.follow_up_strikes(by, t, def, damage_scale_pct, gain, rolled)
@@ -5535,27 +5549,32 @@ impl World {
         if landed && gain.headshot {
             self.events.push(Event::Headshot { by, on: t });
         }
-        // The first shot that lands does what the first strike would have
-        // done for being hurt at all.
         if ranged && landed {
-            let by_player = self.unit(by).is_some_and(|u| self.is_player_unit(u));
-            let on_player = self.unit(t).is_some_and(|u| self.is_player_unit(u));
-            if by_player
-                && !on_player
-                && let Some(u) = self.unit_mut(t)
-            {
-                u.engaged_by_player = true;
-            }
-            if self.unit(t).is_some_and(|u| u.hp < before) {
-                self.break_on_damage(t);
-                if self.unit(t).is_some_and(|u| u.alive()) {
-                    self.set_stealth(t, false);
-                    self.push_back_cast(t);
-                }
-            }
+            self.first_shot_landed(by, t, before);
         }
         if landed && !self.unit(t).is_some_and(|u| u.alive()) {
             self.falls(t, by);
+        }
+    }
+
+    /// The first shot of `by` that lands on `t` does what an attack's first
+    /// strike would have done for being hurt at all. `before` is the health
+    /// that `t` had before the shot.
+    fn first_shot_landed(&mut self, by: EntityId, t: EntityId, before: Centi) {
+        let by_player = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+        let on_player = self.unit(t).is_some_and(|u| self.is_player_unit(u));
+        if by_player
+            && !on_player
+            && let Some(u) = self.unit_mut(t)
+        {
+            u.engaged_by_player = true;
+        }
+        if self.unit(t).is_some_and(|u| u.hp < before) {
+            self.break_on_damage(t);
+            if self.unit(t).is_some_and(|u| u.alive()) {
+                self.set_stealth(t, false);
+                self.push_back_cast(t);
+            }
         }
     }
 
@@ -6113,7 +6132,11 @@ impl World {
             periodic: false,
         };
         let mut strike = strike;
-        let rolled = self.roll_blows(def);
+        // Every shot that the player asks for lands, so an attack that fires
+        // one shot at a time rolls no number of blows. Its damage is the same
+        // on average, because fewer blows would share the damage of all.
+        let one_shot = def.attack == Attack::Ranged && self.lands_one_swing(by, def);
+        let rolled = if one_shot { None } else { self.roll_blows(def) };
         if let Some(r) = rolled {
             strike.damage = r.share(strike.damage);
         }

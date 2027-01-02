@@ -15,12 +15,13 @@
 //! - `types` has what these parts and the host hand to each other.
 
 mod galaxy;
-mod movie;
+// The shared controls in `retail_ui` are drawn with these four as well.
+pub(super) mod movie;
 mod planet;
-mod render;
-mod stage;
+pub(super) mod render;
+pub(super) mod stage;
 mod strings;
-mod text;
+pub(super) mod text;
 pub(super) mod types;
 mod widgets;
 
@@ -67,17 +68,19 @@ pub(super) struct GalaxyMapPlugin;
 
 impl Plugin for GalaxyMapPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MapRenderPlugin)
-            .init_resource::<MapWindow>()
-            .add_systems(
-                Update,
-                (
-                    load_when_idle.run_if(|map: Res<MapWindow>| !map.warm),
-                    finish_loading.run_if(|map: Res<MapWindow>| map.reading.is_some()),
-                    run.after(galaxy_map_ui::drive),
-                )
-                    .in_set(FlashSet),
-            );
+        // The shared controls draw with the same code and can come first.
+        if !app.is_plugin_added::<MapRenderPlugin>() {
+            app.add_plugins(MapRenderPlugin);
+        }
+        app.init_resource::<MapWindow>().add_systems(
+            Update,
+            (
+                load_when_idle.run_if(|map: Res<MapWindow>| !map.warm),
+                finish_loading.run_if(|map: Res<MapWindow>| map.reading.is_some()),
+                run.after(galaxy_map_ui::drive),
+            )
+                .in_set(FlashSet),
+        );
     }
 }
 

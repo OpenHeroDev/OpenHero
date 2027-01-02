@@ -24,7 +24,8 @@ pub enum Asked {
 }
 
 /// How many presses are kept while a swing is still going. An attack has
-/// three swings, so two can wait behind the first.
+/// three swings, so two can wait behind the first. The shots of a ranged
+/// attack are asked for in the same way.
 const SWINGS_KEPT: u8 = 2;
 
 impl Repeater {

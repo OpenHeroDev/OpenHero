@@ -20,7 +20,7 @@ use bevy::camera::primitives::Frustum;
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
 use bevy::light::{DirectionalLightShadowMap, SimulationLightSystems};
 use bevy::math::primitives::{HalfSpace, ViewFrustum};
-use bevy::pbr::{SpotLightShadowMap, SpotLightShadowProjection};
+use bevy::pbr::{SpotLightShadowLayers, SpotLightShadowMap, SpotLightShadowProjection};
 use bevy::prelude::*;
 use swtor_world::regions::{EnviroRegions, SceneAir};
 use viewer::MainCamera;
@@ -705,18 +705,20 @@ pub fn build_zone_lighting_uniform(
 }
 
 /// The cloud-shadow settings of one scheme, with its current scroll
-/// offsets. A scheme with no running scroll yet uses zero offsets.
+/// offsets and their speeds. A scheme with no running scroll yet uses zero
+/// offsets and stands still.
 pub fn cloud_params_for(
     scrolling: &swtor_world::lighting::ScrollingLight,
     scroll: Option<&swtor_world::lighting::CloudScroll>,
 ) -> viewer::uber::SwtorCloudParams {
-    let offset = scroll.map_or([0.0; 4], |c| c.offset);
+    let (offset, speed) = scroll.map_or(([0.0; 4], [0.0; 4]), |c| (c.offset, c.speed));
     viewer::uber::SwtorCloudParams {
         enabled: scrolling.enabled,
         offset_u: offset[0],
         offset_v: offset[1],
         mask_offset_u: offset[2],
         mask_offset_v: offset[3],
+        speed,
         tile_rate: scrolling.tile_rate,
         mask_tile_rate: scrolling.mask_tile_rate,
         contrast: scrolling.final_contrast,
@@ -1117,33 +1119,12 @@ fn cloud_schemes(area: &AreaLighting) -> Vec<CloudScheme> {
     found
 }
 
-/// Writes the 18 `Vec4` fields (288 bytes) of `u` directly into `image.data`
-/// in-place, avoiding a per-update `Vec<u8>` allocation.
+/// Writes the `Vec4` fields of `u` directly into `image.data` in-place,
+/// avoiding a per-update `Vec<u8>` allocation.
 fn write_lighting_uniform_in_place(u: &viewer::uber::SwtorLightingUniform, image: &mut Image) {
-    let data = image.data.get_or_insert_with(|| vec![0u8; 18 * 16]);
-    if data.len() != 18 * 16 {
-        data.resize(18 * 16, 0);
-    }
-    let texels = [
-        u.room_params,
-        u.diffuse_tint,
-        u.room_light,
-        u.flags_and_sky_boost,
-        u.fog_near_min,
-        u.fog_far_max,
-        u.fog_sky,
-        u.fog_distances,
-        u.css_key_dir,
-        u.css_key_color,
-        u.css_ambient_dir,
-        u.css_ambient_color,
-        u.char_light_dir,
-        u.shadow_override,
-        u.cloud_offset,
-        u.cloud_params,
-        u.cloud_flags,
-        u.bloom_params,
-    ];
+    let texels = u.texels();
+    let data = image.data.get_or_insert_default();
+    data.resize(texels.len() * 16, 0);
     for (i, v) in texels.iter().enumerate() {
         let off = i * 16;
         let a = v.to_array();
@@ -1283,6 +1264,10 @@ pub fn sync_swtor_ramp(
         }
     }
     let mut any_scrolling = false;
+    // The shaders move the clouds by this clock. A picture of numbers is only
+    // written again when its clouds would be in the wrong place, for example
+    // because their speed has changed or because the clock has started again.
+    let clock = time.elapsed_secs_wrapped();
     if let Some(al) = area_lighting.as_deref() {
         let now = time.elapsed_secs_f64();
         let dt = time.delta_secs_f64();
@@ -1478,6 +1463,7 @@ pub fn sync_swtor_ramp(
                 {
                     let scroll = sync_state.clouds.get(room_key);
                     u.apply_cloud(cloud_params_for(&zone.zone.lighting.scrolling, scroll));
+                    u.start_clouds_at(clock);
                     if let Some(blend) = blend {
                         apply_air(&mut u, &blend.over(&zone.zone.lighting));
                     }
@@ -1486,7 +1472,8 @@ pub fn sync_swtor_ramp(
                     u.apply_cinematic(cine_params);
                 }
                 let id = handle.lighting.id();
-                if sync_state.room_written.get(&id) != Some(&u)
+                let written = sync_state.room_written.get(&id);
+                if !written.is_some_and(|written| written.looks_like(&u, clock))
                     && let Some(mut image) = images.get_mut(id)
                 {
                     write_lighting_uniform_in_place(&u, &mut image);
@@ -1499,6 +1486,7 @@ pub fn sync_swtor_ramp(
         if let Some(al) = area_lighting.as_deref() {
             let scroll = sync_state.clouds.get("");
             u.apply_cloud(cloud_params_for(&al.lighting.scrolling, scroll));
+            u.start_clouds_at(clock);
             if let Some(blend) = blend {
                 apply_air(&mut u, &blend.over(outdoor_scheme(al)));
             }
@@ -1506,7 +1494,8 @@ pub fn sync_swtor_ramp(
         if cine_params.enabled {
             u.apply_cinematic(cine_params);
         }
-        if sync_state.last_outdoor_written != Some(u)
+        let written = sync_state.last_outdoor_written;
+        if !written.is_some_and(|written| written.looks_like(&u, clock))
             && let Some(mut image) = images.get_mut(&ramps.outdoor.lighting)
         {
             write_lighting_uniform_in_place(&u, &mut image);
@@ -1549,11 +1538,13 @@ pub fn sync_swtor_ramp(
     let mut final_u = sync_state.target_uniform;
     final_u.set_shadow_quality_tier(tier);
     final_u.apply_cloud(active_cloud);
+    final_u.start_clouds_at(clock);
     if let Some(air) = &active_air {
         apply_air(&mut final_u, air);
     }
     final_u.apply_cinematic(cine_params);
-    if sync_state.last_final_written != Some(final_u)
+    let written = sync_state.last_final_written;
+    if !written.is_some_and(|written| written.looks_like(&final_u, clock))
         && let Some(mut image) = images.get_mut(&ramp_tex.lighting)
     {
         write_lighting_uniform_in_place(&final_u, &mut image);
@@ -1687,6 +1678,11 @@ pub fn mean_radiance(size: u32, faces: &[u8]) -> f32 {
 
 /// A cubemap image from the six faces and their levels that
 /// [`swtor_world::lighting::environment_faces`] reads.
+///
+/// Its texels go to the renderer and do not stay in the main world. One of 512
+/// texels has 8 MB, and an area has one for each look of its rooms. Bevy's
+/// `generate_environment_map_light` only asks the image that stays for its
+/// size, and [`settle_environment_map`] for its number of levels.
 pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
     use bevy::render::render_resource::{
         Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
@@ -1700,11 +1696,9 @@ pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
         },
         TextureDimension::D2,
         // The art is sRGB; a sampler turns it into linear light, which is
-        // what an environment light is meant to be. Keep the main-world asset
-        // because Bevy's `generate_environment_map_light` reads its descriptor
-        // in the main world when building the irradiance and specular maps.
+        // what an environment light is meant to be.
         TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.mip_level_count = levels;
     // Every face's levels are together, which is Bevy's own order.
@@ -2187,14 +2181,44 @@ pub fn select_lamp_shadow_casters(
 /// The largest width in pixels of a lamp's shadow map.
 const LAMP_SHADOW_SIZE_MAX: usize = 4096;
 
-/// The widest map that every lamp can have. With wider ones only
-/// [`LARGE_LAMP_SHADOWS`] lamps have a whole layer, and four of the others
-/// share a layer.
+/// The widest map that every lamp can have while there are few lamps. With
+/// wider ones at most [`LARGE_LAMP_SHADOWS`] lamps have a whole layer, and four
+/// of the others share a layer.
 const LAMP_SHADOW_SIZE_FOR_ALL: usize = 2048;
 
-/// How many lamps have a whole layer when the layers are wider than
-/// [`LAMP_SHADOW_SIZE_FOR_ALL`].
+/// How many lamps have a whole layer at most when the layers are wider than
+/// [`LAMP_SHADOW_SIZE_FOR_ALL`], or when there are more lamps than
+/// [`layers_for_lamps`] has room for.
 const LARGE_LAMP_SHADOWS: usize = 4;
+
+/// How many layers of `size` pixels the lamps' maps get in an area in which
+/// lamps cast shadows. They are made behind the loading screen, because a
+/// larger texture in play stops the picture.
+///
+/// They take 128 MB at 2048 pixels and 384 MB at 4096. Without them, each
+/// further lamp in view made the texture again.
+fn layers_for_lamps(size: usize) -> usize {
+    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        8
+    } else {
+        6
+    }
+}
+
+/// How many of `casters` maps can take a whole layer of `size` pixels when all
+/// of them have to fit into `layers`. Four of the others share a layer. With
+/// more than four lamps for each layer, the texture has to grow.
+fn whole_layer_maps(casters: usize, layers: usize, size: usize) -> usize {
+    let most = if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        casters
+    } else {
+        casters.min(LARGE_LAMP_SHADOWS)
+    };
+    (0..=most)
+        .rev()
+        .find(|&whole| whole + (casters - whole).div_ceil(4) <= layers)
+        .unwrap_or(casters.min(LARGE_LAMP_SHADOWS))
+}
 
 /// The width in pixels of a lamp's shadow map. With three cascades or more, the
 /// sun's cascades share a picture that is twice as wide as one of them, and a
@@ -2220,8 +2244,8 @@ fn lamp_shadow_layers(device_layers: usize, other_spots: usize, size: usize) -> 
     layers.min(LARGE_LAMP_SHADOWS) + shared * 4
 }
 
-/// Chooses the casting lamps whose maps take a whole layer, and keeps them in
-/// `large`.
+/// Chooses the casting lamps whose maps take a whole one of the `layers`, and
+/// keeps them in `large`.
 ///
 /// The camera's direction does not count, so a turn of the camera changes no
 /// map's size. A lamp takes the place of a large one only when its shadows show
@@ -2230,10 +2254,11 @@ fn choose_large_lamp_shadows(
     candidates: &[LampShadowCandidate],
     casters: &std::collections::HashSet<Entity>,
     reach: f32,
-    size: usize,
+    (layers, size): (usize, usize),
     large: &mut std::collections::HashSet<Entity>,
 ) {
-    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+    let whole = whole_layer_maps(casters.len(), layers, size);
+    if whole == casters.len() {
         large.clone_from(casters);
         return;
     }
@@ -2251,7 +2276,7 @@ fn choose_large_lamp_shadows(
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     large.clear();
-    large.extend(ranked.into_iter().take(LARGE_LAMP_SHADOWS).map(|(_, e)| e));
+    large.extend(ranked.into_iter().take(whole).map(|(_, e)| e));
 }
 
 /// Gives the lamps' shadow lights the view volumes of their own maps.
@@ -2418,6 +2443,8 @@ pub struct LampShadowState {
     /// The lamps that cast shadows in the game and give light now, at any
     /// distance. A lamp that fades out keeps its shadow until it is dark.
     shadow_candidates: Vec<LampShadowCandidate>,
+    /// Whether the area has a lamp that can cast shadows, near or far.
+    can_cast: bool,
     /// Where the camera was when the casting lamps were last chosen.
     chosen_from: Vec3,
     /// Whether the log already says that the device has too few layers.
@@ -2508,7 +2535,10 @@ pub fn shadow_near_lamps(
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
-    spot_map: Option<Res<SpotLightShadowMap>>,
+    (spot_map, spot_layers): (
+        Option<Res<SpotLightShadowMap>>,
+        Option<ResMut<SpotLightShadowLayers>>,
+    ),
     projections: Query<&SpotLightShadowProjection>,
     other_spots: Query<&SpotLight, Without<RoomLamp>>,
     mut state: Local<LampShadowState>,
@@ -2531,6 +2561,7 @@ pub fn shadow_near_lamps(
         cached_direct_portals,
         cached_direct_portals_zone,
         shadow_candidates,
+        can_cast,
         chosen_from,
         layers_reported,
     } = &mut *state;
@@ -2756,17 +2787,19 @@ pub fn shadow_near_lamps(
         }
 
         shadow_candidates.clear();
+        *can_cast = false;
         for (entity, _, _, _, mut lamp, src) in &mut lights {
             let target = active_fades.get(&entity).copied().unwrap_or(0.0);
             lamp.target_fade = target;
             if initial_pass {
                 lamp.fade = target;
             }
-            if let Some(src) = src
-                && lamp.casts_shadows
-                && src.can_have_shadow_map()
-                && (target > 0.0 || lamp.fade > LAMP_DARK)
-            {
+            let Some(src) = src.filter(|src| lamp.casts_shadows && src.can_have_shadow_map())
+            else {
+                continue;
+            };
+            *can_cast = true;
+            if target > 0.0 || lamp.fade > LAMP_DARK {
                 let color = src.color.map(|c| c * src.intensity);
                 // The choice below fills in what depends on the camera.
                 shadow_candidates.push(LampShadowCandidate {
@@ -2784,6 +2817,11 @@ pub fn shadow_near_lamps(
     // Without a limit the game's rule is checked every frame. With one, the
     // lamps are ranked again only after the camera has moved a little.
     let map_size = spot_map.as_deref().copied().unwrap_or_default().size;
+    let layers = layers_for_lamps(map_size);
+    if let Some(mut spot_layers) = spot_layers {
+        let casting = *can_cast && count > 0 && reach > 0.0;
+        spot_layers.set_if_neq(SpotLightShadowLayers(if casting { layers } else { 0 }));
+    }
     if needs_reselect
         || count == EVERY_LAMP
         || *chosen_size != map_size
@@ -2806,12 +2844,10 @@ pub fn shadow_near_lamps(
             candidate.behind = src.is_some_and(|s| from_camera.dot(forward) < -s.lit_reach());
             candidate.was_caster = casters.contains(&candidate.entity);
         }
+        let others = other_spots.iter().filter(|l| l.shadow_maps_enabled).count();
         let room = device.as_ref().map_or(usize::MAX, |device| {
-            lamp_shadow_layers(
-                device.limits().max_texture_array_layers as usize,
-                other_spots.iter().filter(|l| l.shadow_maps_enabled).count(),
-                map_size,
-            )
+            let device_layers = device.limits().max_texture_array_layers as usize;
+            lamp_shadow_layers(device_layers, others, map_size)
         });
         let (chosen, too_few_layers) = lamp_shadows_that_fit(shadow_candidates, count, reach, room);
         if too_few_layers && !*layers_reported {
@@ -2823,7 +2859,8 @@ pub fn shadow_near_lamps(
         }
         casters.clear();
         casters.extend(chosen);
-        choose_large_lamp_shadows(shadow_candidates, casters, reach, map_size, large_maps);
+        let room = (layers.saturating_sub(others), map_size);
+        choose_large_lamp_shadows(shadow_candidates, casters, reach, room, large_maps);
         // A light whose shadows the player turned off stays as it is here.
         for (entity, transform, spot, _, _, src) in &lights {
             match (spot, src) {
@@ -3048,7 +3085,10 @@ fn patch_swtor_local_light_shadow_hints(
     >,
     gpu_images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     render_queue: Res<bevy::render::renderer::RenderQueue>,
-    mut cache: ResMut<SwtorShadowHintCache>,
+    (mut cache, mut lamp_image): (
+        ResMut<SwtorShadowHintCache>,
+        Option<ResMut<viewer::lamp_buffer::LampImage>>,
+    ),
     mut main_to_cluster: Local<Vec<(Entity, u32)>>,
 ) {
     let Some(image_id) = slots.image_id else {
@@ -3096,6 +3136,9 @@ fn patch_swtor_local_light_shadow_hints(
             continue;
         }
         cache.hints.insert(slot, hint);
+        if let Some(lamp_image) = &mut lamp_image {
+            lamp_image.set_changed();
+        }
         let texel = viewer::swtor_lights::shadow_hint_texel_bytes(meta_xyz, cluster_idx);
         render_queue.write_texture(
             bevy::render::render_resource::TexelCopyTextureInfo {
@@ -4305,24 +4348,46 @@ mod tests {
         let first_four: std::collections::HashSet<Entity> =
             lamps[..4].iter().map(|l| l.entity).collect();
         let mut large = std::collections::HashSet::new();
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
         assert_eq!(large, first_four);
         // The camera turns away from one of them and comes a little nearer to
         // another lamp. Nothing changes.
         lamps[0].behind = true;
         lamps[4].distance = 13.5;
         for _ in 0..3 {
-            choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+            choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
             assert_eq!(large, first_four);
         }
         // A lamp that shows clearly more takes the place of the weakest one.
         lamps[4].distance = 4.0;
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
         assert_eq!(large.len(), 4);
         assert!(large.contains(&lamps[4].entity) && !large.contains(&lamps[3].entity));
-        // Up to 2048 pixels every caster has a whole layer.
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 2048, &mut large);
+        // Up to 2048 pixels every caster has a whole layer, if there are enough.
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (8, 2048), &mut large);
         assert_eq!(large, casters);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (4, 2048), &mut large);
+        assert_eq!(large.len(), 3);
+        assert!(large.contains(&lamps[4].entity));
+    }
+
+    #[test]
+    fn many_lamps_share_the_layers_that_are_there() {
+        for (size, layers, whole_at_most) in [(2048, 8, 8), (4096, 6, 4)] {
+            assert_eq!(layers_for_lamps(size), layers);
+            for casters in 0..=4 * layers {
+                let whole = whole_layer_maps(casters, layers, size);
+                let needed = whole + (casters - whole).div_ceil(4);
+                assert!(needed <= layers, "{casters} lamps need {needed} layers");
+                assert!(whole <= whole_at_most.min(casters));
+                // One more whole map would not fit.
+                if whole < whole_at_most.min(casters) {
+                    assert!(whole + 1 + (casters - whole - 1).div_ceil(4) > layers);
+                }
+            }
+            // No lamp loses its shadow. The texture grows for that many.
+            assert_eq!(whole_layer_maps(4 * layers + 1, layers, size), 4);
+        }
     }
 
     #[test]
@@ -6040,14 +6105,15 @@ mod tests {
         assert_eq!(cloud_schemes(&area), [whole_area, plaza()]);
     }
 
-    #[test]
-    fn clouds_move_in_their_own_room_and_the_other_rooms_keep_their_values() {
+    /// A program that only keeps the lighting of a plaza with these clouds and
+    /// of a cave without any. Each of its frames takes a tenth of a second.
+    /// The pictures of numbers of the two rooms come with it.
+    fn plaza_and_cave(clouds: swtor_world::lighting::ScrollingLight) -> (App, [Handle<Image>; 2]) {
         let plain = || make_test_lighting(true, true, 135.0);
         let zone = |room, lighting| make_test_zone(room, [-1.0; 3], [1.0; 3], lighting);
-        let mut area = make_test_area(vec![
-            zone("Plaza", with_clouds(plain(), 0.5)),
-            zone("Cave", plain()),
-        ]);
+        let mut plaza = plain();
+        plaza.scrolling = clouds;
+        let mut area = make_test_area(vec![zone("Plaza", plaza), zone("Cave", plain())]);
         area.lighting.scrolling.enabled = false;
         let mut images = Assets::<Image>::default();
         let ramps = build_room_ramps(&area, &mut images);
@@ -6077,24 +6143,116 @@ mod tests {
                 active_rim: 0.0,
             })
             .add_systems(Update, sync_swtor_ramp);
-        let bytes = |app: &mut App| {
-            app.update();
-            let images = app.world().resource::<Assets<Image>>();
-            rooms
-                .clone()
-                .map(|room| images.get(&room).unwrap().data.clone().unwrap())
-        };
-        // The first frames set everything up.
-        bytes(&mut app);
-        let [plaza, cave] = bytes(&mut app);
-        let [plaza_later, cave_later] = bytes(&mut app);
-        assert!(plaza != plaza_later, "the clouds of the plaza move");
-        assert!(cave == cave_later, "the cave has no clouds");
+        (app, rooms)
+    }
 
-        // A setting that every room takes still reaches the cave.
+    /// Draws one frame and returns the numbers of each room.
+    fn next_numbers(app: &mut App, rooms: &[Handle<Image>; 2]) -> [Vec<u8>; 2] {
+        app.update();
+        let images = app.world().resource::<Assets<Image>>();
+        rooms
+            .clone()
+            .map(|room| images.get(&room).unwrap().data.clone().unwrap())
+    }
+
+    /// Where the shaders put a room's clouds in this frame, in tiles.
+    fn clouds_in_the_shaders(app: &App, numbers: &[u8]) -> [f64; 4] {
+        let clock = f64::from(app.world().resource::<Time>().elapsed_secs_wrapped());
+        let number = |texel: usize, i: usize| {
+            let at = texel * 16 + i * 4;
+            f64::from(f32::from_le_bytes(numbers[at..at + 4].try_into().unwrap()))
+        };
+        std::array::from_fn(|i| number(14, i) + number(18, i) * clock)
+    }
+
+    /// How many tiles two places are apart. The shaders repeat the clouds
+    /// every 16 tiles.
+    fn tiles_apart(a: f64, b: f64) -> f64 {
+        let apart = (a - b) / 16.0;
+        ((apart - apart.round()) * 16.0).abs()
+    }
+
+    #[test]
+    fn clouds_move_in_their_own_room_without_new_numbers() {
+        let clouds = swtor_world::lighting::ScrollingLight {
+            enabled: true,
+            tile_rate: 20.0,
+            u_speed: 0.5,
+            v_speed: -0.25,
+            mask_tile_rate: 40.0,
+            mask_u_speed: 0.1,
+            mask_v_speed: 0.2,
+            ..Default::default()
+        };
+        let (mut app, rooms) = plaza_and_cave(clouds);
+        // The first frames set everything up.
+        next_numbers(&mut app, &rooms);
+        let [plaza, cave] = next_numbers(&mut app, &rooms);
+        let speeds = [0.5 / 20.0, -0.25 / 20.0, 0.1 / 40.0, 0.2 / 40.0];
+        for _ in 0..3_000 {
+            let [plaza_later, cave_later] = next_numbers(&mut app, &rooms);
+            assert!(plaza == plaza_later, "the shaders move the clouds");
+            assert!(cave == cave_later, "the cave has no clouds");
+            let now = app.world().resource::<Time>().elapsed_secs_f64();
+            let drawn = clouds_in_the_shaders(&app, &plaza);
+            for (i, speed) in speeds.into_iter().enumerate() {
+                let apart = tiles_apart(drawn[i], speed * now);
+                assert!(apart < 2e-5, "offset {i} is {apart} tiles away at {now} s");
+            }
+        }
+
+        // A setting that every room takes still reaches both.
         app.insert_resource(ShadowQualityTier(2));
-        let [_, cave_other] = bytes(&mut app);
+        let [plaza_other, cave_other] = next_numbers(&mut app, &rooms);
+        assert!(plaza_other != plaza, "the plaza takes the shadow quality");
         assert!(cave_other != cave, "the cave takes the shadow quality");
+    }
+
+    #[test]
+    fn swinging_clouds_get_new_numbers_before_it_can_be_seen() {
+        let clouds = swtor_world::lighting::ScrollingLight {
+            enabled: true,
+            tile_rate: 20.0,
+            u_speed: 0.1,
+            ping_pong_time: 3.0,
+            ping_pong_speed: [0.2, -0.2],
+            ..Default::default()
+        };
+        let (mut app, rooms) = plaza_and_cave(clouds.clone());
+        // The clock of the shaders starts again after an hour. The clouds have
+        // to stay in place then too, so the area comes ten seconds before it.
+        let area = app.world_mut().remove_resource::<AreaLighting>().unwrap();
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(std::time::Duration::MAX);
+        for seconds in [0.0, 3_590.0, 1.0 / 45.0] {
+            app.update();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(seconds),
+            ));
+        }
+        app.insert_resource(area);
+        let mut scroll = swtor_world::lighting::CloudScroll::default();
+        let (mut before, mut written) = (Vec::new(), 0);
+        for frame in 0..1_000 {
+            let [plaza, _] = next_numbers(&mut app, &rooms);
+            let time = app.world().resource::<Time>();
+            scroll.advance(&clouds, time.elapsed_secs_f64(), time.delta_secs_f64());
+            let drawn = clouds_in_the_shaders(&app, &plaza);
+            let tiles = [20.0, 20.0, 5.0, 5.0];
+            for (i, tile) in tiles.into_iter().enumerate() {
+                let apart = tiles_apart(drawn[i], f64::from(scroll.offset[i]) / tile);
+                assert!(
+                    apart < viewer::uber::CLOUD_STEP + 2e-5,
+                    "offset {i} is {apart} tiles away in frame {frame}"
+                );
+            }
+            written += usize::from(plaza != before);
+            before = plaza;
+        }
+        let time = app.world().resource::<Time>();
+        assert!(time.elapsed_secs() > 3_600.0 && time.elapsed_secs_wrapped() < 60.0);
+        assert!(written < 200, "{written} of 1000 frames had new numbers");
     }
 
     #[test]
@@ -6621,16 +6779,71 @@ mod tests {
     }
 
     #[test]
-    fn cube_image_retains_main_world_for_generated_environment_map_light() {
-        let img = cube_image(2, vec![128u8; 6 * 2 * 2 * 4]);
-        // GeneratedEnvironmentMapLight reads the main-world Asset<Image> descriptor
-        // when baking irradiance/specular maps, so MAIN_WORLD must stay set.
-        assert_eq!(img.asset_usage, bevy::asset::RenderAssetUsages::default());
+    fn a_cubemap_lights_a_room_after_the_renderer_took_its_texels() {
+        use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+        use bevy::render::render_asset::RenderAsset;
+        use bevy::render::render_resource::TextureViewDimension;
+        use bevy::render::texture::GpuImage;
+
+        let mut own = cube_image(2, faces_with_a_level());
         assert_eq!(
-            img.texture_view_descriptor
-                .as_ref()
-                .and_then(|d| d.dimension),
-            Some(bevy::render::render_resource::TextureViewDimension::Cube)
+            own.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
         );
+        let taken = GpuImage::take_gpu_data(&mut own, None).unwrap();
+        assert_eq!(taken.data, Some(faces_with_a_level()));
+        assert!(own.data.is_none());
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(viewer::drawn::DrawnFrames::default())
+            .add_systems(
+                Update,
+                (
+                    bevy::pbr::generate::generate_environment_map_light,
+                    settle_environment_map,
+                )
+                    .chain(),
+            );
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(own.clone());
+        let camera = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                GeneratedEnvironmentMapLight {
+                    environment_map: handle.clone(),
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        let light = app.world().get::<EnvironmentMapLight>(camera).unwrap();
+        let images = app.world().resource::<Assets<Image>>();
+        let filtered = images.get(&light.specular_map).unwrap();
+        assert_eq!(filtered.width(), 2);
+        assert_ne!(light.specular_map, handle);
+
+        // The filter ran for a few frames. The room's own levels come next.
+        for _ in 0..=ENVIRONMENT_SETTLE_FRAMES {
+            app.update();
+            let drawn = app.world().resource::<viewer::drawn::DrawnFrames>();
+            drawn.add_one();
+        }
+        app.update();
+        let light = app.world().get::<EnvironmentMapLight>(camera).unwrap();
+        assert_eq!(light.specular_map, handle);
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(camera)
+                .is_none()
+        );
+        let cube = taken
+            .texture_view_descriptor
+            .and_then(|view| view.dimension);
+        assert_eq!(cube, Some(TextureViewDimension::Cube));
     }
 }

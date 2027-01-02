@@ -43,8 +43,9 @@ tab in Preferences.
 **Light and dark side replies.** Some replies give light or dark side points. Each
 of them has the sign of its side in front of it. The middle of the wheel shows the
 same sign while you point at the reply. The lit piece of the wheel is blue on a
-light side reply, red on a dark side reply and gold on every other reply. The ball
-has the same colours, and it fades to a glow while it rests on a sign.
+light side reply and red on a dark side reply. On every other reply it has SWTOR's own
+light blue. The ball is blue, red or gold, and it fades to a glow while it rests on a
+sign.
 
 The User Interface page on the Game tab in Preferences begins with two settings for
 replies. Highlight Reply Text turns the words of the selected reply gold. It is off
@@ -55,6 +56,22 @@ button, and so can the mail and the ring of windows. Choose them under Menus &
 Windows on the Key Bindings tab in Preferences. At first C opens the character
 sheet, I and B the inventory, M the map, L the mission log, P the abilities, F9 the
 Interface Editor and F10 Preferences.
+
+**Swapping keys.** You can give an action a key or a button that another action
+uses. The two actions then swap, so the other action gets the old key, and the
+Key Bindings tab tells you so. If there was no old key, the other action loses
+its key. A quickbar slot can have A or B only together with another button, such as
+LB. By themselves they save or throw away the change of buttons in the ability wheel.
+
+**Press or hold.** A gamepad button can do one thing when you press it and another
+when you hold it. When you choose a button on the Key Bindings tab, hold it for half a
+second. The game then asks whether you mean a hold or a press. A button for an action
+that lasts while you hold it, such as Attack, Block or Sprint, has no room for a second
+action.
+
+Button Hold Time, on the Gamepad page of the Addons tab in Preferences, sets how
+long you hold a button until its hold starts. You can choose 150 to 350 milliseconds. It
+is 350 at first. A shorter press counts as a tap.
 
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
@@ -133,7 +150,8 @@ for abilities 1 to 6 use the bar that is active, and the one-button rotation use
 slot 6 of that bar. The Bar Swap control changes to the other bar. It does nothing
 while slots 7 to 12 are empty.
 
-The crosshair shows only in combat. While you are stealthed, an eye takes its
+The crosshair shows only in combat. Turn on Always Show Crosshair in Preferences to
+see it outside of combat too. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
 marker on the ground shows the cover spot in the middle of your view. A small
 yellow key over the spot names your cover key, and pressing it takes that spot.
@@ -178,7 +196,11 @@ sprinting cost nothing, but you have to wait before you can do them again.
   staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
 - **One Melee Swing per Click:** a melee character's basic attack makes one swing
   for each click, and that swing deals its own share of the damage. Hold the button
-  to make all the swings. An early click counts for the next attack. It is off at
+  to make all the swings. An early click counts for the next attack. It is on at
+  first.
+- **One Shot per Click:** a ranged character's basic attack fires one shot for each
+  click, and that shot deals its own share of the damage. Hold the button to keep
+  firing. Each shot goes where your crosshair points at that moment. It is off at
   first.
 - **Directional Melee Swings:** the movement keys choose which way a lightsaber
   swings in the basic attack, as in Jedi Academy. The blade travels towards the keys
@@ -233,11 +255,54 @@ style. Point at an entry with the mouse or the right stick, and let go to use it
 Letting go in the middle uses nothing. The wheel holds the abilities on your
 bar first, in the bar's order. The medpacs, stims and adrenals in your
 bag follow, then your toggles, such as Stealth, and then your other abilities. A
-toggle that is on shows ON. While the wheel is on, the first two quickbars are hidden,
-but their keys still work. They come back while the Abilities window or the
-Interface Editor is open. The mouse wheel turns a long ring, and it also picks
+toggle that is on shows ON. The mouse wheel turns a long ring, and it also picks
 between several items of one kind. Grenades are not on the wheel. The game runs
 at 25% speed while the wheel is open, and you can turn that off.
+
+While the wheel is turned on, the quick keys use its places and not the
+quickbar's. Quick key 1 uses the place at the top, and the numbers go around
+clockwise. The wheel does not have to be open for that. A quick key whose place
+holds items uses the best item of that kind. The first two quickbars are hidden.
+They come back while the Abilities window or the Interface Editor is open.
+
+In the open wheel, the middle shows the name of the ability that you highlight.
+Under the name it shows the gamepad button of that ability's quick key. If the
+quick key has no gamepad button, or while you use the mouse and the keyboard, it
+shows the name of the quick key, such as Quick Key 4. While you highlight
+nothing, the middle shows the button that opens the edit mode.
+
+To edit the wheel, open it and click the right stick. With a mouse, click the
+mouse wheel. The wheel then stays open without its key.
+
+- Either stick, the D-pad or the mouse choose a place. If one of the sticks drifts, it
+  does not disturb the other one. Your character stands still meanwhile.
+- X picks up what stands there. Press X at another place to swap the two. With a
+  mouse that is the left button.
+- A saves the new order, and so does Enter.
+- B and Start leave the edit mode without the new order, and so does Escape.
+- LB and RB turn a ring that is too long to show every place at once.
+- Y changes the gamepad buttons of the quick keys.
+
+Each place shows the gamepad button of its quick key. It shows a number from Q1
+to Q12 if that quick key has no gamepad button, or while you use the mouse and
+the keyboard. Every loadout keeps its own order.
+
+To change the buttons of the quick keys, press Y in the edit mode. Choose an
+ability with a stick, and press the gamepad button that you want for it. If nothing
+uses that button yet, the quick key gets it at once. The game asks you first if
+another action uses the button already, or if you hold the button for half a second:
+
+- A puts the quick key on a press of the button. If another action had the button, it
+  gets the quick key's old one.
+- X puts the quick key on a hold of the button. A tap of the button keeps its
+  old action. A button for an action that you hold, such as Attack or Block, has
+  no room for this.
+- B changes nothing.
+
+When you are done, A saves the new buttons, and the Key Bindings tab in Preferences
+shows them too. B goes back to the order of the wheel without the new buttons, and
+Start leaves the edit mode without them. So neither A nor B can be the button of a
+quick key. They can be the button of every other action.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
@@ -332,12 +397,15 @@ symbols of the gamepad you use.
 | LT and RT | Go to the previous or next page. |
 | Right stick | Scrolls a list, turns a character, or moves and zooms a map. |
 | Right stick click | Turns a free pointer on or off. The right stick then moves it like a mouse. |
-| Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
-| Start (hold) | Opens a ring with eight windows. Point at one with the D-pad or the right stick, and let go of Start to open it. |
+| Start | Closes all windows. If no window is open, it opens the Escape menu. |
 
 - **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
   through the tabs at the bottom.
-- **Ring of windows.** The Window Ring option on the Gamepad page has two
+- **Ring of windows.** Hold LB while no window is open, and a ring with eight windows
+  opens. Point at one with the D-pad or the right stick, and let go of LB to open it. A
+  short press of LB still does what LB is set to. If you press another button with LB,
+  the ring does not open. In the action style you hold Start instead of LB, because LB
+  is the first button of many combinations there. The Window Ring option on the Gamepad page has two
   settings. With Stay Open, the ring stays on the screen if you let go of the button
   without pointing at a window. You then press A to open one, or B to close the ring.
   With Hold and Release, the ring always closes when you let go of the button. It
@@ -353,7 +421,7 @@ symbols of the gamepad you use.
 - **The button of the ring.** The ring of windows can open with another button. Choose
   it in the row Window Ring under Menus & Windows, on the Key Bindings tab in
   Preferences. If the button already does something, it still does that when you tap
-  it, and the ring opens when you hold it for a third of a second. If it does nothing
+  it, and the ring opens when you hold it for the Button Hold Time. If it does nothing
   yet, the ring opens as soon as you press it. A button for an action that you hold,
   such as Attack, Block or Sprint, loses that action. While a window is open, only
   Start, Select and a click of the left stick can open the ring, because the other
@@ -497,7 +565,8 @@ first:
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, its dead zone, and how windows
   work with a gamepad. You can set the repeat speed of the D-pad, the speed of the
-  free pointer, the button symbols and the hint bar.
+  free pointer, the button symbols and the hint bar. Button Hold Time sets how long
+  you hold a button until its hold starts.
   You can choose what the ring of windows does when you let go of its button. You can
   also swap A and B, or turn the feature off.
 

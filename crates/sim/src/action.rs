@@ -331,12 +331,14 @@ impl Sweep {
 /// The swings of one melee attack on one target that have not been made yet
 /// (`Unit::one_swing_at_a_time`). Every swing of the attack is made, because
 /// the whole flurry is seen when its swings are not split. Those that the
-/// attack's roll left out land nothing.
+/// attack's roll left out land nothing. The shots of a ranged attack wait here
+/// too, and every one of them can land.
 #[derive(Debug, Clone)]
 pub(crate) struct WaitingSwings {
     by: EntityId,
     /// `None` for an attack that hit nobody, or whose first strike was the
-    /// end of it. Its swings are still made, and land nothing.
+    /// end of it. Its swings are still made, and land nothing. Each shot of a
+    /// ranged attack finds its own target, and this is whom the last shot hit.
     on: Option<EntityId>,
     ability: AbilityId,
     /// The place in `AbilityDef::follow_ups` of the next one.
@@ -1031,9 +1033,18 @@ impl World {
         true
     }
 
-    /// Whether `by` lands `def`'s swings one at a time.
+    /// Whether `by` lands `def`'s swings one at a time, or fires its shots so.
+    /// A ranged attack must go off at once and hit one target. A cast, a
+    /// channel and a shot with a flight time of its own stay whole.
     pub(crate) fn lands_one_swing(&self, by: EntityId, def: &AbilityDef) -> bool {
-        def.attack == Attack::Melee
+        let splits = match def.attack {
+            Attack::Melee => true,
+            Attack::Ranged => {
+                def.activation.is_none() && def.travel.is_none() && def.aoe == AoE::None
+            }
+            _ => false,
+        };
+        splits
             && !def.follow_ups.is_empty()
             && self
                 .unit(by)
@@ -1224,8 +1235,14 @@ impl World {
     }
 
     /// Gives up the swings that `who` has not made.
-    pub(crate) fn drop_waiting_swings(&mut self, who: EntityId) {
+    pub fn drop_waiting_swings(&mut self, who: EntityId) {
         self.waiting_swings.retain(|w| w.by != who);
+    }
+
+    /// The attack of `who` that has swings left.
+    pub fn waiting_attack(&self, who: EntityId) -> Option<AbilityId> {
+        let mut waiting = self.waiting_swings.iter();
+        waiting.find(|w| w.by == who).map(|w| w.ability)
     }
 
     /// Whether an attack of `who` has swings left to ask for.
@@ -1242,6 +1259,20 @@ impl World {
             .any(|w| w.by == who && (w.ready_at..w.until).contains(&self.now))
     }
 
+    /// Whether `who` can go on with an attack: no block, dodge, cast, stagger
+    /// or stun stops it.
+    fn free_to_strike(&self, who: EntityId) -> bool {
+        let now = self.now;
+        self.unit(who).is_some_and(|u| {
+            u.alive()
+                && !u.staggered(now)
+                && u.stunned_until <= now
+                && !u.blocking
+                && u.dodge.is_none()
+                && u.caster.activating.is_none()
+        })
+    }
+
     /// Executes `Intent::NextSwing`: lands the next swing of the attack on
     /// each of its targets. The off hand strikes with the last swing. A
     /// block, a dodge, a cast, a stagger or a stun ends the attack.
@@ -1250,14 +1281,7 @@ impl World {
             return;
         }
         let now = self.now;
-        let free = self.unit(who).is_some_and(|u| {
-            u.alive()
-                && !u.staggered(now)
-                && u.stunned_until <= now
-                && !u.blocking
-                && u.dodge.is_none()
-                && u.caster.activating.is_none()
-        });
+        let free = self.free_to_strike(who);
         let (mine, others) = std::mem::take(&mut self.waiting_swings)
             .into_iter()
             .partition::<Vec<_>, _>(|w| w.by == who);
@@ -1305,6 +1329,112 @@ impl World {
             if let Some(on) = on.filter(|&t| !self.unit(t).is_some_and(|t| t.alive())) {
                 self.falls(on, who);
             }
+        }
+        self.restore_def_scratch(def);
+    }
+
+    /// Whom the next shot of `who` strikes, as a light attack finds its
+    /// target. With free aim a shot along a direction can strike nobody.
+    /// Without free aim a shot needs a target that can be struck.
+    fn shot_strikes(
+        &self,
+        who: EntityId,
+        def: &AbilityDef,
+        aim: Aim,
+    ) -> Result<Option<EntityId>, Refusal> {
+        let reach = self.reach_of(who, def);
+        if let Aim::Facing(dir) = aim
+            && self.rules.free_aim
+        {
+            return Ok(self.along_with_min(who, reach, def.min_range, dir));
+        }
+        let t = match aim {
+            Aim::Target(t) => Some(t),
+            _ => self.unit(who).and_then(|u| u.target),
+        }
+        .ok_or(Refusal::NoTarget)?;
+        self.check_action_target(who, t, reach, def.min_range)?;
+        Ok(Some(t))
+    }
+
+    /// Whether `who` can fire the next shot of its attack now, aimed with
+    /// `aim`. A shot that cannot be fired goes on waiting.
+    pub fn can_fire_next_shot(&self, who: EntityId, aim: Aim) -> bool {
+        self.next_swing_ready(who)
+            && self
+                .waiting_swings
+                .iter()
+                .find(|w| w.by == who)
+                .and_then(|w| self.ability(w.ability))
+                .is_some_and(|def| self.shot_strikes(who, def, aim).is_ok())
+    }
+
+    /// Executes `Intent::NextShot`: fires the next shot of the attack where
+    /// `aim` points now. The off hand strikes with the last shot. What ends a
+    /// melee attack early ends this one too ([`Self::next_swing`]).
+    pub(crate) fn next_shot(&mut self, who: EntityId, aim: Aim) {
+        if !self.next_swing_ready(who) {
+            return;
+        }
+        if !self.free_to_strike(who) {
+            self.drop_waiting_swings(who);
+            return;
+        }
+        let Some(at) = self.waiting_swings.iter().position(|w| w.by == who) else {
+            return;
+        };
+        let ability = self.waiting_swings[at].ability;
+        let Some(idx) = self.ability_idx_mut(ability) else {
+            return;
+        };
+        let def = self.take_def_scratch(idx);
+        let Ok(on) = self.shot_strikes(who, &def, aim) else {
+            self.restore_def_scratch(def);
+            return;
+        };
+        let mut w = self.waiting_swings.remove(at);
+        let shot = self.shot_of(who, aim);
+        if let Some(u) = self.unit_mut(who) {
+            u.free_shot = shot.dir.filter(|_| on.is_none());
+        }
+        self.events.push(Event::Shot {
+            by: who,
+            ability,
+            number: w.next as u32 + 1,
+        });
+        let last = w.next + 1 >= def.follow_ups.len();
+        if let Some(t) = on {
+            let gain = self.aim_gain(who, t, &def, shot);
+            let mut attacker = self.effective_stats(who, def.attack);
+            gain.apply(&mut attacker);
+            let scale = w.damage_scale_pct;
+            let before = self.unit(t).map_or(0, |u| u.hp);
+            let mut landed =
+                self.follow_up_strike(who, t, &def, w.next, scale, &attacker, w.rolled);
+            if last {
+                landed |= self.off_hand_strikes(who, t, &def, scale, gain);
+            }
+            if landed && gain.headshot {
+                self.events.push(Event::Headshot { by: who, on: t });
+            }
+            if landed && w.on != Some(t) {
+                self.first_shot_landed(who, t, before);
+                w.on = Some(t);
+            }
+            // The target was alive before this shot.
+            if !self.unit(t).is_some_and(|u| u.alive()) {
+                self.falls(t, who);
+            }
+        } else {
+            self.events.push(Event::Whiffed {
+                by: who,
+                ability: def.id,
+            });
+        }
+        if !last {
+            w.next += 1;
+            w.ready_at = self.now + swing_spacing_ms(def.follow_ups.len());
+            self.waiting_swings.push(w);
         }
         self.restore_def_scratch(def);
     }

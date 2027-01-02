@@ -262,14 +262,14 @@ fn resolve_floor_names(
 /// placeable's index in `infos`. A panel needs a package with at least two
 /// floors and a script. Reads the area's named markers for the "Teleport To"
 /// of every placeable's script as well, also where no panel stands: a shuttle
-/// or a switch can move the player too.
+/// or a switch can move the player too. [`set_markers`] takes them.
 pub fn read(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     here: &str,
     parsed: Option<&swtor_world::areas::ParsedArea>,
     infos: &[swtor_story::placeables::PlaceableInfo],
-) -> Vec<(usize, Panel)> {
+) -> (Vec<(usize, Panel)>, HashMap<String, Marker>) {
     let all = packages(install, catalog);
     let strings = elevator_strings(install);
     let found: Vec<(
@@ -293,10 +293,7 @@ pub fn read(
         .flat_map(teleports_of)
         .collect();
     if found.is_empty() && teleports.is_empty() {
-        if let Ok(mut m) = markers().lock() {
-            m.clear();
-        }
-        return Vec::new();
+        return Default::default();
     }
     let owned;
     let parsed = match parsed.filter(|p| p.area_id == here) {
@@ -321,11 +318,9 @@ pub fn read(
         names.extend(extra);
     }
     info!("elevators: {} markers in {here}", names.len());
-    if let Ok(mut m) = markers().lock() {
-        *m = names;
-    }
+    let markers = names;
     if found.is_empty() {
-        return Vec::new();
+        return (Vec::new(), markers);
     }
     let ids: HashSet<u64> = found
         .iter()
@@ -375,7 +370,15 @@ pub fn read(
             },
         ));
     }
-    out
+    (out, markers)
+}
+
+/// Makes `names` the named places of the loaded area, which the actions
+/// "Teleport To" of its scripts go to.
+pub fn set_markers(names: HashMap<String, Marker>) {
+    if let Ok(mut markers) = markers().lock() {
+        *markers = names;
+    }
 }
 
 /// The names of the areas `data/areas.txt` lists, by id, without the

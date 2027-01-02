@@ -219,6 +219,29 @@ impl Stage {
         }
     }
 
+    /// Whether the clip's own timeline moves. What is inside the clip does not
+    /// count.
+    pub(crate) fn is_playing(&self, clip: ClipId) -> bool {
+        self.index(clip).is_some_and(|index| {
+            matches!(
+                self.world.clips[index].kind,
+                Kind::Sprite { playing: true, .. }
+            )
+        })
+    }
+
+    /// Hide every text field that the clip shows now.
+    pub(crate) fn hide_fields(&mut self, clip: ClipId) {
+        let mut open: Vec<usize> = self.index(clip).into_iter().collect();
+        while let Some(at) = open.pop() {
+            if matches!(self.world.clips[at].kind, Kind::Field(_)) {
+                self.world.set_visible(at, false);
+            } else {
+                open.extend(&self.world.clips[at].children);
+            }
+        }
+    }
+
     fn goto(&mut self, clip: ClipId, frame: Frame, play: bool) {
         if let Some(index) = self.index(clip) {
             match frame {

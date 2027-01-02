@@ -107,7 +107,7 @@ Only the first three rows matter today, because every class with energy, energy 
 
 ### One melee swing per click
 
-The preference "One Melee Swing per Click" is off at first. It changes the basic attack of a character who fights in melee range while the action camera is on.
+The preference "One Melee Swing per Click" is on at first. A settings file that has it off keeps it off. It changes the basic attack of a character who fights in melee range while the action camera is on.
 
 - In SWTOR one use of the basic attack makes several swings, and every swing deals its damage at once when the attack begins.
 - With the preference on, a click makes the first swing and deals only that swing's damage.
@@ -118,6 +118,24 @@ The preference "One Melee Swing per Click" is off at first. It changes the basic
 - With "Light and heavy attacks" on, holding the first press still charges a heavy attack, and a heavy attack makes all its swings. Holding a later press makes the swings that are left.
 - A later swing misses out on a target that has moved more than 2 metres beyond the attack's range. That distance was chosen by feel.
 - The off-hand weapon strikes with the last swing.
+- A block, a dodge, a cast, a stagger or a stun ends the attack, and so does any other attack.
+
+- The option counts presses of the attack button only. The basic attack makes all its swings at once when the quickbar, the one-button rotation or Autoplay uses it.
+
+### One shot per click
+
+The preference "One Shot per Click" (`action_one_shot_per_press`) is off at first. It does for a ranged basic attack what "One Melee Swing per Click" does for a melee one. The two preferences are separate.
+
+- In SWTOR one use of a ranged basic attack is a burst of several shots, and every shot deals its damage at once when the attack begins.
+- With the preference on, a click fires the first shot and deals only that shot's damage. Another click within 1.5 seconds of the start of the attack fires the next shot. Up to two clicks are remembered while a shot is still going.
+- Holding the button keeps firing at the speed of the normal burst. Two shots are 0.14 to 0.32 seconds apart. The time depends on the number of shots in the attack.
+- Each shot goes where the crosshair points when it leaves, so the shots of one attack can hit different enemies. With Free aim a shot can also hit nobody. Without Free aim a shot waits until there is a target that it can hit.
+- Each shot rolls by itself to hit and to crit. A shot that misses, or that defeats its target, does not take the later shots away.
+- A burst that lands a random number of hits in SWTOR lands every shot here. The damage is the same on average.
+- The animation shows only the part of the burst with the shot that was asked for. The bolt, the muzzle flash and the sound of a shot come from that part. The times before and after the shot were chosen by feel.
+- The off-hand weapon strikes with the last shot. Its damage gets no bolt of its own when the animation has none for it.
+- With "Light and heavy attacks" on, a heavy attack fires the whole burst.
+- An attack with a cast time, a channel, a flight time of its own or an area is not split. No class's basic attack is one of these today.
 - A block, a dodge, a cast, a stagger or a stun ends the attack, and so does any other attack.
 
 ### Directional melee swings
@@ -348,7 +366,7 @@ Recoil and crosshair spread are only for show and never change what an attack hi
 | Force or tech at range | 0.18 | 1.0 | 15 | 91% | 0 | 0.10 | 1.0 |
 
 - The crosshair is the ring of SWTOR's own macrobinoculars view, read from the player's game files. OpenHero tints it by what it points at. A plain dot marks the middle.
-- The crosshair shows only while the player is in combat. A stealthed character sees the stealth eye in its place, also out of combat.
+- The crosshair shows only while the player is in combat. With the preference "Always Show Crosshair" (`action_crosshair_always`) it shows out of combat too. That preference is off at first. The crosshair always hides while the cursor is free and while the ability wheel is open. A stealthed character sees the stealth eye in its place, also out of combat.
 - Plain bars and corners draw the crosshair if the game's pictures cannot be read.
 - Aiming makes the crosshair up to 35% smaller.
 - Shots can open the crosshair to at most 2.5 times its size.
@@ -447,7 +465,11 @@ It is on the Combat page of the Addons tab in Preferences.
 - Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
 - The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The kinds of item in the bag follow, then the toggles that are not on the bar, and then the character's other active abilities. The groups have a small gap between them. Passive abilities are left out.
 - The items and toggles are the same ones that the Tactical style's cards hold. A toggle that is on shows ON.
-- The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
+- While the option is on, the quick keys use the wheel's places and not the bar's, also when the wheel is closed. Quick key 1 is the place at the top, and the numbers go around clockwise. The three kinds of item always count as places, also when the bag has none of a kind. The open wheel leaves such a kind out.
+- A quick key whose place holds items uses the best item of that kind.
+- The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The bars come back while the Abilities window or the Interface Editor is open.
+- A click of the right stick in the open wheel opens its edit mode, and so does a click of the mouse wheel. The click does nothing else then. X picks up a place and swaps it with another one, A saves and B cancels. The places show the gamepad buttons of their quick keys, or Q1 to Q12. Only the edit mode shows them.
+- Each loadout saves its own order. An ability that the character no longer has leaves its place to one that has none yet.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
 - Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
 - An entry does not show how many charges an ability has left.

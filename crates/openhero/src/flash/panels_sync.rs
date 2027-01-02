@@ -7,7 +7,7 @@ use viewer_hud::TalkScene as _;
 
 use super::maps::{
     MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, MinimapJob, MinimapWorker, SMALLMAP_SIZE, WORLDMAP_SIZE,
-    cached_radar, load_area_map_cache, render_area_worldmap,
+    cached_radar, load_area_map_cache,
 };
 use super::{Overlay, PLAYER_ID, inventory_ui, map_markers, panel_data};
 
@@ -227,6 +227,8 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     format!("{:?}", g.menu.gameplay.quick_cast_ground).hash(&mut h);
     g.menu.gameplay.action_double_tap_dodge.hash(&mut h);
     g.menu.gameplay.action_one_swing_per_press.hash(&mut h);
+    g.menu.gameplay.action_one_shot_per_press.hash(&mut h);
+    g.menu.gameplay.action_crosshair_always.hash(&mut h);
     g.menu.gameplay.action_directional_swings.hash(&mut h);
     g.menu.gameplay.action_blade_sweep.hash(&mut h);
     format!("{:?}", g.menu.gameplay.action_bar_style).hash(&mut h);
@@ -748,21 +750,19 @@ fn map_markers_output_hash(world: &[panel_data::MapMarker], mini: &[panel_data::
     if hash == 0 { 1 } else { hash }
 }
 
-type MapPictureKey = (String, usize);
+/// Gives a map page's pictures to the World Map and the overlay map.
+fn show_map_pictures(overlay: &Overlay, pictures: super::maps::PagePictures) {
+    let thread = &overlay.thread;
+    thread.set_dynamic_image("img://rtt_smallmap", pictures.small);
+    thread.set_dynamic_image("img://rtt_worldmap", pictures.world);
+}
 
 #[derive(Default)]
 pub(super) struct SyncPanelsLocals {
     icons_task: Option<bevy::tasks::Task<inventory_ui::GearIcons>>,
     npc_icons: (Option<u64>, Vec<panel_data::MapMarker>),
-    map_pictures: Option<(
-        MapPictureKey,
-        bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>,
-    )>,
-    scaled_map_cache: std::collections::VecDeque<(
-        MapPictureKey,
-        flash_hud::game::Image,
-        flash_hud::game::Image,
-    )>,
+    /// The pictures of the map page that is being drawn.
+    map_pictures: Option<bevy::tasks::Task<Option<super::maps::PagePictures>>>,
     marker_cache: CachedMapMarkers,
     last_world_map_page: Option<usize>,
     /// What the played combat style can use, by its key and the character's
@@ -1143,6 +1143,12 @@ pub(super) fn sync_panels(
                                 area_name_hint.as_deref(),
                             )
                         });
+                    // The taxi window shows the top page the moment it opens.
+                    if let Some(map) = &loaded
+                        && let Some(top) = map.top_page(None)
+                    {
+                        map.draw_pictures(top);
+                    }
                     let _ = tx.send(loaded);
                 })
                 .ok()
@@ -1265,43 +1271,21 @@ pub(super) fn sync_panels(
             .area_map
             .as_ref()
             .zip(viewed_world_page)
-            .and_then(|(cached, i)| cached.page(i).map(|v| (i, v)));
+            .and_then(|(cached, i)| cached.page(i).map(|v| (cached, i, v)));
         match &page {
-            // The page's two pictures are scaled on a worker (150-180 ms
-            // on the main thread) and cached in a 4-entry LRU for instant
-            // re-opens and page switches.
-            Some((page_idx, view)) => {
-                let key = (overlay.last_map_info.area_id.clone(), *page_idx);
-                if let Some(pos) = locals
-                    .scaled_map_cache
-                    .iter()
-                    .position(|(k, _, _)| *k == key)
-                    && let Some(entry) = locals.scaled_map_cache.remove(pos)
-                {
-                    overlay
-                        .thread
-                        .set_dynamic_image("img://rtt_smallmap", entry.1.clone());
-                    overlay
-                        .thread
-                        .set_dynamic_image("img://rtt_worldmap", entry.2.clone());
-                    locals.scaled_map_cache.push_back(entry);
-                    locals.map_pictures = None;
+            // A worker draws the page's two pictures, which takes 150 to
+            // 180 ms. The area keeps them, so that a page shows at once when
+            // the player comes back to it.
+            Some((cached, page_idx, _)) => {
+                locals.map_pictures = None;
+                if let Some(pictures) = cached.pictures(*page_idx) {
+                    show_map_pictures(&overlay, pictures);
                 } else {
-                    let (image, min_xz, max_xz) = (view.image.clone(), view.min_xz, view.max_xz);
-                    locals.map_pictures = Some((
-                        key,
-                        bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                            let view = super::maps::MapPageView {
-                                image: &image,
-                                min_xz,
-                                max_xz,
-                            };
-                            (
-                                render_area_worldmap(&view, SMALLMAP_SIZE),
-                                render_area_worldmap(&view, WORLDMAP_SIZE),
-                            )
-                        }),
-                    ));
+                    let (cached, page_idx) = ((*cached).clone(), *page_idx);
+                    locals.map_pictures = Some(
+                        bevy::tasks::AsyncComputeTaskPool::get()
+                            .spawn(async move { cached.draw_pictures(page_idx) }),
+                    );
                 }
             }
             None => {
@@ -1317,7 +1301,7 @@ pub(super) fn sync_panels(
         // The HUD's map data keeps one rectangle for every map but the
         // minimap (`MapDataProvider.setWorldMapBounds(minX, minY, maxX,
         // maxY)`, where its "y" is the world's z).
-        if let Some((_, view)) = &page {
+        if let Some((_, _, view)) = &page {
             overlay.thread.invoke(
                 "onSetWorldMapBounds",
                 vec![
@@ -1330,21 +1314,13 @@ pub(super) fn sync_panels(
         }
     }
 
-    if let Some((key, task)) = locals.map_pictures.as_mut()
-        && let Some((smallmap, worldmap)) = bevy::tasks::block_on(bevy::tasks::poll_once(task))
+    if let Some(task) = locals.map_pictures.as_mut()
+        && let Some(drawn) = bevy::tasks::block_on(bevy::tasks::poll_once(task))
     {
-        let key = key.clone();
         locals.map_pictures = None;
-        overlay
-            .thread
-            .set_dynamic_image("img://rtt_smallmap", smallmap.clone());
-        overlay
-            .thread
-            .set_dynamic_image("img://rtt_worldmap", worldmap.clone());
-        if locals.scaled_map_cache.len() >= 4 {
-            locals.scaled_map_cache.pop_front();
+        if let Some(pictures) = drawn {
+            show_map_pictures(&overlay, pictures);
         }
-        locals.scaled_map_cache.push_back((key, smallmap, worldmap));
     }
     marks.0.mark("map");
     // The HUD's minimap (`Map`, `img://rtt_minimap`): the engine draws the
@@ -1618,11 +1594,8 @@ pub(super) fn sync_panels(
             None => true,
         };
         if inventory.dirty || level_changed || sheet_stale {
-            let mainhand_rec = inventory.equipped
-                [crate::flash::inventory_ui::SLOT_MAIN_HAND as usize - 1]
-                .as_ref()
-                .and_then(|it| inventory.item_records.get(&it.id).cloned());
-            let mainhand_changed = crate::armory::set_equipped_mainhand_record(mainhand_rec);
+            let mainhand_changed =
+                crate::armory::set_equipped_mainhand_record(inventory.main_hand_record());
             if mainhand_changed
                 && let (Some(armory), Some(install)) = (armory.as_deref(), install.as_deref())
             {

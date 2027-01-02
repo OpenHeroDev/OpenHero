@@ -12,10 +12,10 @@ pub(crate) fn install() {
 }
 
 /// The save file of the character being dressed: at character select the one
-/// on show, else the one being played.
-fn path() -> Option<PathBuf> {
-    let toon = if crate::charselect::active() {
-        Some(crate::charselect::shown()?)
+/// whose body is made, else the one being played.
+pub(crate) fn path() -> Option<PathBuf> {
+    let toon = if crate::charselect::dresses_for_select() {
+        Some(crate::charselect::being_dressed()?)
     } else {
         crate::story::current_toon()
     };

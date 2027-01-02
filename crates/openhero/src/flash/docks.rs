@@ -260,11 +260,26 @@ pub(crate) fn rust_frame_spec_at(
     }
 }
 
+/// The insets inside the small frame of the Escape menu.
+const DIALOG_INSETS: [f32; 4] = [2.0, 34.0, 2.0, 8.0];
+/// The insets inside the older large frame of Preferences and the vendor.
+const STANDARD_INSETS: [f32; 4] = [18.0, 54.0, 18.0, 22.0];
+
 /// The insets (left, top, right, bottom) of a window's frame: the character
 /// sheet's has a strip for tabs in place of the title.
 pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
     if menu_id == super::sheet_ui::CHARACTER_ID {
         return super::sheet_ui::STRIP_INSETS;
+    }
+    if menu_id == super::sheet_ui::INVENTORY_ID {
+        return super::sheet_ui::TITLE_INSETS;
+    }
+    if menu_id == super::game_windows::ESCAPE_ID {
+        return DIALOG_INSETS;
+    }
+    if menu_id == super::game_windows::VENDOR_ID || menu_id == super::preferences_ui::PREFERENCES_ID
+    {
+        return STANDARD_INSETS;
     }
     [
         MODERN_WINDOW_INSET_LEFT,

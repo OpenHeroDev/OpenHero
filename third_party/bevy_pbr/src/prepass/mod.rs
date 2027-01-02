@@ -458,6 +458,14 @@ impl PrepassPipeline {
         if mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
             shader_defs.push("MAY_DISCARD".into());
         }
+        // OpenHero change: the alpha test of a shadow map reads the texture in
+        // a cheaper way. Only the sun and the spot lights with a projection of
+        // their own have a key that tells their maps from a camera's prepass.
+        if mesh_key.intersects(
+            MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO | MeshPipelineKey::SPOT_SHADOW_SLOPE_BIAS,
+        ) {
+            shader_defs.push("SHADOW_MAP_PASS".into());
+        }
         let blend_key = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
         if blend_key == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA {
             shader_defs.push("BLEND_PREMULTIPLIED_ALPHA".into());

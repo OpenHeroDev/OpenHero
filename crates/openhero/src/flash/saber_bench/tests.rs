@@ -31,7 +31,7 @@ fn the_window_fits_every_screen() {
 fn all_colours_fit_the_smallest_screen() {
     let (size, _) = window_size(Vec2::new(1280.0, 800.0), 1.0.into());
     let scale = (size / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)).min_element();
-    let within = size.x - 2.0 * 16.0 * scale;
+    let within = size.x - 2.0 * draw::MARGIN * scale;
     let [wide, tall] = draw::COLOUR;
     let count = draw::IN_ROW as f32;
     let row = count * wide + (count - 1.0) * draw::COLOUR_GAP;
@@ -136,48 +136,194 @@ fn workbench() -> SaberBench {
     }
 }
 
+/// Lays the window's inside out at this scale. `pad` is the gamepad whose
+/// buttons the hints show, and without one they show keys.
+fn laid(state: &SaberBench, pad: Option<Family>, scale: f32) -> App {
+    use crate::flash::window_frame::pad_tests::drawn;
+    let size = (inside() * scale).as_uvec2();
+    let view = draw::View {
+        state,
+        family: pad.unwrap_or_default(),
+        scale,
+        font: None,
+        bold: None,
+    };
+    drawn(size, |commands| {
+        let root = draw::spawn_root(commands);
+        let whole = Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            // That of `draw::spawn_root`.
+            padding: UiRect::all(Val::Px(2.0)),
+            ..default()
+        };
+        let mut root = commands.entity(root);
+        root.insert(whole).with_children(|to| view.draw(to));
+    })
+}
+
+/// The least size of the window's inside, in layout units.
+fn inside() -> Vec2 {
+    Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)
+}
+
+/// Where the nodes with this component are, with the component.
+fn places<T: Component + Clone>(app: &mut App) -> Vec<(T, Rect)> {
+    let world = app.world_mut();
+    let mut nodes = world.query::<(&T, &ComputedNode, &UiGlobalTransform)>();
+    nodes
+        .iter(world)
+        .map(|(what, node, at)| {
+            let rect = Rect::from_center_size(at.translation, node.size());
+            (what.clone(), rect)
+        })
+        .collect()
+}
+
+/// The workbench on each page, with a name for it.
+fn pages() -> Vec<(&'static str, SaberBench)> {
+    let pages: [(&str, &[Act]); 7] = [
+        ("parts", &[]),
+        ("double", &[Act::Double(true)]),
+        ("materials", &[Act::Tab(Tab::Materials)]),
+        ("colours", &[Act::Tab(Tab::Blade)]),
+        ("effects", &[Act::Tab(Tab::Blade), Act::Look(Look::Effect)]),
+        ("tunings", &[Act::Tab(Tab::Blade), Act::Look(Look::Tuning)]),
+        ("equipped", &[]),
+    ];
+    pages
+        .into_iter()
+        .map(|(name, acts)| {
+            let mut state = workbench();
+            for act in acts {
+                let hands = state.hands.as_mut().unwrap();
+                hands.act(&state.catalog, *act);
+            }
+            state.equipped = name == "equipped";
+            (name, state)
+        })
+        .collect()
+}
+
 #[test]
 fn no_button_covers_another() {
-    use crate::flash::window_frame::pad_tests::drawn;
-    use bevy::ui::UiGlobalTransform;
-    let size = UVec2::new(1224, DESIGN_HEIGHT as u32);
-    // The last one is the keyboard.
-    for pad in Family::ALL.map(Some).into_iter().chain([None]) {
-        let mut state = workbench();
-        state.pad = pad.is_some();
-        let view = draw::View {
-            state: &state,
-            family: pad.unwrap_or_default(),
-            scale: 1.0,
-            font: None,
-            bold: None,
-        };
-        let mut app = drawn(size, |commands| {
-            let root = draw::spawn_root(commands);
-            let whole = Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            };
-            let mut root = commands.entity(root);
-            root.insert(whole).with_children(|to| view.draw(to));
-        });
-        let world = app.world_mut();
-        let mut buttons = world.query::<(&Press, &ComputedNode, &UiGlobalTransform)>();
-        let buttons: Vec<(Press, Rect)> = buttons
-            .iter(world)
-            .map(|(press, node, at)| {
-                let rect = Rect::from_center_size(at.translation, node.size());
-                (*press, rect)
-            })
-            .collect();
-        for (n, (a, first)) in buttons.iter().enumerate() {
-            for (b, second) in &buttons[n + 1..] {
-                let both = first.intersect(*second).size();
-                assert!(both.min_element() < 1.0, "{pad:?}: {a:?} covers {b:?}");
+    for (name, mut state) in pages() {
+        // The last one is the keyboard.
+        for pad in Family::ALL.map(Some).into_iter().chain([None]) {
+            state.pad = pad.is_some();
+            let buttons = places::<Press>(&mut laid(&state, pad, 1.0));
+            assert!(!buttons.is_empty());
+            for (n, (a, first)) in buttons.iter().enumerate() {
+                for (b, second) in &buttons[n + 1..] {
+                    let both = first.intersect(*second).size();
+                    let apart = both.min_element() < 1.0;
+                    assert!(apart, "{name}, {pad:?}: {a:?} covers {b:?}");
+                }
             }
         }
     }
+}
+
+/// The tabs have no lower edge of their own. They stand on the panel of the
+/// page, without a gap and without covering it. The display area is in that
+/// panel, and so are the sections, above the display area.
+#[test]
+fn the_tabs_stand_on_the_panel() {
+    for (name, mut state) in pages() {
+        for (pad, scale) in [(None, 1.0), (Some(Family::SteamDeck), 0.55), (None, 1.83)] {
+            state.pad = pad.is_some();
+            let mut app = laid(&state, pad, scale);
+            let panels = places::<Page>(&mut app);
+            let [(_, panel)] = panels[..] else {
+                panic!("{name}: there is not one panel");
+            };
+            let areas = places::<Viewport>(&mut app);
+            let [(_, area)] = areas[..] else {
+                panic!("{name}: there is not one display area");
+            };
+            assert!(area.size().min_element() > 50.0, "{name}: {area:?}");
+            assert!(panel.contains(area.min) && panel.contains(area.max));
+            let mut tabs = 0;
+            for (press, at) in places::<Press>(&mut app) {
+                match press {
+                    Press::Bench(Act::Tab(_)) => {
+                        tabs += 1;
+                        let gap = panel.min.y - at.max.y;
+                        assert!(gap.abs() < 0.6, "{name} at {scale}: a gap of {gap}");
+                        assert!(at.min.x > panel.min.x && at.max.x < panel.max.x);
+                    }
+                    Press::Bench(Act::Section(_) | Act::Look(_)) => {
+                        assert!(panel.contains(at.min), "{name}: {press:?}");
+                        assert!(at.max.y <= area.min.y, "{name}: {press:?}");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(tabs, Tab::ALL.len());
+        }
+    }
+}
+
+/// The space between the window's edge and what is in it is the same on all
+/// four sides of every page, and nothing reaches into it.
+#[test]
+fn the_margins_are_equal() {
+    for (name, mut state) in pages() {
+        for pad in [None, Some(Family::SteamDeck)] {
+            state.pad = pad.is_some();
+            let mut app = laid(&state, pad, 1.0);
+            // The window's own node has an edge of two pixels.
+            let within = Rect::from_corners(Vec2::ZERO, inside()).inflate(-2.0 - draw::MARGIN);
+            let panel = places::<Page>(&mut app)[0].1;
+            assert!((panel.min.x - within.min.x).abs() < 1.0, "{name}");
+            assert!((panel.max.x - within.max.x).abs() < 1.0, "{name}");
+            let buttons = places::<Press>(&mut app);
+            let all = buttons.iter().map(|(_, at)| *at);
+            let all = all.reduce(|a, b| a.union(b)).unwrap();
+            assert!((all.min.x - within.min.x).abs() < 1.0, "{name}: {all:?}");
+            // Each node rounds its place to whole pixels on its own.
+            assert!((all.max.x - within.max.x).abs() < 1.5, "{name}: {all:?}");
+            assert!((all.min.y - within.min.y).abs() < 1.0, "{name}: {all:?}");
+            // The hints may be a little lower than the button beside them.
+            let below = within.max.y - all.max.y;
+            assert!((-1.0..4.5).contains(&below), "{name}: {all:?}");
+        }
+    }
+}
+
+/// A window that moves keeps what it shows, so nothing in it is drawn anew.
+#[test]
+fn a_window_that_moves_is_not_drawn_again() {
+    let screen = Vec2::new(1920.0, 1080.0);
+    let state = workbench();
+    let mut frames = RustWindowFrames::default();
+    frames.register(frame_spec(None));
+    frames.open(ID, screen);
+    fit(&mut frames, screen, 0.7.into());
+    let mut shown = std::collections::HashSet::new();
+    let mut places = std::collections::HashSet::new();
+    for step in 0..400 {
+        let at = step as f32;
+        frames.set_position(ID, at * 1.37, at * 0.71, screen);
+        let place = modern_window_dock_frac(&frames, screen, ID).unwrap();
+        places.insert(place.map(f32::to_bits));
+        let view = draw::View {
+            state: &state,
+            family: Family::default(),
+            scale: inside_scale(place, screen, 1.0),
+            font: None,
+            bold: None,
+        };
+        shown.insert(view.fingerprint());
+    }
+    assert!(places.len() > 100, "the window moved");
+    assert_eq!(shown.len(), 1);
+
+    // One pixel of rounding keeps the pictures, and a new size does not.
+    let size = UVec2::new(900, 300);
+    assert_eq!(stage::steady_size(size, UVec2::new(901, 299)), size);
+    let larger = UVec2::new(902, 300);
+    assert_eq!(stage::steady_size(size, larger), larger);
 }
 
 /// Does a press as the window does while the equipped lightsaber is shown.
@@ -466,6 +612,11 @@ fn saber_bench_pictures() {
                 node.height = Val::Percent(100.0);
                 *seen = Visibility::Visible;
             }
+            let scale = TALL as f32 / DESIGN_HEIGHT;
+            if let Ok(node) = viewport.single() {
+                let size = node.size().as_uvec2();
+                state.grid.fit(&mut stores.images, size, scale);
+            }
             if let Ok(node) = viewport.single()
                 && let Some((wanted, blades)) = state.wanted(None).unwrap()
             {
@@ -481,7 +632,7 @@ fn saber_bench_pictures() {
             let view = draw::View {
                 state,
                 family: Family::SteamDeck,
-                scale: TALL as f32 / DESIGN_HEIGHT,
+                scale,
                 font: words.0.clone(),
                 bold: None,
             };

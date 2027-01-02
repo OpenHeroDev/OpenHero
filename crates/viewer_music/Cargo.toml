@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 bevy.workspace = true
+lewton.workspace = true
+ogg.workspace = true
 swtor_world.workspace = true
 swtor_combat_data.workspace = true
 play.workspace = true

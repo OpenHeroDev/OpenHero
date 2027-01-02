@@ -1895,6 +1895,152 @@ fn a_later_swing_that_kills_is_a_death() {
     }
 }
 
+/// A ranged attack of three shots that fires one shot at a time.
+fn shot_by_shot(rules: Rules) -> World {
+    let mut w = field(rules);
+    w.units[0].one_swing_at_a_time = Some(DOUBLE);
+    change(&mut w, DOUBLE, |d| {
+        d.follow_ups = vec![2_000, 3_000];
+        d.off_hand.clear();
+    });
+    w
+}
+
+fn next_shot(w: &mut World, aim: Aim) -> Vec<Event> {
+    until_ready(w);
+    go(w, Intent::NextShot { aim })
+}
+
+fn is_shot(e: &Event, n: u32) -> bool {
+    matches!(e, Event::Shot { by: ME, ability: DOUBLE, number } if *number == n)
+}
+
+#[test]
+fn a_press_fires_one_shot_and_later_ones_the_rest() {
+    let mut w = shot_by_shot(Rules::default());
+    assert_eq!(landed(&uses(&mut w, DOUBLE)), 1);
+    let aim = Aim::Target(FOE);
+    let early = go(&mut w, Intent::NextShot { aim });
+    assert!(!early.iter().any(|e| is_shot(e, 1)), "too soon");
+    assert!(w.has_waiting_swings(ME));
+    for (number, hurt) in [(1, 3_000), (2, 6_000)] {
+        let events = next_shot(&mut w, aim);
+        assert!(is_shot(&events[0], number), "{events:?}");
+        assert_eq!((landed(&events), lost(&w, FOE)), (1, hurt));
+    }
+    assert!(!w.has_waiting_swings(ME));
+    // Without the option the burst lands at once.
+    let mut w = shot_by_shot(Rules::default());
+    w.units[0].one_swing_at_a_time = None;
+    assert_eq!(landed(&uses(&mut w, DOUBLE)), 3);
+    assert!(!w.has_waiting_swings(ME));
+}
+
+#[test]
+fn a_missed_shot_leaves_the_later_shots_their_own_rolls() {
+    let mut w = shot_by_shot(Rules::default());
+    w.units[1].stats.defence = 10_000;
+    assert_eq!(missed(&uses(&mut w, DOUBLE)), 1);
+    w.units[1].stats.defence = 0;
+    assert_eq!(landed(&next_shot(&mut w, Aim::Target(FOE))), 1);
+    assert_eq!(lost(&w, FOE), 2_000);
+    assert!(w.unit(FOE).unwrap().engaged_by_player);
+}
+
+#[test]
+fn each_shot_goes_where_the_player_aims() {
+    let mut w = shot_by_shot(only(|r| r.free_aim = true));
+    let mut other = Unit::new(OTHER, 2_500, [1_000, 0, 0], true);
+    other.stats = FLAT;
+    w.units.push(other);
+    along(&mut w, DOUBLE, AHEAD);
+    assert_eq!(lost(&w, FOE), 1_000);
+    // The next shot hits nobody, and the last one kills the other enemy.
+    let events = next_shot(&mut w, Aim::Facing(UP));
+    assert!(is_shot(&events[0], 1));
+    assert_eq!((landed(&events), whiffs(&events)), (0, 1));
+    assert!(w.free_shot(ME).is_some());
+    let events = next_shot(&mut w, Aim::Target(OTHER));
+    assert!(events.contains(&Event::Died { who: OTHER }));
+    assert!(w.free_shot(ME).is_none());
+    assert_eq!(lost(&w, FOE), 1_000);
+}
+
+#[test]
+fn a_shot_without_a_target_waits_when_free_aim_is_off() {
+    let mut w = shot_by_shot(Rules::default());
+    uses(&mut w, DOUBLE);
+    until_ready(&mut w);
+    w.units[1].position = [0, 20_000, 0];
+    let aim = Aim::Target(FOE);
+    assert!(!w.can_fire_next_shot(ME, aim));
+    let events = go(&mut w, Intent::NextShot { aim });
+    assert!(!events.iter().any(|e| is_shot(e, 1)));
+    assert!(w.has_waiting_swings(ME));
+    w.units[1].position = [0, 300, 0];
+    assert!(w.can_fire_next_shot(ME, aim));
+    assert_eq!(landed(&go(&mut w, Intent::NextShot { aim })), 1);
+}
+
+#[test]
+fn a_charged_shot_fires_the_whole_burst() {
+    let mut w = shot_by_shot(only(|r| r.light_heavy = true));
+    let events = go(
+        &mut w,
+        Intent::HeavyAttack {
+            ability: DOUBLE,
+            aim: Aim::Target(FOE),
+            charge_ms: 1_400,
+            full: true,
+        },
+    );
+    assert_eq!(landed(&events), 3);
+    assert!(!w.has_waiting_swings(ME));
+}
+
+#[test]
+fn casts_channels_flights_and_areas_stay_whole() {
+    let sets: [fn(&mut AbilityDef); 4] = [
+        |d| d.activation = Some(Activation::Cast { ms: 1_000 }),
+        |d| d.activation = Some(Activation::channel(2_000, 1_000, false)),
+        |d| {
+            d.travel = Some(Travel {
+                ms: 500,
+                cm_per_s: 0,
+            })
+        },
+        |d| {
+            d.aoe = AoE::Sphere {
+                radius_cm: 500,
+                max_targets: 3,
+            }
+        },
+    ];
+    for (n, set) in sets.into_iter().enumerate() {
+        let mut w = shot_by_shot(Rules::default());
+        change(&mut w, DOUBLE, set);
+        uses(&mut w, DOUBLE);
+        for _ in 0..3_000 / TICK {
+            assert!(!w.has_waiting_swings(ME), "case {n}");
+            w.step(&[]);
+        }
+        assert!(lost(&w, FOE) >= 6_000, "case {n}");
+    }
+}
+
+#[test]
+fn every_shot_lands_when_a_burst_rolls_its_blows() {
+    for seed in 0..12 {
+        let mut w = shot_by_shot(Rules::default());
+        w.rng = Rng(seed);
+        change(&mut w, DOUBLE, |d| d.blows = Some((1, 3)));
+        uses(&mut w, DOUBLE);
+        next_shot(&mut w, Aim::Target(FOE));
+        next_shot(&mut w, Aim::Target(FOE));
+        assert_eq!(lost(&w, FOE), 6_000);
+    }
+}
+
 /// A player whose melee swings hurt everyone they touch. They attack FOE, and
 /// OTHER stands beside it.
 fn sweeping(mut w: World) -> World {

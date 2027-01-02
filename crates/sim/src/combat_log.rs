@@ -158,6 +158,7 @@ pub fn format_event(
         ),
         Event::Dodged { .. }
         | Event::Swing { .. }
+        | Event::Shot { .. }
         | Event::ManeuverNotReady { .. }
         | Event::HeavyImpact { .. }
         | Event::BlockBuilt { .. }
@@ -566,6 +567,7 @@ pub fn format_ui_event(
         ),
         Event::Dodged { .. }
         | Event::Swing { .. }
+        | Event::Shot { .. }
         | Event::ManeuverNotReady { .. }
         | Event::HeavyImpact { .. }
         | Event::BlockBuilt { .. }

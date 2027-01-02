@@ -2,10 +2,14 @@
 
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
+use bevy::tasks::{Task, block_on};
 use play::CoverOrder;
 use play::repeat::Asked;
+use std::sync::Arc;
+use swtor_story::item_catalog::ItemCatalog;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
+use viewer::wheel_places::WheelSlot;
 use viewer_area::area_stream::object_use;
 use viewer_area::hydra_runner::owners;
 
@@ -175,7 +179,7 @@ pub fn read_input(
         // Played to its end it counts as spoken to (the "speak to" task);
         // left part way, it doesn't.
         let ended = t.walk.ended();
-        if closed || keys.just_pressed(KeyCode::Escape) || ended {
+        if closed || ended {
             g.close_talk(!ended);
         }
         return;
@@ -200,6 +204,11 @@ pub fn read_input(
         (MouseButton::Right, 1),
         (MouseButton::Middle, 2),
     ] {
+        // In the open ability wheel the middle button opens the edit mode.
+        if b == MouseButton::Middle && mouse.just_pressed(b) && g.ability_wheel.open {
+            ask_to_edit_wheel(g);
+            continue;
+        }
         // A click on the SWTOR HUD is the HUD's, not an attack or a turn.
         if mouse.just_pressed(b) && !g.hud_pointer && !click_is_taken(g, b) {
             g.mapper.press(Source::Mouse(i));
@@ -213,15 +222,28 @@ pub fn read_input(
     }
     // The gate has already taken out what belongs to a menu.
     for (button, down) in &pad.changes {
+        // In the open ability wheel a click of the right stick opens the edit
+        // mode, and does nothing else.
+        if *down && *button == input::PadButton::RightStick && g.ability_wheel.open {
+            ask_to_edit_wheel(g);
+            continue;
+        }
         if *down {
             g.mapper.press(Source::Pad(*button));
         } else {
             g.mapper.release(Source::Pad(*button));
         }
     }
+    // In the ability wheel's edit mode both sticks choose a place, so the
+    // character stands still.
+    let walk = if g.wheel_places.editing {
+        Vec2::ZERO
+    } else {
+        pad.left_stick
+    };
     for (axis, travel) in [
-        (PadAxis::LeftX, pad.left_stick.x),
-        (PadAxis::LeftY, pad.left_stick.y),
+        (PadAxis::LeftX, walk.x),
+        (PadAxis::LeftY, walk.y),
         (PadAxis::RightX, pad.right_stick.x),
         // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
         (PadAxis::RightY, -pad.right_stick.y),
@@ -235,7 +257,8 @@ pub fn read_input(
     }
     // The menu button's hold goes by the real clock. The ability wheel can
     // slow the game's, and a tactical pause stops it.
-    g.mapper.pass_hold_time(real.delta_secs());
+    g.mapper
+        .pass_hold_time(real.delta_secs(), g.menu.gameplay.gamepad_menus.hold_time);
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
     // The strafe and turn keys are bindings. The action style's defaults have
@@ -301,7 +324,7 @@ pub fn read_input(
     // button turns only the camera, and both together run forward. A press
     // that began on the HUD stays the HUD's.
     // The ability wheel holds the camera still.
-    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer && !g.ability_wheel.open;
+    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer && !g.wheel_is_up();
     let (left, right) = (held(MouseButton::Left), held(MouseButton::Right));
     g.mouse_steer = right;
     if g.rig.mode == Mode::Classic {
@@ -324,7 +347,7 @@ pub fn read_input(
     // A slot clicked on the SWTOR HUD fires like its key. The HUD already
     // played the press, so it is not sent back as a key.
     for slot in std::mem::take(&mut g.hud_clicks) {
-        if g.ability_wheel.open {
+        if g.wheel_is_up() {
             continue;
         }
         if let Some(id) = g.bar.get(slot as usize).copied() {
@@ -403,6 +426,13 @@ fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
             *y *= share;
         }
     }
+}
+
+/// The player wants to rearrange the ability wheel. It closes without using
+/// anything, and its edit mode opens in the next frame.
+fn ask_to_edit_wheel(g: &mut Game) {
+    g.ability_wheel.cancel();
+    g.wheel_places.edit_asked = true;
 }
 
 /// Something else takes the gamepad while the game holds a button of it.
@@ -879,7 +909,7 @@ pub fn switch_to_bounty_hunter(
     g: &mut Game,
     players: Option<&TestPlayers>,
 ) -> bool {
-    viewer::run_env::set("OPENHERO_CLASS", "bounty_hunter");
+    viewer_area::area_switch::lend_bounty_hunter();
     if let Some(record) = players.and_then(TestPlayers::record) {
         viewer::run_env::set("OPENHERO_PLAYER", record);
     }
@@ -1040,9 +1070,35 @@ pub struct GatheringRuntime {
     pub area: String,
     pub rules_loaded: bool,
     pub rules: swtor_story::crafting::CraftingRules,
-    pub item_catalog: Option<swtor_story::item_catalog::ItemCatalog>,
+    /// The list of all items, once the player has gathered something.
+    items: Option<Arc<ItemCatalog>>,
+    /// The worker that reads it while the player gathers for the first time.
+    reading: Option<Task<Option<Arc<ItemCatalog>>>>,
     pub respawns: Vec<GatheringRespawn>,
     pub seed: u64,
+}
+
+impl GatheringRuntime {
+    /// Has a worker read the list of all items, unless it is there.
+    fn read_items(&mut self, install: &Arc<tor_vfs::Install>) {
+        if self.items.is_none() && self.reading.is_none() {
+            let install = install.clone();
+            self.reading = Some(
+                viewer::loaders::pool().spawn(async move { ItemCatalog::shared(&install).ok() }),
+            );
+        }
+    }
+
+    /// The list of all items. It waits for the worker if that is not done.
+    fn items(&mut self, install: Option<&Arc<tor_vfs::Install>>) -> Arc<ItemCatalog> {
+        if let Some(install) = install {
+            self.read_items(install);
+        }
+        if let Some(reading) = self.reading.take() {
+            self.items = block_on(reading);
+        }
+        self.items.clone().unwrap_or_default()
+    }
 }
 
 pub fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
@@ -1070,7 +1126,7 @@ pub fn harvest_gathering_node(
     skill: swtor_story::crafting::CrewSkill,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
-    items: &swtor_story::item_catalog::ItemCatalog,
+    items: &ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
     // The skill is written to disk at once, and nothing is saved during a
@@ -1538,9 +1594,12 @@ pub fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
 }
 
 /// Whether `n` has something to say or to sell, and stands there to do it.
-/// One a mission's step has phased out isn't there to talk to.
+/// One a mission's step has phased out isn't there to talk to. Who plays the
+/// story's intro need not have a conversation of their own.
 fn talks_or_trades(g: &Game, n: &Npc) -> bool {
-    (n.conversation.is_some() || !n.vendor_packages.is_empty())
+    (n.conversation.is_some()
+        || !n.vendor_packages.is_empty()
+        || (openhero_state::hooks().has_pending_intro)(&n.name))
         && !n.phased_out
         && !fought_homes(g).any(|(spawner, home)| spawner == n.record && home == n.position)
 }
@@ -1552,14 +1611,18 @@ pub fn near_npc(g: &Game) -> Option<&Npc> {
 }
 
 fn near_npc_index(g: &Game) -> Option<usize> {
+    npc_within(g, talk_reach_squared(), g.picked_npc)
+}
+
+/// The nearest NPC to talk to or trade with in `reach`, a squared distance in
+/// centimetres. `first` goes first when it is in reach.
+fn npc_within(g: &Game, reach: i64, first: Option<usize>) -> Option<usize> {
     let me = g.world.unit(PLAYER)?;
-    let reach = talk_reach_squared();
     // The distance goes first, so the units are only looked through for an NPC
     // in reach.
     let there =
         |n: &Npc| apart_squared(n.stands_at(), me.position) <= reach && talks_or_trades(g, n);
-    // The one the player clicked goes first, when it is in reach.
-    if let Some(i) = g.picked_npc
+    if let Some(i) = first
         && g.npcs.get(i).is_some_and(there)
     {
         return Some(i);
@@ -1570,6 +1633,41 @@ fn near_npc_index(g: &Game) -> Option<usize> {
         .filter(|(_, n)| there(n))
         .min_by_key(|(_, n)| apart_squared(n.stands_at(), me.position))
         .map(|(i, _)| i)
+}
+
+/// How near to an NPC the player has to be, in centimetres, for a worker to
+/// read what the NPC says.
+const TALK_AHEAD_REACH: i64 = 1_200;
+
+/// Has a worker read the conversation of the NPC that the player walks up to
+/// or points at, so that the game does not stand still when the talk opens.
+/// It looks 4 times a second.
+pub fn read_talk_ahead(
+    game: Res<Game>,
+    mut ahead: ResMut<viewer_talk::TalkAhead>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    time: Res<Time<Real>>,
+    mut next: Local<f64>,
+) {
+    let now = time.elapsed_secs_f64();
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return;
+    };
+    if now < *next || game.talk.is_some() {
+        return;
+    }
+    *next = now + 0.25;
+    let pointed = match hovered() {
+        Some(Pick::Npc(i)) => Some(i),
+        _ => game.picked_npc,
+    };
+    let reach = TALK_AHEAD_REACH * TALK_AHEAD_REACH;
+    if let Some(npc) = npc_within(&game, reach, pointed).and_then(|i| game.npcs.get(i))
+        && let Some(conversation) = &npc.conversation
+    {
+        ahead.read(&game, conversation, &install.0, &catalog.0);
+    }
 }
 
 /// Whether `id` is a dead enemy with something left to take, as the pointer
@@ -1768,7 +1866,7 @@ fn interact_held_back(g: &Game) -> bool {
         || g.scene.open().is_some()
         || g.creating
         || g.defeat.is_some()
-        || g.ability_wheel.open
+        || g.wheel_is_up()
         || g.world.unit(PLAYER).is_none_or(|u| !u.alive())
 }
 
@@ -1832,7 +1930,7 @@ pub fn click_target(
     const CLICK_SLOP: f32 = 6.0;
     let g = &mut *game;
     // A click with the ability wheel open is not on the world.
-    let taken = g.hud_pointer || g.ability_wheel.open;
+    let taken = g.hud_pointer || g.wheel_is_up();
     if mouse.just_pressed(MouseButton::Left) && !taken {
         *press_left = Some(0.0);
     } else if let Some(travel) = press_left.as_mut() {
@@ -1942,15 +2040,13 @@ pub fn click_target(
         let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
         !walk.collision.segment_blocked(point(origin), point(end))
     };
-    let mut best: Option<(f32, f32, Pick)> = None;
+    // Everything that the pointer is over, with how far along the ray it is.
+    let mut below: Vec<(f32, Pick)> = vec![];
     let mut offer_capsule = |a: Vec3, b: Vec3, radius: f32, pick: Pick| {
         if let Some((dist, along)) = ray_segment(a, b) {
             let hit_radius = radius.max(along * 0.025);
-            if dist <= hit_radius
-                && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-                && in_sight(along, &pick)
-            {
-                best = Some((dist, along, pick));
+            if dist <= hit_radius {
+                below.push((along, pick));
             }
         }
     };
@@ -2013,19 +2109,18 @@ pub fn click_target(
         {
             continue;
         }
-        let pick = Pick::Interactable(i);
-        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array())
-            && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-            && in_sight(along, &pick)
-        {
-            best = Some((0.0, along, pick));
+        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array()) {
+            below.push((along, Pick::Interactable(i)));
         }
     }
+    // The pointer is on the nearest one in sight. A look at a far one takes
+    // long, so the nearer ones are looked at first.
+    let best = nearest_in_sight(below, in_sight);
 
     // Update contextual mouseover cursor hover state every frame.
     let player_pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-    set_hovered(best.map(|(_, _, pick)| pick));
-    g.hover = best.map(|(_, _, pick)| match pick {
+    set_hovered(best);
+    g.hover = best.map(|pick| match pick {
         Pick::Unit(id) => {
             let pos = g
                 .world
@@ -2110,7 +2205,7 @@ pub fn click_target(
         return;
     }
 
-    match best.map(|(_, _, pick)| pick) {
+    match best {
         Some(Pick::Unit(id)) => {
             g.picked_npc = None;
             g.soft.current = Some(id);
@@ -2273,6 +2368,19 @@ pub enum Pick {
     Corpse(EntityId),
     Npc(usize),
     Interactable(usize),
+}
+
+/// The nearest of `below` that is in sight. Each one comes with its distance.
+/// Of two at the same distance, the first one counts.
+fn nearest_in_sight(
+    mut below: Vec<(f32, Pick)>,
+    in_sight: impl Fn(f32, &Pick) -> bool,
+) -> Option<Pick> {
+    below.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, pick) = below
+        .into_iter()
+        .find(|(along, pick)| in_sight(*along, pick))?;
+    Some(pick)
 }
 
 pub use openhero_state::QuestIndex;
@@ -2968,6 +3076,7 @@ pub fn interact(
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     flash_input: Option<Res<openhero_state::FlashInputState>>,
+    mut ahead: Option<ResMut<viewer_talk::TalkAhead>>,
 ) {
     // The holocom takes this in the frame it is set. Without a HUD nobody
     // does, and an old press must not answer a later call.
@@ -3153,12 +3262,13 @@ pub fn interact(
     // The conversation starts from the mission's step before the talk counts:
     // a "speak to" task ticks when it closes (`story::follow_conversations`),
     // or now when there is nothing to say.
-    viewer_talk::open_npc_conversation_with(
+    viewer_talk::open_npc_conversation_ahead(
         &mut game,
         &npc.name,
         npc.conversation.as_deref(),
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
+        ahead.as_deref_mut(),
     );
     if let Some(talk) = &mut game.talk {
         talk.npc_position = Some(npc.stands_at());
@@ -3198,11 +3308,17 @@ fn guarding(g: &Game, f: &Frame) -> bool {
     action_camera(g) && g.world.rules.block && !ranged_basic(g) && f.held.contains(&Action::Block)
 }
 
-/// The basic attack, when each press of the attack button lands one of its
-/// swings and holding the button lands them all.
+/// The basic attack, when each press of the attack button makes one of its
+/// swings or fires one of its shots, and holding the button makes them all.
+/// Melee and ranged characters have an option each.
 fn one_swing_per_press(g: &Game) -> Option<play::AbilityId> {
-    (action_camera(g) && g.menu.gameplay.action_one_swing_per_press && !ranged_basic(g))
-        .then_some(g.basic)
+    let play = &g.menu.gameplay;
+    let on = if ranged_basic(g) {
+        play.action_one_shot_per_press
+    } else {
+        play.action_one_swing_per_press
+    };
+    (action_camera(g) && on).then_some(g.basic)
 }
 
 /// The basic attack and the way the movement keys or the stick send its next
@@ -3370,7 +3486,7 @@ pub(crate) fn let_go(g: &mut Game) {
 /// ability wheel is open, the action camera's cursor is free, or the click
 /// confirms or cancels the action style's ground placement ([`ground_aim`]).
 fn click_is_taken(g: &Game, button: MouseButton) -> bool {
-    g.ability_wheel.open
+    g.wheel_is_up()
         || (g.rig.mode == Mode::Action && g.rig.cursor_free)
         || (g.style == CombatStyle::Action
             && g.ground_aim.is_some()
@@ -3477,6 +3593,8 @@ fn turn_toward(yaw: f32, to: f32, most: f32) -> f32 {
 /// conversation, a defeat or a stun closes it, and it then uses nothing.
 pub(crate) fn wheel_allowed(g: &Game) -> bool {
     g.menu.gameplay.ability_wheel
+        && !g.wheel_places.edit_asked
+        && !g.wheel_places.editing
         && !g.menu.open
         && !g.flash_prefs_open
         && !g.flash_window_open
@@ -3660,6 +3778,83 @@ fn sync_attack_charge_tunables(g: &mut Game) {
     g.attack_charge.ranged_full_ms = t.heavy_ranged_charge_ms as u64;
 }
 
+/// The place that a quick key uses, counted from 0. The first bar has 12 quick
+/// keys. The others are a gamepad's, with 4 each.
+pub fn quick_key_place(bar: u8, slot: u8) -> usize {
+    match bar {
+        0 => slot as usize,
+        _ => bar as usize * 4 + slot as usize,
+    }
+}
+
+/// While the ability wheel is turned on, the quick keys use its places and not
+/// the quickbar's. The wheel does not have to be open for that.
+fn quick_keys_use_wheel(g: &Game) -> bool {
+    g.menu.gameplay.ability_wheel && !g.wheel_places.now.is_empty()
+}
+
+/// The place on the wheel that a quick key uses. In the action style the two
+/// bumpers together are quick key 6, as they are on its quickbar.
+fn wheel_place(g: &mut Game, bar: u8, slot: u8, eso_dual_bar: bool) -> usize {
+    if eso_dual_bar && bar == 0 && bumpers_are_six(g, slot) {
+        5
+    } else {
+        quick_key_place(bar, slot)
+    }
+}
+
+/// Uses what stands in a place of the ability wheel, as a press of a quickbar
+/// slot would. `slot` is the quick key's own.
+fn use_wheel_place(g: &mut Game, place: usize, slot: u8, camera: bool) {
+    match g.wheel_places.now.get(place).copied() {
+        Some(WheelSlot::Ability(id)) => {
+            g.action_weapon_drawn = true;
+            if camera
+                && g.world.ability(id).is_some_and(is_ground_ability)
+                && g.menu.gameplay.quick_cast_ground == input::options::QuickCastGround::Automatic
+            {
+                g.action_ground_held = Some((slot, id));
+            }
+            press(g, Press::Ability(id));
+        }
+        Some(WheelSlot::Items(kind)) => g.wheel_places.asked.push(kind),
+        None => {}
+    }
+}
+
+/// Where the quickbar shows the ability of a place on the wheel, counted from
+/// 1. The quickbar plays its press there.
+fn place_on_bar(g: &Game, place: usize, eso_dual_bar: bool) -> Option<u8> {
+    let WheelSlot::Ability(id) = *g.wheel_places.now.get(place)? else {
+        return None;
+    };
+    let at = if eso_dual_bar {
+        let same = |s: &play::bar::BarSlot| *s == play::bar::BarSlot::Ability(id);
+        g.action_bars.slots.iter().position(same)
+    } else {
+        g.bar.iter().position(|on_bar| *on_bar == id)
+    };
+    at.filter(|at| *at < 12).map(|at| at as u8 + 1)
+}
+
+/// Whether both bumpers are quick keys 4 and 5 and held together. On ESO's
+/// gamepad that is the sixth slot. Two other buttons on these slots stay what
+/// they are. A bumper that waits for a tap or a hold counts too, and it does
+/// nothing by itself after this.
+fn bumpers_are_six(g: &mut Game, slot: u8) -> bool {
+    let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
+    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper].map(Source::Pad);
+    let does = |b: &Source| g.mapper.action_of(b).or_else(|| g.mapper.tap_of(b));
+    let does = [does(&bumpers[0]), does(&bumpers[1])];
+    let six = matches!(slot, 3 | 4) && (does == chord || does == [chord[1], chord[0]]);
+    if six {
+        for bumper in &bumpers {
+            g.mapper.use_up(bumper);
+        }
+    }
+    six
+}
+
 /// A frame's actions, as intents and camera changes.
 pub fn act(g: &mut Game, f: &Frame) {
     g.bar_keys.clear();
@@ -3784,18 +3979,22 @@ pub fn act(g: &mut Game, f: &Frame) {
             Action::PickLeft => crate::tactical::pick(g, play::tactical::Pick::Card(-1)),
             Action::PickRight => crate::tactical::pick(g, play::tactical::Pick::Card(1)),
             Action::PickUse => crate::tactical::pick(g, play::tactical::Pick::Use),
+            Action::Slot { bar, slot } if quick_keys_use_wheel(g) => {
+                let place = wheel_place(g, bar, slot, eso_dual_bar);
+                use_wheel_place(g, place, slot, camera);
+                let on_bar = place_on_bar(g, place, eso_dual_bar);
+                g.bar_keys.extend(on_bar.map(|n| (n, true)));
+            }
             Action::Slot { bar, slot } => {
                 g.action_weapon_drawn = true;
                 if eso_dual_bar && bar == 0 && (slot as usize) < play::bar::SLOTS_PER_BAR {
                     // ESO gamepad chord: LeftBumper (slot 3) + RightBumper (slot 4)
-                    // fires the 6th Ultimate/Signature slot (local slot 5). Two
-                    // other buttons on these slots stay what they are.
-                    let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
-                    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper]
-                        .map(|bumper| g.mapper.action_of(&Source::Pad(bumper)));
-                    let lb_rb_chord = matches!(slot, 3 | 4)
-                        && (bumpers == chord || bumpers == [chord[1], chord[0]]);
-                    let local_slot = if lb_rb_chord { 5 } else { slot as usize };
+                    // fires the 6th Ultimate/Signature slot (local slot 5).
+                    let local_slot = if bumpers_are_six(g, slot) {
+                        5
+                    } else {
+                        slot as usize
+                    };
                     // The place on the quickbar that the player sees.
                     let place = g.action_bars.active.offset() + local_slot;
                     g.bar_keys.push((place as u8 + 1, true));
@@ -3813,12 +4012,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                         press(g, Press::Ability(id));
                     }
                 } else {
-                    // Keyboard bar 0 has 12 slots; the pad's bars have 4 each.
-                    let i = if bar == 0 {
-                        slot as usize
-                    } else {
-                        bar as usize * 4 + slot as usize
-                    };
+                    let i = quick_key_place(bar, slot);
                     if bar == 0 {
                         g.bar_keys.push((slot + 1, true));
                     }
@@ -4071,9 +4265,18 @@ pub fn act(g: &mut Game, f: &Frame) {
                 }
             }
             Action::Slot { bar: 0, slot } => {
-                g.bar_keys.push((slot + 1, false));
                 let back = play::bar::SLOTS_PER_BAR as u8;
-                if eso_dual_bar && slot < back {
+                if quick_keys_use_wheel(g) {
+                    // The press can have been the one of both bumpers.
+                    let six = (eso_dual_bar && matches!(slot, 3 | 4)).then_some(5);
+                    for place in [Some(quick_key_place(0, slot)), six].into_iter().flatten() {
+                        let on_bar = place_on_bar(g, place, eso_dual_bar);
+                        g.bar_keys.extend(on_bar.map(|n| (n, false)));
+                    }
+                } else {
+                    g.bar_keys.push((slot + 1, false));
+                }
+                if eso_dual_bar && slot < back && !quick_keys_use_wheel(g) {
                     // The press can have been on the back bar, and the one of
                     // both bumpers was slot 6.
                     g.bar_keys.push((back + slot + 1, false));
@@ -4117,7 +4320,7 @@ pub fn act(g: &mut Game, f: &Frame) {
     }
     // The ability wheel has the mouse and the right stick while it is open,
     // and on the frame it closes.
-    if !wheel_open && !g.ability_wheel.open {
+    if !wheel_open && !g.wheel_is_up() {
         let from_pad = f.last_device == Device::Gamepad;
         g.rig.look(f.look.0, f.look.1, g.orbit, from_pad);
     }
@@ -4258,7 +4461,11 @@ fn player_shots(w: &World, before: Option<swtor_prep::combat::Activating>) -> Ve
         .events
         .iter()
         .filter_map(|e| match e {
-            Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+            Event::Used { by, ability, .. } | Event::Shot { by, ability, .. }
+                if *by == PLAYER =>
+            {
+                Some(*ability)
+            }
             _ => None,
         })
         // A cast or a channel that only began has not gone off yet.
@@ -4686,7 +4893,7 @@ pub fn ground_aim(
         return;
     }
     // The ability wheel has the mouse.
-    if g.ability_wheel.open {
+    if g.wheel_is_up() {
         return;
     }
     if g.talk.is_some() || g.menu.open || g.flash_prefs_open || g.creating {
@@ -5298,7 +5505,9 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
         return;
     };
     let used = g.world.events.iter().rev().find_map(|e| match e {
-        Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+        Event::Used { by, ability, .. } | Event::Shot { by, ability, .. } if *by == PLAYER => {
+            Some(*ability)
+        }
         _ => None,
     });
     let Some(def) = used.and_then(|a| g.world.ability(a)) else {
@@ -6830,26 +7039,40 @@ pub fn step(
     }
     // A button press this tick goes first; the held attack waits for the next GCD.
     let pressed_use = intents.iter().any(|(_, i)| matches!(i, Intent::Use { .. }));
-    // An attack that has swings left lands the next one for a press, or all of
-    // them while the button is held.
-    let one_swing = one_swing_per_press(g);
+    // An attack that has swings or shots left makes the next one for a press, or
+    // all of them while the button is held. An attack from the quickbar, the
+    // rotation or Autoplay is made whole, because nobody clicks for the rest.
+    let one_swing = one_swing_per_press(g).filter(|_| !pressed_use);
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         u.one_swing_at_a_time = one_swing;
+    }
+    // The rest of an attack is lost when another weapon or style brings another
+    // basic attack.
+    if g.world
+        .waiting_attack(PLAYER)
+        .is_some_and(|attack| attack != basic)
+    {
+        g.world.drop_waiting_swings(PLAYER);
     }
     // How the player asked for the next swing, and whether only a held button
     // starts the attack of this tick.
     let mut swing_asked = Asked::Press;
     let mut from_hold = false;
+    // Each shot goes where the player aims now. A shot that cannot be fired there
+    // goes on waiting, and so does the click that asked for it.
+    let next_shot = ranged_basic(g).then(|| swing_aim(g, basic));
     if !g.world.has_waiting_swings(PLAYER) {
         g.repeat.drop_swings();
     } else if g.world.next_swing_ready(PLAYER)
         && !pressed_use
         && !defeated
         && !g.ability_wheel.open
+        && next_shot.is_none_or(|aim| g.world.can_fire_next_shot(PLAYER, aim))
         && let Some(asked) = g.repeat.take_swing()
     {
         swing_asked = asked;
-        intents.push((PLAYER, Intent::NextSwing));
+        let next = next_shot.map_or(Intent::NextSwing, |aim| Intent::NextShot { aim });
+        intents.push((PLAYER, next));
     }
     if pressed_use || defeated || one_swing.is_none() {
         g.repeat.forget_click();
@@ -6904,7 +7127,10 @@ pub fn step(
     let attacks = intents.iter().any(|(_, i)| {
         matches!(
             i,
-            Intent::Use { .. } | Intent::LightAttack { .. } | Intent::HeavyAttack { .. }
+            Intent::Use { .. }
+                | Intent::LightAttack { .. }
+                | Intent::HeavyAttack { .. }
+                | Intent::NextShot { .. }
         )
     });
     // An attack along the crosshair turns the character that way too.
@@ -6922,6 +7148,9 @@ pub fn step(
             aim: Aim::Facing(way),
             ..
         } if attacks_freely(g, ability) => Some((ability, way)),
+        Intent::NextShot {
+            aim: Aim::Facing(way),
+        } if attacks_freely(g, basic) => Some((basic, way)),
         _ => None,
     });
     if along.is_some() {
@@ -6944,6 +7173,9 @@ pub fn step(
                 ability,
                 aim: aim @ Aim::Target(_),
             } => faced_by(g, ability, aim),
+            Intent::NextShot {
+                aim: aim @ Aim::Target(_),
+            } => faced_by(g, basic, aim),
             Intent::Use {
                 ability,
                 aim: Aim::None,
@@ -7071,7 +7303,13 @@ pub fn step(
                 ability,
                 ..
             } => {
-                let waits = one_swing.is_some_and(|basic| basic == ability && !charged);
+                let split = one_swing.is_some_and(|basic| basic == ability && !charged);
+                // A gun plays one shot of its clip at a time. An attack that the
+                // simulation did not split plays its clip whole.
+                let shoots = ranged_attack(&g.world, ability);
+                let shot = split && shoots && g.world.has_waiting_swings(PLAYER);
+                driven::play_player_shot(shot.then_some((ability, 0)));
+                let waits = split && !ranged_basic(g);
                 let blows = g
                     .world
                     .ability(ability)
@@ -7085,6 +7323,11 @@ pub fn step(
                 by: PLAYER,
                 ability,
             } => driven::allow_player_swing(ability, swing_asked),
+            Event::Shot {
+                by: PLAYER,
+                ability,
+                number,
+            } => driven::play_player_shot(Some((ability, number))),
             _ => {}
         }
     }
@@ -7173,6 +7416,15 @@ pub fn step(
                 toggle_door_at(g, &mut walk, n, door_colliders.as_deref());
             }
             g.used_object = Some(ch.target_id);
+        } else if let Some(install) = shared_install.as_deref()
+            && g.interactables.iter().any(|item| {
+                let ability = item.use_ability.as_ref().map(|(_, name)| name.as_str());
+                item.id == ch.target_id
+                    && swtor_story::placeables::gathering_skill_of(&item.record, ability).is_some()
+            })
+        {
+            // What the player finds comes from the list of all items.
+            gathering.read_items(&install.0);
         }
     }
     use_animation(
@@ -7252,16 +7504,7 @@ pub fn step(
             &record,
             use_ability.as_ref().map(|(_, a)| a.as_str()),
         ) {
-            if gathering.item_catalog.is_none()
-                && let Some(install) = shared_install.as_deref()
-            {
-                gathering.item_catalog =
-                    swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                        &install.0, "default",
-                    )
-                    .ok();
-            }
-            let item_catalog = gathering.item_catalog.take().unwrap_or_default();
+            let items = gathering.items(shared_install.as_deref().map(|s| &s.0));
             let settings_dir = ::input::settings_dir();
             let char_id = (openhero_state::hooks().current_toon)().map_or_else(
                 || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
@@ -7275,10 +7518,9 @@ pub fn step(
                 skill,
                 settings_dir.as_deref(),
                 &char_id,
-                &item_catalog,
+                &items,
                 Some(&mut commands),
             );
-            gathering.item_catalog = Some(item_catalog);
             tick_missions(
                 g,
                 &record,
@@ -7427,7 +7669,7 @@ pub fn step(
     // player had before is not touched by it.
     let along = along.map(|(ability, ahead)| (ability, struck_along(&g.world, ability, ahead)));
     let attacked = |e: &Event| match *e {
-        Event::Used { by, ability, .. } if by == PLAYER => {
+        Event::Used { by, ability, .. } | Event::Shot { by, ability, .. } if by == PLAYER => {
             g.world.ability(ability).is_some_and(|d| harms(&g.world, d))
         }
         _ => false,
@@ -7691,6 +7933,21 @@ pub fn step(
                     struck
                 } else {
                     g.world.unit(by).and_then(|u| u.target)
+                };
+                Some((by, target, ability, false, None))
+            }
+            // Each later shot of a split attack starts the attack's scripts
+            // again, as a use does.
+            Event::Shot { by, ability, .. } => {
+                let aimed_at = intents.iter().find_map(|(who, i)| match *i {
+                    Intent::NextShot {
+                        aim: Aim::Target(t),
+                    } if *who == by => Some(t),
+                    _ => None,
+                });
+                let target = match along.filter(|(a, _)| by == PLAYER && *a == ability) {
+                    Some((_, struck)) => struck,
+                    None => aimed_at.or_else(|| g.world.unit(by).and_then(|u| u.target)),
                 };
                 Some((by, target, ability, false, None))
             }
@@ -8127,6 +8384,11 @@ pub fn step(
             Event::Swing { by, ability } => {
                 format!("#{} next swing of {}", by.0, name_of(ability))
             }
+            Event::Shot {
+                by,
+                ability,
+                number,
+            } => format!("#{} shot {} of {}", by.0, number + 1, name_of(ability)),
             Event::HeavyImpact {
                 by,
                 on,
@@ -10144,6 +10406,33 @@ mod respawn_tests {
     }
 
     #[test]
+    fn who_plays_a_waiting_intro_is_talked_to_without_a_conversation_of_their_own() {
+        // Every other test sees the same hooks as before.
+        openhero_state::register_hooks(openhero_state::OpenHeroHooks {
+            has_pending_intro: |npc| npc == "plays_the_test_intro",
+            ..Default::default()
+        });
+        let mut g = crate::new_game(false);
+        let pos = g.world.unit(PLAYER).expect("player").position;
+        let npc = |name: &str| Npc {
+            name: name.into(),
+            record: format!("spn.test.{name}"),
+            position: [pos[0] + 100, pos[1], pos[2]],
+            conversation: None,
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+            encounter: None,
+            stands: None,
+        };
+        g.npcs = vec![npc("says_nothing"), npc("plays_the_test_intro")];
+        assert_eq!(near_npc_index(&g), Some(1));
+        g.npcs[1].phased_out = true;
+        assert_eq!(near_npc_index(&g), None);
+    }
+
+    #[test]
     fn strafe_reversal_sweeps_through_front_at_linear_rate() {
         let mut g = crate::new_game(false);
         g.rig.mode = Mode::Classic;
@@ -10352,6 +10641,22 @@ mod respawn_tests {
         guard_looks(&g, &mut cues, &mut stops, &mut seen);
         assert_eq!(stops.0, vec![(source, ward_1, from_id)]);
         assert!(cues.0.is_empty());
+    }
+
+    #[test]
+    fn what_is_gathered_waits_for_the_worker_that_reads_the_items() {
+        let mut runtime = GatheringRuntime::default();
+        assert!(runtime.items(None).entries.is_empty());
+
+        let read = Arc::new(ItemCatalog::default());
+        let made = read.clone();
+        runtime.reading = Some(viewer::loaders::pool().spawn(async move {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Some(made)
+        }));
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
+        // It is kept for the next time.
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
     }
 
     #[test]
@@ -10761,14 +11066,38 @@ mod action_control_tests {
             assert!(asks(&mut g, &click).is_empty());
             assert_eq!(g.repeat.is_held(), one_by_one);
         }
+    }
+
+    #[test]
+    fn a_click_fires_one_shot_only_with_its_own_option() {
         let mut g = game(GUN);
-        g.basic = GUN;
-        g.menu.gameplay.action_one_swing_per_press = true;
-        assert_eq!(
-            one_swing_per_press(&g),
-            None,
-            "a ranged attack is one burst"
-        );
+        assert!(g.menu.gameplay.action_one_swing_per_press);
+        assert_eq!(one_swing_per_press(&g), None, "that option is for melee");
+        g.menu.gameplay.action_one_shot_per_press = true;
+        assert_eq!(one_swing_per_press(&g), Some(GUN));
+        let gun = g.world.abilities.iter_mut().find(|d| d.id == GUN).unwrap();
+        gun.follow_ups = vec![100, 100];
+        me(&mut g).one_swing_at_a_time = Some(GUN);
+        let aim = Aim::Target(FOE);
+        g.world
+            .step(&[(PLAYER, Intent::LightAttack { ability: GUN, aim })]);
+        assert!(g.world.has_waiting_swings(PLAYER));
+        assert_eq!(player_shots(&g.world, None), [GUN]);
+        // The next click asks for a shot and does not charge.
+        let click = frame(&[Action::Attack], &[], &[Action::Attack]);
+        assert!(asks(&mut g, &click).is_empty());
+        assert!(g.repeat.is_held() && !g.attack_charge.is_pressed());
+        while !g.world.can_fire_next_shot(PLAYER, aim) {
+            assert!(g.world.has_waiting_swings(PLAYER));
+            g.world.step(&[]);
+        }
+        g.world.step(&[(PLAYER, Intent::NextShot { aim })]);
+        assert_eq!(player_shots(&g.world, None), [GUN], "each shot kicks");
+        // A melee attack still follows the melee option.
+        g.basic = BLADE;
+        assert_eq!(one_swing_per_press(&g), Some(BLADE));
+        g.rig.mode = Mode::Classic;
+        assert_eq!(one_swing_per_press(&g), None);
     }
 
     #[test]
@@ -11202,25 +11531,50 @@ mod action_control_tests {
     #[test]
     fn only_the_two_bumpers_together_are_slot_6() {
         use input::PadButton::{LeftBumper as L1, LeftTrigger as L2, RightBumper as R1};
-        // Each button goes down while the ones before it are held.
-        let places = |buttons: [(input::PadButton, u8); 2]| {
+        // Each button goes down while the ones before it are held. L1 can also
+        // have a hold, and waits for that.
+        let places = |buttons: [(input::PadButton, u8); 2], hold: bool| {
             let mut g = two_bars(6);
             let mut pad = input::Profile::gamepad_action();
             pad.binds.retain(|_, a| *a != Action::AbilityWheel);
+            pad.binds.retain(|_, a| *a != Action::WindowRing);
+            if hold {
+                let held = input::Source::PadHold(L1);
+                pad.bind(held, Modifiers::NONE, Action::WindowRing);
+            }
             for (button, number) in buttons {
                 pad.bind(input::Source::Pad(button), Modifiers::NONE, slot(number));
             }
             g.mapper = input::Mapper::new(vec![pad]);
-            buttons.map(|(button, _)| {
+            let used = buttons.map(|(button, _)| {
                 g.mapper.press(input::Source::Pad(button));
                 let f = g.mapper.finish(0.016);
                 place_used(&mut g, &f)
-            })
+            });
+            // What comes of the two when they are let go.
+            for (button, _) in buttons {
+                g.mapper.release(input::Source::Pad(button));
+            }
+            let f = g.mapper.finish(0.016);
+            (used, place_used(&mut g, &f))
         };
-        assert_eq!(places([(L1, 4), (L2, 5)]), [Some(4), Some(5)]);
-        assert_eq!(places([(L2, 5), (L1, 4)]), [Some(5), Some(4)]);
-        assert_eq!(places([(L1, 4), (R1, 5)]), [Some(4), Some(6)]);
-        assert_eq!(places([(R1, 4), (L1, 5)]), [Some(4), Some(6)]);
+        let at_once = [
+            ([(L1, 4), (L2, 5)], [Some(4), Some(5)]),
+            ([(L2, 5), (L1, 4)], [Some(5), Some(4)]),
+            ([(L1, 4), (R1, 5)], [Some(4), Some(6)]),
+            ([(R1, 4), (L1, 5)], [Some(4), Some(6)]),
+        ];
+        for (buttons, used) in at_once {
+            assert_eq!(places(buttons, false), (used, None));
+        }
+        let waits = [
+            ([(L1, 4), (L2, 5)], ([None, Some(5)], Some(4))),
+            ([(L1, 4), (R1, 5)], ([None, Some(6)], None)),
+            ([(R1, 4), (L1, 5)], ([Some(4), Some(6)], None)),
+        ];
+        for (buttons, used) in waits {
+            assert_eq!(places(buttons, true), used);
+        }
     }
 
     #[test]
@@ -11259,6 +11613,60 @@ mod action_control_tests {
         act(&mut g, &frame(&[], &[Action::AbilityWheel], &[]));
         assert!(!g.ability_wheel.open);
         assert_eq!(g.ability_wheel.chosen, Some((0, None)));
+    }
+
+    #[test]
+    fn quick_keys_use_the_wheel_while_it_is_turned_on() {
+        use input::options::ActionBarStyle;
+        use sim::consumables::ConsumableKind;
+        for style in [ActionBarStyle::EsoDual5Plus1, ActionBarStyle::FullSwtor] {
+            let mut g = two_bars(12);
+            g.menu.gameplay.action_bar_style = style;
+            g.menu.gameplay.ability_wheel = true;
+            let on_bar = |n: u64| WheelSlot::Ability(AbilityId(9_100 + n));
+            g.wheel_places.now = vec![
+                on_bar(5),
+                WheelSlot::Items(ConsumableKind::Medpac),
+                on_bar(2),
+                on_bar(9),
+                on_bar(7),
+            ];
+            // The wheel does not have to be open.
+            assert!(!g.ability_wheel.open);
+            let used = [1, 2, 3, 4, 6].map(|n| place_used(&mut g, &down(slot(n))));
+            assert_eq!(used, [Some(5), None, Some(2), Some(9), None], "{style:?}");
+            assert_eq!(g.wheel_places.asked, [ConsumableKind::Medpac]);
+            // The first slot of a gamepad's second bar is the fifth quick key.
+            let second = Action::Slot { bar: 1, slot: 0 };
+            assert_eq!(place_used(&mut g, &down(second)), Some(7));
+
+            g.menu.gameplay.ability_wheel = false;
+            assert_eq!(place_used(&mut g, &down(slot(1))), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_click_of_the_right_stick_in_the_open_wheel_opens_its_edit_mode() {
+        use GamepadButton as B;
+        // Without the open wheel the click does what it is set to.
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
+        pad_frame(&mut app, 16, &[B::RightThumb], &[]);
+        assert_eq!(input_game(&app).frame.pressed, [Action::LockTarget]);
+        pad_frame(&mut app, 16, &[], &[B::RightThumb]);
+
+        pad_frame(&mut app, 16, &[B::LeftTrigger], &[]);
+        pad_frame(&mut app, 16, &[B::RightTrigger], &[]);
+        assert!(input_game(&app).ability_wheel.open);
+        pad_frame(&mut app, 16, &[B::RightThumb], &[]);
+        let g = input_game(&app);
+        assert!(!g.frame.pressed.contains(&Action::LockTarget));
+        assert!(g.wheel_places.edit_asked && !g.ability_wheel.open);
+        // The button that held the wheel open is still down. Letting it go
+        // uses nothing.
+        pad_frame(&mut app, 16, &[], &[B::RightThumb, B::RightTrigger]);
+        let g = input_game(&app);
+        assert!(g.ability_wheel.chosen.is_none() && !g.ability_wheel.open);
+        assert!(g.frame.pressed.is_empty());
     }
 
     #[test]
@@ -11417,6 +11825,9 @@ mod action_control_tests {
     fn a_tap_of_start_opens_the_menu_and_a_hold_the_window_ring() {
         let start = [GamepadButton::Start];
         let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        let button = input::Source::Pad(input::PadButton::Start);
+        let pad = &mut g.mapper.profiles[input::options::PAD];
+        pad.rebind(Action::WindowRing, button, input::Modifiers::NONE);
         g.flash_hud = true;
         g.escape = false;
         let mut app = input_app(g);
@@ -12233,6 +12644,31 @@ mod interact_target_tests {
         }
         app.world_mut().run_system_once(interact).unwrap();
         app
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_nearest_one_in_sight() {
+        let near_and_hidden = [(4.0, false), (2.0, false)];
+        let in_sight = [(9.0, true), (7.0, true), (7.0, true), (30.0, true)];
+        let all = [&in_sight[..1], &near_and_hidden, &in_sight[1..]].concat();
+        let looks = std::cell::Cell::new(0);
+        let below = (0..all.len()).map(|i| (all[i].0, Pick::Npc(i))).collect();
+        let pick = nearest_in_sight(below, |along, pick| {
+            looks.set(looks.get() + 1);
+            let Pick::Npc(i) = *pick else {
+                panic!("{pick:?} was not there")
+            };
+            assert_eq!(along, all[i].0);
+            all[i].1
+        });
+        // The first one of the two at 7.
+        assert_eq!(pick, Some(Pick::Npc(3)));
+        // Nobody looked at the two that are farther away.
+        assert_eq!(looks.get(), 3);
+        assert_eq!(
+            nearest_in_sight(vec![(1.0, Pick::Npc(0))], |_, _| false),
+            None
+        );
     }
 
     #[test]

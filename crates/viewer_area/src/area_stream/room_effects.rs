@@ -612,6 +612,61 @@ impl Place {
     }
 }
 
+/// How near to the middle of a doorway's force field another one has to pass to
+/// count as stray, in metres.
+const STRAY_PASS_M: f32 = 1.5;
+/// How far the stray one is from the doorway at most, in metres.
+const STRAY_REACH_M: f32 = 10.0;
+
+/// Whether `field` is a force field that sticks out of the middle of `doorway`,
+/// another one of the same kind. Both stand upright and face along their own z.
+/// A field that closes a side of the same room does not pass through the middle
+/// of the other one.
+fn sticks_out_of(field: &PlacedEffect, doorway: &PlacedEffect) -> bool {
+    let kind = |at: &PlacedEffect| {
+        let spec = at.spec.to_ascii_lowercase();
+        spec.trim_end_matches(".fxspec").to_string()
+    };
+    if !kind(field).contains("forcefield") || kind(field) != kind(doorway) {
+        return false;
+    }
+    let faces = |at: &PlacedEffect| viewer::model::placement_rotation(at.rotation) * Vec3::Z;
+    let between = Vec3::from(doorway.position) - Vec3::from(field.position);
+    faces(field).dot(faces(doorway)).abs() < 0.3
+        && between.length() < STRAY_REACH_M
+        && between.dot(faces(field)).abs() < STRAY_PASS_M
+        && between.dot(faces(doorway)).abs() > STRAY_PASS_M
+}
+
+/// Takes away the force fields that stick out of the middle of another one. The
+/// first rooms of the Sith Inquisitor and the Sith Warrior on Korriban have one
+/// each. It stands 3.5 m and 5.6 m outside the large doorway and is turned by a
+/// quarter, so the two looked like a cross. Why SWTOR's files have it is not
+/// known. The log names it, with what places it.
+fn leave_out_stray_fields(places: &mut Vec<Place>) {
+    let stray: Vec<bool> = places
+        .iter()
+        .map(|field| places.iter().any(|door| sticks_out_of(&field.at, &door.at)))
+        .collect();
+    let mut stray = stray.into_iter();
+    places.retain(|place| {
+        let keep = stray.next() != Some(true);
+        if !keep {
+            let piece = place.piece.as_ref();
+            info!(
+                "room effects: left out {:?} of {}, piece {} {}, placed at {:?} by {:?}",
+                place.at,
+                piece.map_or("the room", |p| p.record.as_str()),
+                piece.map_or(0, |p| p.number),
+                piece.map_or("", |p| p.name.as_str()),
+                piece.map(|p| p.spawner_position),
+                piece.map(|p| &p.spawned_by),
+            );
+        }
+        keep
+    });
+}
+
 /// The first `most` of the places, the nearest first.
 fn nearest(mut places: Vec<(f32, usize)>, most: usize) -> Vec<usize> {
     places.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -704,6 +759,7 @@ fn read_area(
         Place::new(room, effect, rules, Some(piece))
     }));
     places.retain(|place| !place.at.spec.to_ascii_lowercase().contains(PHASE_DOOR));
+    leave_out_stray_fields(&mut places);
     let mut files: Vec<(FileKey, File)> = vec![];
     let mut known: HashMap<FileKey, usize> = HashMap::new();
     for place in &mut places {

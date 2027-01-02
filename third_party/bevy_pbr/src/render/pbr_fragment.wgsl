@@ -81,6 +81,17 @@ fn pbr_input_from_standard_material(
 #else   // MESHLET_MESH_MATERIAL_PASS
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
 #endif  // MESHLET_MESH_MATERIAL_PASS
+    return pbr_input_from_material_slot(in, is_front, slot);
+}
+
+// OpenHero change: the same for a shader that has the slot of the mesh's
+// material already (see `one_at_a_time` in `utils.wgsl`). Without bindless
+// materials the slot does not matter.
+fn pbr_input_from_material_slot(
+    in: VertexOutput,
+    is_front: bool,
+    slot: u32,
+) -> pbr_types::PbrInput {
 #ifdef BINDLESS
     let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
     let base_color = pbr_bindings::material_array[material_indices[slot].material].base_color;

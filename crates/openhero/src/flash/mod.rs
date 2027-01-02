@@ -45,6 +45,7 @@ mod maps;
 mod menubar_ui;
 pub(crate) mod mission_reward;
 mod mod_hot_reload;
+mod new_letters;
 mod old_letters;
 pub(crate) mod outfitter;
 mod panel_data;
@@ -54,6 +55,7 @@ pub mod preferences_ui;
 mod render;
 mod reply_ball;
 mod reply_stick;
+pub(crate) mod retail_ui;
 pub(crate) mod saber_bench;
 mod script_items;
 pub(crate) mod sheet_ui;
@@ -994,7 +996,8 @@ pub(crate) struct Overlay {
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
     pub(super) crew_skills_open: bool,
-    /// The loot window shows a corpse's or a chest's items.
+    /// The loot window shows what a corpse or a chest holds. It has the
+    /// gamepad then, and the mouse is free.
     pub(super) loot_open: bool,
     pub(crate) inventory_init_sent: bool,
     /// Cached real SWTOR area map texture + world-space bounds for the active area.
@@ -1143,11 +1146,11 @@ pub(crate) struct StandaloneFramePlugin;
 
 impl Plugin for StandaloneFramePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(retail_ui::RetailUiPlugin);
         app.init_resource::<GameUiFont>()
             .init_resource::<render::GameUiFontBold>()
             .init_resource::<FontLibrarySwf>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .add_systems(Startup, render::load_game_ui_font)
             .add_systems(Update, window_frame::sync_rust_window_frames);
     }
@@ -1177,6 +1180,12 @@ impl Plugin for FlashHudPlugin {
                     .in_set(FlashSet),
             )
             .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(
+                PostUpdate,
+                new_letters::make_pictures
+                    .after(bevy::ui::widget::measure_text_system)
+                    .before(bevy::ui::widget::text_system),
+            )
             .add_systems(Last, old_letters::forget)
             .add_systems(
                 Update,
@@ -1189,6 +1198,7 @@ impl Plugin for FlashHudPlugin {
                     .in_set(viewer::Stage::Hud)
                     .after(FlashSet),
             );
+        app.add_plugins(retail_ui::RetailUiPlugin);
         if render::flash_hud_disabled() {
             return;
         }
@@ -1245,7 +1255,6 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<custom_menus::CustomMenusState>()
             .init_resource::<size_bar::SizeBars>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
             .init_resource::<unit_frames::layout::FrameLayout>()

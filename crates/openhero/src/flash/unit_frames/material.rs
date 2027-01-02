@@ -25,7 +25,7 @@ use bevy::render::render_resource::{
     TextureFormat,
 };
 use bevy::shader::ShaderRef;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::tasks::{Task, block_on, poll_once};
 use bevy::ui::{UiScale, UiSystems};
 use bevy::window::PrimaryWindow;
 
@@ -137,7 +137,7 @@ fn load_kit(
     let Some(running) = task.as_mut() else {
         if let Some(install) = install {
             let install = install.0.clone();
-            *task = Some(AsyncComputeTaskPool::get().spawn(async move { read_all(install) }));
+            *task = Some(viewer::loaders::pool().spawn(async move { read_all(install) }));
         }
         return;
     };

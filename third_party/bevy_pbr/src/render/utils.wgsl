@@ -210,3 +210,23 @@ fn dir_to_cube_uv(dir: vec3f) -> CubeUV {
 fn porter_duff_over(bg: vec4<f32>, fg: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(mix(bg.rgb * bg.a, fg.rgb, fg.a), bg.a + fg.a * (1.0 - bg.a));
 }
+
+// OpenHero change: lets a group of pixels do its work for one number at a time. A pixel calls this
+// in a loop with the number that it needs, `own`. Once it gets its own number back, it does its work
+// with the number that came back and leaves the loop.
+//
+// The number can be the slot of a material or a place in a list. An AMD chip works on a group of 64
+// pixels at once. Nearly always they all need the same number, but the chip cannot know that. So it
+// looks up every texture in a loop of its own, and it reads and keeps everything that depends on the
+// number 64 times. `subgroupBroadcastFirst` gives the whole group the number of its first pixel.
+// What depends on it is then read and kept once. Pixels that need another number take another turn
+// of the loop.
+//
+// Without `ONE_AT_A_TIME` every pixel gets its own number at once.
+fn one_at_a_time(own: u32) -> u32 {
+#ifdef ONE_AT_A_TIME
+    return subgroupBroadcastFirst(own);
+#else
+    return own;
+#endif
+}

@@ -3177,6 +3177,7 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
         }
 
         self.set_avm1_removed(true);
+        Avm1::note_removed_part(context, self.into());
     }
 
     fn avm1_text_field_bindings(&self) -> Option<Ref<'_, [Avm1TextFieldBinding<'gc>]>> {

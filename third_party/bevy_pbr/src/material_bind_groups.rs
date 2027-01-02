@@ -156,6 +156,13 @@ where
     free_slots: Vec<u32>,
     /// The number of allocated objects in this binding array.
     len: u32,
+    // OpenHero change
+    /// Slots whose last material went away. Their resources stay until [`Self::sweep`], because a
+    /// material that changes gives all its resources back and takes most of them again right away.
+    released: Vec<u32>,
+    // OpenHero change
+    /// True if the array is no longer the one that the bind group was made from.
+    changed: bool,
 }
 
 /// A single resource (sampler, texture, or buffer) in a binding array.
@@ -747,13 +754,17 @@ where
     }
 
     /// Recreates the GPU backing buffer if needed.
-    fn prepare(&mut self, render_device: &RenderDevice) {
+    ///
+    /// OpenHero change: returns true if there is a new buffer now.
+    fn prepare(&mut self, render_device: &RenderDevice) -> bool {
         match self.dirty {
-            BufferDirtyState::Clean | BufferDirtyState::NeedsUpload => {}
+            BufferDirtyState::Clean | BufferDirtyState::NeedsUpload => false,
             BufferDirtyState::NeedsReserve => {
+                let buffer_before = self.buffer.buffer().map(Buffer::id);
                 let capacity = self.buffer.len();
                 self.buffer.reserve(capacity, render_device);
                 self.dirty = BufferDirtyState::NeedsUpload;
+                self.buffer.buffer().map(Buffer::id) != buffer_before
             }
         }
     }
@@ -919,9 +930,19 @@ impl MaterialBindlessSlab {
         slot_capacity: u32,
     ) -> Result<MaterialBindGroupSlot, UnpreparedBindGroup> {
         // Locate pre-existing resources, and determine how many free slots we need.
-        let Some(allocation_candidate) = self.check_allocation(&unprepared_bind_group) else {
+        let Some(mut allocation_candidate) = self.check_allocation(&unprepared_bind_group) else {
             return Err(unprepared_bind_group);
         };
+
+        // OpenHero change: resources that nothing uses any more make room if it is needed.
+        if self.allocated_resource_count + allocation_candidate.needed_free_slots > slot_capacity
+            && self.sweep()
+        {
+            let Some(after_sweep) = self.check_allocation(&unprepared_bind_group) else {
+                return Err(unprepared_bind_group);
+            };
+            allocation_candidate = after_sweep;
+        }
 
         // Check to see if we have enough free space.
         //
@@ -965,10 +986,49 @@ impl MaterialBindlessSlab {
             bindless_index_table.set(slot, &allocated_resource_slots);
         }
 
-        // Invalidate the cached bind group.
-        self.bind_group = None;
+        // OpenHero change: `prepare` drops the cached bind group if it no longer fits.
 
         Ok(slot)
+    }
+
+    /// The number of slots that are taken in all binding arrays. (OpenHero change)
+    fn count_resources(&self) -> u32 {
+        self.buffers.values().map(|array| array.len).sum::<u32>()
+            + self.samplers.values().map(|array| array.len).sum::<u32>()
+            + self.textures.values().map(|array| array.len).sum::<u32>()
+    }
+
+    /// Frees the resources that no material of this slab uses any more. Returns
+    /// true if there were any. (OpenHero change)
+    fn sweep(&mut self) -> bool {
+        for array in self.buffers.values_mut() {
+            array.sweep();
+        }
+        for array in self.samplers.values_mut() {
+            array.sweep();
+        }
+        for array in self.textures.values_mut() {
+            array.sweep();
+        }
+        let count_before = self.allocated_resource_count;
+        self.allocated_resource_count = self.count_resources();
+        self.allocated_resource_count != count_before
+    }
+
+    /// Returns true if one of the binding arrays changed since the last call.
+    /// (OpenHero change)
+    fn take_changed(&mut self) -> bool {
+        let mut changed = false;
+        for array in self.buffers.values_mut() {
+            changed |= mem::take(&mut array.changed);
+        }
+        for array in self.samplers.values_mut() {
+            changed |= mem::take(&mut array.changed);
+        }
+        for array in self.textures.values_mut() {
+            changed |= mem::take(&mut array.changed);
+        }
+        changed
     }
 
     /// Gathers the information needed to determine whether the given unprepared
@@ -1072,7 +1132,7 @@ impl MaterialBindlessSlab {
 
             // Otherwise, we need to insert it anew.
             let binding_resource_id = BindingResourceId::from(&owned_binding_resource);
-            let increment_allocated_resource_count = match owned_binding_resource {
+            match owned_binding_resource {
                 OwnedBindingResource::Buffer(buffer) => {
                     let slot = self
                         .buffers
@@ -1083,10 +1143,6 @@ impl MaterialBindlessSlab {
 
                     if let Some(pre_existing_slot) = pre_existing_slot {
                         assert_eq!(*pre_existing_slot, slot);
-
-                        false
-                    } else {
-                        true
                     }
                 }
                 OwnedBindingResource::Data(data) => {
@@ -1100,7 +1156,6 @@ impl MaterialBindlessSlab {
                         .expect("Data buffer binding array should exist")
                         .insert(&data);
                     allocated_resource_slots.insert(bindless_index, slot);
-                    false
                 }
                 OwnedBindingResource::TextureView(texture_view_dimension, texture_view) => {
                     let bindless_resource_type = BindlessResourceType::from(texture_view_dimension);
@@ -1113,10 +1168,6 @@ impl MaterialBindlessSlab {
 
                     if let Some(pre_existing_slot) = pre_existing_slot {
                         assert_eq!(*pre_existing_slot, slot);
-
-                        false
-                    } else {
-                        true
                     }
                 }
                 OwnedBindingResource::Sampler(sampler_binding_type, sampler) => {
@@ -1130,19 +1181,15 @@ impl MaterialBindlessSlab {
 
                     if let Some(pre_existing_slot) = pre_existing_slot {
                         assert_eq!(*pre_existing_slot, slot);
-
-                        false
-                    } else {
-                        true
                     }
                 }
-            };
-
-            // Bump the allocated resource count.
-            if increment_allocated_resource_count {
-                self.allocated_resource_count += 1;
             }
         }
+
+        // OpenHero change: this counts the slots that are taken. Bevy counted a texture twice here
+        // if the material uses it twice, but only once when the material went away. So a slab
+        // seemed to be full after enough changes of such materials, and a new one was made.
+        self.allocated_resource_count = self.count_resources();
 
         allocated_resource_slots
     }
@@ -1166,8 +1213,10 @@ impl MaterialBindlessSlab {
             // Free the binding. If the resource in question was anything other
             // than a data buffer, then it has a reference count and
             // consequently we need to decrement it.
-            let decrement_allocated_resource_count = match *bindless_resource_type {
-                BindlessResourceType::None => false,
+            //
+            // OpenHero change: `sweep` counts the resources that go away.
+            match *bindless_resource_type {
+                BindlessResourceType::None => {}
                 BindlessResourceType::Buffer => self
                     .buffers
                     .get_mut(&bindless_index)
@@ -1178,7 +1227,6 @@ impl MaterialBindlessSlab {
                         .get_mut(&bindless_index)
                         .expect("Data buffer should exist with that bindless index")
                         .remove(bindless_binding);
-                    false
                 }
                 BindlessResourceType::SamplerFiltering
                 | BindlessResourceType::SamplerNonFiltering
@@ -1197,17 +1245,8 @@ impl MaterialBindlessSlab {
                     .get_mut(bindless_resource_type)
                     .expect("Texture array should exist")
                     .remove(bindless_binding),
-            };
-
-            // If the slot is now free, decrement the allocated resource
-            // count.
-            if decrement_allocated_resource_count {
-                self.allocated_resource_count -= 1;
             }
         }
-
-        // Invalidate the cached bind group.
-        self.bind_group = None;
 
         // Release the slot ID.
         self.free_slots.push(slot);
@@ -1227,14 +1266,24 @@ impl MaterialBindlessSlab {
         bindless_descriptor: &BindlessDescriptor,
         slab_capacity: u32,
     ) {
+        // OpenHero change: the bind group stays as long as it holds the right resources. Before, a
+        // material that only changed its data had the group of all materials of the slab made
+        // again, which can have thousands of textures.
+        self.sweep();
+        let mut changed = self.take_changed();
+
         // Create the bindless index table buffers if needed.
         for bindless_index_table in &mut self.bindless_index_tables {
-            bindless_index_table.buffer.prepare(render_device);
+            changed |= bindless_index_table.buffer.prepare(render_device);
         }
 
         // Create any data buffers we were managing if necessary.
         for data_buffer in self.data_buffers.values_mut() {
-            data_buffer.buffer.prepare(render_device);
+            changed |= data_buffer.buffer.prepare(render_device);
+        }
+
+        if changed {
+            self.bind_group = None;
         }
 
         // Create the bind group if needed.
@@ -1628,6 +1677,8 @@ where
             resource_to_slot: HashMap::default(),
             free_slots: vec![],
             len: 0,
+            released: vec![],
+            changed: false,
         }
     }
 
@@ -1664,6 +1715,7 @@ where
                 self.bindings[slot as usize] = Some(MaterialBindlessBinding::new(resource));
 
                 self.len += 1;
+                self.changed = true;
                 slot
             }
         }
@@ -1671,27 +1723,40 @@ where
 
     /// Removes a reference to an object from the slot.
     ///
-    /// If the reference count dropped to 0 and the object was freed, this
-    /// method returns true. If the object was still referenced after removing
-    /// it, returns false.
-    fn remove(&mut self, slot: u32) -> bool {
-        let maybe_binding = &mut self.bindings[slot as usize];
-        let binding = maybe_binding
+    /// OpenHero change: an object that nothing refers to any more stays until
+    /// [`Self::sweep`].
+    fn remove(&mut self, slot: u32) {
+        let binding = self.bindings[slot as usize]
             .as_mut()
             .expect("Attempted to free an already-freed binding");
 
         binding.ref_count -= 1;
-        if binding.ref_count != 0 {
-            return false;
+        if binding.ref_count == 0 {
+            self.released.push(slot);
         }
+    }
 
-        let binding_resource_id = binding.resource.binding_resource_id(self.resource_type);
-        self.resource_to_slot.remove(&binding_resource_id);
+    /// Frees the objects that lost their last reference since the last call and
+    /// did not get a new one. (OpenHero change)
+    fn sweep(&mut self) {
+        for slot in self.released.drain(..) {
+            let maybe_binding = &mut self.bindings[slot as usize];
+            // The same slot can be in the list twice.
+            let Some(binding) = maybe_binding
+                .as_ref()
+                .filter(|binding| binding.ref_count == 0)
+            else {
+                continue;
+            };
 
-        *maybe_binding = None;
-        self.free_slots.push(slot);
-        self.len -= 1;
-        true
+            let binding_resource_id = binding.resource.binding_resource_id(self.resource_type);
+            self.resource_to_slot.remove(&binding_resource_id);
+
+            *maybe_binding = None;
+            self.free_slots.push(slot);
+            self.len -= 1;
+            self.changed = true;
+        }
     }
 }
 

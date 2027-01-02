@@ -1,6 +1,7 @@
 //! World map, minimap, and radar texture rendering for the Flash HUD.
 
 use bevy::prelude::*;
+use std::sync::Arc;
 
 /// The active area's map pages (`swtor_world::minimap`) with each page's
 /// texture decoded, in page order.
@@ -14,7 +15,29 @@ pub(crate) struct AreaMapCache {
     pub(super) abilities: Vec<(String, flash_hud::game::Ability)>,
     /// The pages' minimap tiles ([`swtor_world::minimap::MiniTiles`]).
     pub(super) mini_tiles: MiniTileStore,
+    /// The pages whose pictures for the map windows are drawn.
+    pub(super) drawn: DrawnPages,
 }
+
+/// The pictures of one map page, ready for the map windows. The interface
+/// takes them without a copy, because copying these 4.25 MB froze the main
+/// thread.
+#[derive(Clone)]
+pub(super) struct PagePictures {
+    /// For the small panel of the World Map ([`SMALLMAP_SIZE`]).
+    pub(super) small: Arc<flash_hud::game::Image>,
+    /// For the overlay map, the World Map and the taxi window
+    /// ([`WORLDMAP_SIZE`]).
+    pub(super) world: Arc<flash_hud::game::Image>,
+}
+
+/// The pages whose pictures are in memory. The page that was used last is at
+/// the end.
+#[derive(Default)]
+pub(super) struct DrawnPages(std::sync::Mutex<Vec<(usize, PagePictures)>>);
+
+/// How many pages keep their pictures, with the area's top page.
+const DRAWN_PAGES: usize = 5;
 
 /// The minimap tiles of an area's pages: each tile's file as the install
 /// holds it (about 32 KB a tile), decoded when the minimap first needs it.
@@ -253,6 +276,54 @@ impl AreaMapCache {
             max_xz: p.max_xz,
         })
     }
+
+    /// The area's top page (the overworld, where its taxi pads are noted).
+    /// An area with several has one around `near`, and otherwise the first
+    /// one counts.
+    pub(super) fn top_page(&self, near: Option<Vec3>) -> Option<usize> {
+        let pages = &self.maps.pages;
+        let around = |p: &swtor_world::minimap::Page| {
+            near.is_some_and(|near| {
+                (p.min_xz[0]..=p.max_xz[0]).contains(&near.x)
+                    && (p.min_xz[1]..=p.max_xz[1]).contains(&near.z)
+            })
+        };
+        pages
+            .iter()
+            .position(|p| !p.has_parent && around(p))
+            .or_else(|| pages.iter().position(|p| !p.has_parent))
+    }
+
+    /// The pictures of page `page`, if they are drawn.
+    pub(super) fn pictures(&self, page: usize) -> Option<PagePictures> {
+        let mut drawn = self.drawn.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = drawn.iter().position(|(p, _)| *p == page)?;
+        let used = drawn.remove(at);
+        let pictures = used.1.clone();
+        drawn.push(used);
+        Some(pictures)
+    }
+
+    /// Draws the pictures of page `page` and keeps them. This takes 150 to
+    /// 180 ms, so a worker does it.
+    pub(super) fn draw_pictures(&self, page: usize) -> Option<PagePictures> {
+        let view = self.page(page)?;
+        let pictures = PagePictures {
+            small: Arc::new(render_area_worldmap(&view, SMALLMAP_SIZE)),
+            world: Arc::new(render_area_worldmap(&view, WORLDMAP_SIZE)),
+        };
+        let mut drawn = self.drawn.0.lock().unwrap_or_else(|e| e.into_inner());
+        drawn.retain(|(p, _)| *p != page);
+        drawn.push((page, pictures.clone()));
+        // The taxi window needs the top page at any time, so it always stays.
+        if drawn.len() > DRAWN_PAGES {
+            let top = self.top_page(None);
+            if let Some(oldest) = drawn.iter().position(|(p, _)| Some(*p) != top) {
+                drawn.remove(oldest);
+            }
+        }
+        Some(pictures)
+    }
 }
 
 /// Draws the area's top map page (the overworld, where its taxi pads are
@@ -262,23 +333,11 @@ impl AreaMapCache {
 /// player's own page back.
 pub(crate) fn show_taxi_map(overlay: &mut super::Overlay, near: Vec3) -> Option<[f32; 4]> {
     let cached = overlay.area_map.as_ref()?;
-    let pages = &cached.maps.pages;
-    let around = |p: &swtor_world::minimap::Page| {
-        (p.min_xz[0]..=p.max_xz[0]).contains(&near.x)
-            && (p.min_xz[1]..=p.max_xz[1]).contains(&near.z)
-    };
-    let at = pages
-        .iter()
-        .position(|p| !p.has_parent && around(p))
-        .or_else(|| pages.iter().position(|p| !p.has_parent))?;
+    let at = cached.top_page(Some(near))?;
     let view = cached.page(at)?;
     // The bare page, as the game's taxi map shows it: its own icons are the
-    // terminals.
-    let image = flash_hud::game::Image {
-        width: WORLDMAP_SIZE,
-        height: WORLDMAP_SIZE,
-        rgba: page_pixels(&view, WORLDMAP_SIZE),
-    };
+    // terminals. The area's first top page is drawn since the area loaded.
+    let pictures = cached.pictures(at).or_else(|| cached.draw_pictures(at))?;
     let bounds = [
         view.min_xz[0],
         view.min_xz[1],
@@ -287,7 +346,7 @@ pub(crate) fn show_taxi_map(overlay: &mut super::Overlay, near: Vec3) -> Option<
     ];
     overlay
         .thread
-        .set_dynamic_image("img://rtt_worldmap", image);
+        .set_dynamic_image("img://rtt_worldmap", pictures.world);
     Some(bounds)
 }
 
@@ -415,6 +474,7 @@ pub(super) fn load_area_map_cache(
                 notes,
                 abilities: map_window_abilities(install, gom),
                 mini_tiles,
+                drawn: DrawnPages::default(),
             });
         }
     }
@@ -482,6 +542,7 @@ pub(super) fn load_area_map_cache(
                     notes: swtor_world::map_notes::load(install, gom, area_id),
                     abilities: map_window_abilities(install, gom),
                     mini_tiles: MiniTileStore::default(),
+                    drawn: DrawnPages::default(),
                 });
             }
         }
@@ -758,13 +819,14 @@ impl MinimapWorker {
 
 /// Cached radar fallback image for [`SMALLMAP_SIZE`] and [`WORLDMAP_SIZE`],
 /// avoiding synchronous per-`area_changed` 1024x1024 pixel generation.
-pub(super) fn cached_radar(size: u32) -> flash_hud::game::Image {
-    static SMALL: std::sync::OnceLock<flash_hud::game::Image> = std::sync::OnceLock::new();
-    static WORLD: std::sync::OnceLock<flash_hud::game::Image> = std::sync::OnceLock::new();
+pub(super) fn cached_radar(size: u32) -> Arc<flash_hud::game::Image> {
+    static SMALL: std::sync::OnceLock<Arc<flash_hud::game::Image>> = std::sync::OnceLock::new();
+    static WORLD: std::sync::OnceLock<Arc<flash_hud::game::Image>> = std::sync::OnceLock::new();
+    let drawn = || Arc::new(render_radar(size));
     match size {
-        SMALLMAP_SIZE => SMALL.get_or_init(|| render_radar(SMALLMAP_SIZE)).clone(),
-        WORLDMAP_SIZE => WORLD.get_or_init(|| render_radar(WORLDMAP_SIZE)).clone(),
-        _ => render_radar(size),
+        SMALLMAP_SIZE => SMALL.get_or_init(drawn).clone(),
+        WORLDMAP_SIZE => WORLD.get_or_init(drawn).clone(),
+        _ => drawn(),
     }
 }
 
@@ -828,13 +890,91 @@ mod tests {
         let direct_world = render_radar(WORLDMAP_SIZE);
         let uncached_us = t_uncached.elapsed().as_secs_f64() * 1e6;
 
-        assert_eq!(cached_small, direct_small);
-        assert_eq!(cached_small_hit, direct_small);
-        assert_eq!(cached_world, direct_world);
-        assert_eq!(cached_world_hit, direct_world);
+        assert_eq!(*cached_small, direct_small);
+        assert_eq!(*cached_world, direct_world);
+        // A later call gives the same picture and not a copy of it.
+        assert!(Arc::ptr_eq(&cached_small, &cached_small_hit));
+        assert!(Arc::ptr_eq(&cached_world, &cached_world_hit));
         eprintln!(
             "maps::cached_radar (256+1024): uncached={uncached_us:.1} us, first={cold_us:.1} us, cached_hit={hot_us:.1} us"
         );
+    }
+
+    /// A made-up area whose page `i` has the parent `parents[i]` says, with a
+    /// texture of its own for each page. Page `i` covers 100 m from `100 * i`.
+    fn area(parents: &[bool]) -> AreaMapCache {
+        let page = |i: usize, has_parent: bool| swtor_world::minimap::Page {
+            name: format!("page{i}"),
+            tags: vec![],
+            min_xz: [100.0 * i as f32, 0.0],
+            max_xz: [100.0 * i as f32 + 100.0, 100.0],
+            texture: String::new(),
+            trigger_names: vec![],
+            has_parent,
+            parent: None,
+            display_name: None,
+            mini: None,
+        };
+        let image = |i: usize| flash_hud::game::Image {
+            width: 6,
+            height: 4,
+            rgba: (0..6 * 4 * 4).map(|at| (at * 7 + i * 31) as u8).collect(),
+        };
+        AreaMapCache {
+            maps: swtor_world::minimap::AreaMaps {
+                pages: parents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| page(i, p))
+                    .collect(),
+                triggers: vec![],
+            },
+            images: (0..parents.len()).map(|i| Some(image(i))).collect(),
+            notes: vec![],
+            abilities: vec![],
+            mini_tiles: MiniTileStore::default(),
+            drawn: DrawnPages::default(),
+        }
+    }
+
+    #[test]
+    fn a_page_is_drawn_once_and_handed_over_without_a_copy() {
+        let map = area(&[true, false]);
+        assert!(map.pictures(1).is_none());
+        let first = map.draw_pictures(1).expect("the page has a texture");
+        let view = map.page(1).expect("the page has a texture");
+        assert_eq!(*first.small, render_area_worldmap(&view, SMALLMAP_SIZE));
+        assert_eq!(*first.world, render_area_worldmap(&view, WORLDMAP_SIZE));
+        let again = map.pictures(1).expect("the page is drawn");
+        assert!(Arc::ptr_eq(&first.small, &again.small));
+        assert!(Arc::ptr_eq(&first.world, &again.world));
+        assert!(map.pictures(0).is_none());
+        assert!(map.draw_pictures(2).is_none(), "there is no such page");
+    }
+
+    #[test]
+    fn the_top_page_and_the_last_four_pages_keep_their_pictures() {
+        let map = area(&[true, true, false, true, true, true, true]);
+        for page in [2, 0, 1, 3, 4] {
+            map.draw_pictures(page);
+        }
+        // Page 0 is the oldest one, but it is used again.
+        assert!(map.pictures(0).is_some());
+        map.draw_pictures(5);
+        map.draw_pictures(6);
+        let kept: Vec<usize> = (0..7).filter(|&p| map.pictures(p).is_some()).collect();
+        assert_eq!(kept, [0, 2, 4, 5, 6]);
+    }
+
+    #[test]
+    fn the_taxi_map_is_the_top_page_around_the_pad() {
+        let map = area(&[true, false, true, false]);
+        assert_eq!(map.top_page(None), Some(1));
+        assert_eq!(map.top_page(Some(Vec3::new(350.0, 0.0, 50.0))), Some(3));
+        // No top page lies around these places.
+        assert_eq!(map.top_page(Some(Vec3::new(50.0, 0.0, 50.0))), Some(1));
+        assert_eq!(map.top_page(Some(Vec3::new(350.0, 0.0, 500.0))), Some(1));
+        assert_eq!(area(&[true, true]).top_page(None), None);
     }
 }
 

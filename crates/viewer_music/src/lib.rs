@@ -11,6 +11,7 @@
 
 pub mod encounter;
 pub mod sfx;
+pub mod vorbis;
 
 use bevy::audio::{AddAudioSource, AudioSink, AudioSinkPlayback};
 use bevy::prelude::*;
