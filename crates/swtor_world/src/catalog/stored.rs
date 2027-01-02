@@ -561,6 +561,8 @@ mod tests {
     fn a_change_of_the_game_or_its_addons_makes_a_new_list() {
         let names = ["npc.test.guard".to_string()];
         let (root, install) = one_bucket_each(&names);
+        // The addons of this computer are not part of the test.
+        install.set_override_dir(None);
         let store = store_in(&root);
         let start = |install: &Install| {
             let catalog = PrototypeCatalog::from_store_or_install(store.clone(), install);

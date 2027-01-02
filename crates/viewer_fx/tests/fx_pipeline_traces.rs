@@ -6504,6 +6504,11 @@ fn trace_30_each_click_fires_one_shot() {
         game.world.abilities = vec![def];
         let body = "npc.companion.jedi_knight.kira_carsen";
         dress_foe(&mut app, env, &mut game, body, me, Vec3::ZERO);
+        // The body gets its clips by the weapon in its hands.
+        let world = app.world_mut();
+        for mut body in world.query::<&mut SkinnedBody>().iter_mut(world) {
+            body.weapon = Some(weapon);
+        }
         spawn_actor(&mut app, FOE, Vec3::new(0.0, 1.2, -10.0));
         app.insert_resource(game);
         spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));

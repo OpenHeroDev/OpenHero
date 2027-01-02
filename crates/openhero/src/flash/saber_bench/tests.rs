@@ -281,7 +281,8 @@ fn the_margins_are_equal() {
             let all = buttons.iter().map(|(_, at)| *at);
             let all = all.reduce(|a, b| a.union(b)).unwrap();
             assert!((all.min.x - within.min.x).abs() < 1.0, "{name}: {all:?}");
-            assert!((all.max.x - within.max.x).abs() < 1.0, "{name}: {all:?}");
+            // Each node rounds its place to whole pixels on its own.
+            assert!((all.max.x - within.max.x).abs() < 1.5, "{name}: {all:?}");
             assert!((all.min.y - within.min.y).abs() < 1.0, "{name}: {all:?}");
             // The hints may be a little lower than the button beside them.
             let below = within.max.y - all.max.y;

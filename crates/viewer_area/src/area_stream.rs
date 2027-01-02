@@ -11597,8 +11597,10 @@ mod m4_tests {
         }
 
         // Verify that the limits of one frame split heavy synchronous material upgrades across
-        // stationary frames without blocking one frame for all 20 props.
-        let heavy_files = (0..16).fold(MemFiles::new(), |acc, i| {
+        // stationary frames without blocking one frame for all props.
+        // Their textures together are more than a loading screen sends in a frame.
+        const HEAVY: usize = 48;
+        let heavy_files = (0..HEAVY).fold(MemFiles::new(), |acc, i| {
             let mat_path = format!("resources/art/m4_heavy_{i}.mat");
             let diff_path = format!("resources/art/m4_heavy_{i}_d.dds");
             let norm_path = format!("resources/art/m4_heavy_{i}_n.dds");
@@ -11619,7 +11621,7 @@ mod m4_tests {
         });
         let mut heavy_sw = SwLibrary::with_budget(TEXEL_BUDGET);
         let mut heavy_entities = Vec::new();
-        for i in 0..16 {
+        for i in 0..HEAVY {
             let mat_path = format!("resources/art/m4_heavy_{i}.mat");
             assert!(
                 heavy_sw
@@ -11657,7 +11659,7 @@ mod m4_tests {
             .count();
         assert!(
             remaining_after_first > 0,
-            "the limits of a frame should split 16x512x512 unprebuilt upgrades across frames"
+            "the limits of a frame should split 48x512x512 unprebuilt upgrades across frames"
         );
         // Subsequent stationary frames must drain all remaining Reveal props.
         for _ in 0..32 {

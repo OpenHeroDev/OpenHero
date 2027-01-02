@@ -4731,6 +4731,8 @@ mod tests {
             return;
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        // An addon can bring maps of other sizes.
+        install.set_override_dir(None);
         let catalog = crate::catalog::PrototypeCatalog::new(&install);
         let appearance = crate::appearance::appearance_for_record(
             &install,
