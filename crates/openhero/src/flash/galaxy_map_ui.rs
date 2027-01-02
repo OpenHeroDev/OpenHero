@@ -5,10 +5,6 @@
 //! [`MapData`], and carries out what the window asks for. It also tells the
 //! rest of the HUD that the map is open.
 //!
-//! `OPENHERO_FLASH_GALAXY_MAP=1` shows SWTOR's own movie in place of the
-//! window, for comparison. Everything that only the movie needs is in
-//! [`flash_map`].
-//!
 //! See `docs/GALAXY-MAP-SPEC.md` for the rules.
 
 use std::collections::{HashMap, HashSet};
@@ -122,12 +118,6 @@ pub(super) fn take_command(name: &str, args: &[Value]) -> bool {
         _ => return false,
     }
     true
-}
-
-/// Whether SWTOR's own movie shows the map, for comparison.
-pub(crate) fn uses_movie() -> bool {
-    static MOVIE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *MOVIE.get_or_init(|| std::env::var("OPENHERO_FLASH_GALAXY_MAP").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// The player, as far as the map's rules go.
@@ -729,19 +719,17 @@ fn step_opening(world: &mut World) {
         give_up(world);
         return;
     }
-    if !uses_movie() {
-        match galaxy_map::kit(world) {
-            Kit::Ready => {}
-            Kit::Reading => {
-                // The contents are made meanwhile.
-                refresh(world, &map);
-                return;
-            }
-            Kit::Missing => {
-                say(world, map.line(line::NO_DATA));
-                give_up(world);
-                return;
-            }
+    match galaxy_map::kit(world) {
+        Kit::Ready => {}
+        Kit::Reading => {
+            // The contents are made meanwhile.
+            refresh(world, &map);
+            return;
+        }
+        Kit::Missing => {
+            say(world, map.line(line::NO_DATA));
+            give_up(world);
+            return;
         }
     }
     if refresh(world, &map) {
@@ -765,12 +753,8 @@ fn open(world: &mut World, target: Option<u64>) {
     let mut overlay = world.resource_mut::<Overlay>();
     overlay.close_panels_for_galaxy_map();
     overlay.galaxy_map_open = true;
-    if uses_movie() {
-        flash_map::open(&overlay.thread, &data, target);
-    } else {
-        hide_hud(&overlay.thread);
-        galaxy_map::open(world, data, target);
-    }
+    hide_hud(&overlay.thread);
+    galaxy_map::open(world, data, target);
 }
 
 fn is_shown(data: &MapData, area: u64) -> bool {
@@ -963,8 +947,6 @@ fn step_back(world: &mut World) {
     let before = state.last_cancel.replace(now);
     if before.is_some_and(|at| now.duration_since(at) < DOUBLE_ESCAPE) {
         close(world);
-    } else if uses_movie() {
-        flash_map::cancel(&world.resource::<Overlay>().thread);
     } else {
         galaxy_map::cancel(world);
     }
@@ -984,10 +966,9 @@ fn to_world_map(world: &mut World) {
 /// conversation, or the choice of a character.
 fn must_close(world: &World) -> bool {
     here(world).as_deref() != Some(&world.resource::<GalaxyMapState>().area)
-        || (!uses_movie()
-            && world
-                .get_resource::<crate::Game>()
-                .is_some_and(|g| g.talk.is_some()))
+        || world
+            .get_resource::<crate::Game>()
+            .is_some_and(|g| g.talk.is_some())
         || crate::charselect::active()
 }
 
@@ -1061,19 +1042,11 @@ fn show_place(world: &mut World, area: u64) {
     if !made.as_ref().is_some_and(|m| is_shown(&m.data, area)) {
         return;
     }
-    if uses_movie() {
-        flash_map::show_place(&world.resource::<Overlay>().thread, area);
-    } else {
-        galaxy_map::open_at(world, area);
-    }
+    galaxy_map::open_at(world, area);
 }
 
 /// Gives the open map new contents once they are made.
 fn keep_current(world: &mut World) {
-    // The movie gets its contents once, as it opens.
-    if uses_movie() {
-        return;
-    }
     let Some(map) = world.resource::<GalaxyMapState>().map.clone() else {
         return;
     };
@@ -1086,133 +1059,6 @@ fn keep_current(world: &mut World) {
     }
 }
 
-/// The comparison path: SWTOR's own movie draws the map. It is used only with
-/// `OPENHERO_FLASH_GALAXY_MAP=1`, and can go once the window is approved.
-mod flash_map {
-    use super::{MapData, Value};
-
-    /// The most landing zones one planet is given. The movie's planet view
-    /// has places for this many.
-    const MAX_ZONES: usize = 11;
-
-    pub(super) fn open(thread: &flash_hud::HudThread, data: &MapData, target: Option<u64>) {
-        flash_hud::set_answers_batch(answers(data));
-        thread.invoke("setGalaxyMapModeEnabled", vec![Value::Bool(true)]);
-        if let Some(target) = target {
-            show_place(thread, target);
-        }
-    }
-
-    pub(super) fn show_place(thread: &flash_hud::HudThread, area: u64) {
-        thread.invoke("openGalaxyMapToLocation", vec![id(area)]);
-    }
-
-    /// A planet's view goes back to the galaxy, and the galaxy's asks the
-    /// host to close the map.
-    pub(super) fn cancel(thread: &flash_hud::HudThread) {
-        thread.invoke_function("onHandleGUICancel", vec![]);
-    }
-
-    fn text(s: impl Into<String>) -> Value {
-        Value::String(s.into())
-    }
-
-    fn number(n: impl Into<f64>) -> Value {
-        Value::Number(n.into())
-    }
-
-    /// Area and region ids do not fit a Flash number, so they go as text.
-    pub(super) fn id(n: impl ToString) -> Value {
-        Value::String(n.to_string())
-    }
-
-    /// Where a label sits round its place, or null for the movie's own choice.
-    fn callout(c: Option<u8>) -> Value {
-        c.map_or(Value::Null, number)
-    }
-
-    /// Every answer the movie asks for as its window loads.
-    pub(super) fn answers(data: &MapData) -> Vec<(String, Value)> {
-        let mut regions = Vec::new();
-        for r in &data.regions {
-            regions.extend([
-                id(r.id),
-                text(&r.name),
-                text(&r.clip),
-                number(r.zoom_to.x),
-                number(r.zoom_to.y),
-                number(r.zoom_percent),
-            ]);
-        }
-        let (mut planets, mut quests, mut out) = (Vec::new(), Vec::new(), Vec::new());
-        for p in &data.places {
-            let zones = &p.zones[..p.zones.len().min(MAX_ZONES)];
-            // The movie has one price for each place.
-            let cost = zones.iter().map(|z| z.cost).max().unwrap_or(0);
-            planets.extend([
-                id(p.area),
-                number(p.at.x),
-                number(p.at.y),
-                text(&p.image),
-                text(&p.movie),
-                text(&p.name),
-                callout(p.callout),
-                Value::Number(cost as f64),
-                id(p.region),
-                text(&p.region_name),
-                number(zones.len() as u32),
-            ]);
-            for z in zones {
-                planets.extend([
-                    id(z.area),
-                    Value::Bool(z.open),
-                    text(&z.name),
-                    number(z.at.x),
-                    number(z.at.y),
-                    number(z.icon),
-                    callout(z.callout),
-                    text(&z.faction_name),
-                    number(z.faction),
-                    text(&z.description),
-                    number(z.min_level),
-                    number(z.max_level),
-                ]);
-                out.push((
-                    format!("getsForGUIGalaxyMapTravelDistance:{}", z.area),
-                    text(&z.distance),
-                ));
-                for m in &z.missions {
-                    quests.extend([
-                        id(z.area),
-                        number(m.id),
-                        text(&m.title),
-                        number(m.kinds),
-                        Value::Bool(m.complete),
-                    ]);
-                }
-            }
-        }
-        let place = data
-            .here
-            .map_or_else(Vec::new, |h| vec![id(h), text(&data.player)]);
-        for (call, list) in [
-            ("getsForGUIGalaxyMapRegionData", regions),
-            ("getsForGUIGalaxyMapPOIData", planets),
-            ("getsForGUIGalaxyMapQuestData", quests),
-            ("getsForGUIGroupCurrentLocationAreaIDs", place),
-            // OpenHero has neither space combat missions nor world events here.
-            ("getsForGUISpaceCombatData", Vec::new()),
-            ("getsGalaxyMapEventData", Vec::new()),
-            // One value that the movie skips: the ship button works, and the
-            // offer to buy its perk stays away.
-            ("requestSetGUIShipTravelAbility", vec![Value::Number(0.0)]),
-        ] {
-            out.push((call.to_string(), Value::List(list)));
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::galaxy_map::types::MapInput;
@@ -1220,7 +1066,6 @@ mod tests {
         GalaxyWindow, MapTargetId, MapView, draw_to_pixels, run_for_tests,
         window_and_movies_for_tests, window_for_tests,
     };
-    use super::flash_map::{answers, id};
     use super::*;
 
     fn landing(area: u64) -> LandingZone {
@@ -1529,103 +1374,43 @@ mod tests {
         assert_eq!(chart().data(&who, &[]).ship, "sith");
     }
 
-    fn list(all: &[(String, Value)], call: &str) -> Vec<Value> {
-        match &all.iter().find(|(k, _)| k == call).unwrap().1 {
-            Value::List(l) => l.clone(),
-            other => panic!("{call}: {other:?}"),
+    /// Checks that the window gets every place and region that the character
+    /// sees, as the table has it.
+    fn matches_the_table(chart: &Chart, who: &Traveller) {
+        let data = chart.data(who, &[]);
+        let at = |[x, y]: [i64; 2]| Vec2::new(x as f32, y as f32);
+        let same = |small: Option<u8>, n: Option<i64>| small.map(i64::from) == n;
+        assert_eq!(data.regions.len(), chart.seen.regions.len());
+        for (now, r) in data.regions.iter().zip(&chart.seen.regions) {
+            assert_eq!((now.id, &now.name), (r.record.id, &r.name));
+            assert_eq!(now.clip, r.record.clip);
+            assert_eq!(now.zoom_to, at(r.record.zoom_to));
+            assert_eq!(now.zoom_percent, r.record.zoom_percent as f32);
         }
-    }
-
-    #[test]
-    fn the_movie_takes_11_values_for_a_planet_and_12_for_a_landing_zone() {
-        let big = 4_611_686_019_869_492_753;
-        let map = GalaxyMap {
-            planets: vec![planet(big, 1), planet(100, 3), planet(300, 14)],
-            ..Default::default()
-        };
-        let chart = Chart::new(Arc::new(map), |_| true, |_| true);
-        let all = answers(&chart.data(&ona(), &[mission(7, &[big])]));
-        let pois = list(&all, "getsForGUIGalaxyMapPOIData");
-        // The movie's planet view has places for 11 landing zones.
-        assert_eq!(pois.len(), 3 * 11 + (1 + 3 + 11) * 12);
-        assert_eq!(pois[0], id(big), "ids keep every digit");
-        assert_eq!(list(&all, "getsForGUIGalaxyMapQuestData").len(), 5);
-        assert_eq!(
-            list(&all, "getsForGUIGroupCurrentLocationAreaIDs"),
-            vec![id(100), Value::String("Ona".into())]
-        );
-    }
-
-    /// The places that the movie was given before the window was rebuilt. The
-    /// two values whose rules have changed since are left empty: the price of
-    /// a place and the name of a faction.
-    fn places_before(map: &GalaxyMap) -> Vec<Value> {
-        let text = |s: &str| Value::String(s.to_string());
-        let number = |n: i64| Value::Number(n as f64);
-        let callout = |c: Option<i64>| c.map_or(Value::Null, number);
-        let mut out = Vec::new();
-        for p in &map.planets {
-            let region = map.regions.iter().find(|r| r.record.id == p.region);
-            let zones = &p.zones[..p.zones.len().min(11)];
-            out.extend([
-                id(p.area),
-                number(p.at[0]),
-                number(p.at[1]),
-                text(&p.image),
-                text(&p.movie),
-                text(&p.name),
-                callout(p.callout),
-                Value::Undefined,
-                id(p.region),
-                text(region.map_or("", |r| &r.name)),
-                number(zones.len() as i64),
-            ]);
-            for z in zones {
-                out.extend([
-                    id(z.area),
-                    Value::Bool(z.open),
-                    text(&z.name),
-                    number(z.at[0]),
-                    number(z.at[1]),
-                    number(z.icon),
-                    callout(z.callout),
-                    Value::Undefined,
-                    number(z.faction),
-                    text(&z.description),
-                    number(z.min_level),
-                    number(z.max_level),
-                ]);
+        assert_eq!(data.places.len(), chart.seen.planets.len());
+        for (now, p) in data.places.iter().zip(&chart.seen.planets) {
+            let region = chart.seen.regions.iter().find(|r| r.record.id == p.region);
+            assert_eq!((now.area, &now.name), (p.area, &p.name));
+            assert_eq!((now.region, now.at), (p.region, at(p.at)));
+            assert_eq!(now.region_name, region.map_or("", |r| &r.name));
+            assert_eq!((&now.image, &now.movie), (&p.image, &p.movie));
+            assert!(same(now.callout, p.callout), "{}", p.name);
+            assert_eq!(now.zones.len(), p.zones.len());
+            for (now, z) in now.zones.iter().zip(&p.zones) {
+                assert_eq!((now.area, &now.name), (z.area, &z.name));
+                assert_eq!((now.at, now.open), (at(z.at), z.open));
+                assert!(same(now.callout, z.callout), "{}", z.name);
+                let numbers = (i64::from(now.icon), i64::from(now.faction));
+                assert_eq!(numbers, (z.icon, z.faction), "{}", z.name);
+                assert_eq!(now.description, z.description);
+                let levels = (i64::from(now.min_level), i64::from(now.max_level));
+                assert_eq!(levels, (z.min_level, z.max_level), "{}", z.name);
             }
         }
-        out
-    }
-
-    /// Checks that the window gets what the movie got, where the rules are the
-    /// same.
-    fn agrees_with_before(chart: &Chart, who: &Traveller) {
-        let all = answers(&chart.data(who, &[]));
-        let now = list(&all, "getsForGUIGalaxyMapPOIData");
-        let before = places_before(&chart.seen);
-        assert_eq!(now.len(), before.len());
-        for (i, (now, before)) in now.iter().zip(&before).enumerate() {
-            assert!(now == before || *before == Value::Undefined, "value {i}");
-        }
-        let mut regions = Vec::new();
-        for r in &chart.seen.regions {
-            regions.extend([
-                id(r.record.id),
-                Value::String(r.name.clone()),
-                Value::String(r.record.clip.clone()),
-                Value::Number(r.record.zoom_to[0] as f64),
-                Value::Number(r.record.zoom_to[1] as f64),
-                Value::Number(r.record.zoom_percent as f64),
-            ]);
-        }
-        assert_eq!(list(&all, "getsForGUIGalaxyMapRegionData"), regions);
     }
 
     #[test]
-    fn the_contents_are_those_the_movie_had() {
+    fn the_window_gets_what_the_table_has() {
         let mut map = (*galaxy()).clone();
         let place = &mut map.planets[0];
         (place.callout, place.zones[0].icon) = (Some(3), 2);
@@ -1633,7 +1418,7 @@ mod tests {
             (z.icon, z.faction) = (z.icon.max(1), 1);
         }
         let chart = Chart::new(Arc::new(map), |_| true, |_| true);
-        agrees_with_before(&chart, &ona());
+        matches_the_table(&chart, &ona());
     }
 
     /// The size of the window in the tests.
@@ -1670,9 +1455,6 @@ mod tests {
         }
     }
 
-    /// Follows real planets from the game's table to the window's contents,
-    /// for characters of both sides, new and with every mission done, then
-    /// runs the real window on them. Does nothing without an install.
     /// Draws the map at several screen sizes into the folder that
     /// `GALAXY_MAP_SHOTS` names, to compare them with SWTOR by eye. It needs the
     /// game and a graphics driver. `GALAXY_MAP_SIZE`, such as `3840x2160`, draws
@@ -1755,6 +1537,9 @@ mod tests {
         }
     }
 
+    /// Follows real planets from the game's table to the window's contents,
+    /// for characters of both sides, new and with every mission done, then
+    /// runs the real window on them. Does nothing without an install.
     #[test]
     fn traces_real_planets_to_the_real_window() {
         let Some(root) = tor_vfs::Install::find() else {
@@ -1866,7 +1651,7 @@ mod tests {
                         .collect();
                     eprintln!("  {} cost {}: {}", p.name, p.cost, zones.join(", "));
                 }
-                agrees_with_before(&chart, &ona());
+                matches_the_table(&chart, &ona());
                 views.push(chart);
             }
         }

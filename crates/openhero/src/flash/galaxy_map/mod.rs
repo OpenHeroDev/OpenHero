@@ -316,9 +316,7 @@ fn load_when_idle(
     *waited = 0.0;
     commands.queue(|world: &mut World| {
         let begun = galaxy_map_ui::warm_up(world);
-        if !galaxy_map_ui::uses_movie() {
-            kit(world);
-        }
+        kit(world);
         world.resource_mut::<MapWindow>().warm = begun;
     });
 }

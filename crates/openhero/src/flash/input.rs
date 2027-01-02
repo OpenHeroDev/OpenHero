@@ -679,7 +679,7 @@ pub(super) fn pointer(
         && enemy_list.is_none()
         && !overlay.typing()
         // No other window opens on top of the galaxy map ([`map_keys`]).
-        && (!overlay.galaxy_map_open || galaxy_map_ui::uses_movie())
+        && !overlay.galaxy_map_open
         // SWTOR's own windows, rebuilt, leave the keys to the game, as
         // the movies do.
         && !overlay.windows.any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
@@ -1052,7 +1052,7 @@ pub(super) fn map_keys(
     mut game: ResMut<crate::Game>,
     mut state: ResMut<openhero_state::FlashInputState>,
 ) {
-    if !overlay.galaxy_map_open || galaxy_map_ui::uses_movie() || game.talk.is_some() {
+    if !overlay.galaxy_map_open || game.talk.is_some() {
         return;
     }
     // Abilities that were clicked on the quickbar just before.

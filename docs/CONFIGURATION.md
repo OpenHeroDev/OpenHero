@@ -475,7 +475,6 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_AREA` | An area id to assemble from the install. Without it the viewer opens on character select. |
 | `OPENHERO_CHARSELECT` | Set it to `0` to skip character select and open on the area picker ([Choosing a map](#choosing-a-map)). |
 | `OPENHERO_FLASH_HUD` | Enabled by default. The game's own HUD program runs over the view in place of the viewer's combat panels, with its movies and texture sheets read from the install. Set `OPENHERO_FLASH_HUD=0` to disable it. |
-| `OPENHERO_FLASH_GALAXY_MAP` | Off by default. Set it to `1` to show SWTOR's own galaxy map movie instead of OpenHero's window, for comparison. |
 | `OPENHERO_CNV` | A conversation to start. `OPENHERO_CNV_TEXT=1` shows its lines' text and speakers, and `OPENHERO_QUEST_STEP=<n>` puts the saved quests at step n first. |
 | `OPENHERO_CLASS` | The class an NPC's records are read for (a Jedi Knight by default). |
 | `OPENHERO_APPEARANCE` | An `npc.…` or `npp.…` record whose look the stand-in beside the mannequin wears. |

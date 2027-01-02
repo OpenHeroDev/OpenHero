@@ -4,9 +4,6 @@
 //! buttons of the map. A presses the one with the focus. The right stick zooms
 //! the galaxy, and B zooms it out before it goes back or closes the map. The
 //! free pointer works as the mouse does, in `flash::input::map_pointer`.
-//!
-//! With `OPENHERO_FLASH_GALAXY_MAP=1` SWTOR's own movie shows the map, and
-//! `flash.rs` has its parts.
 
 use bevy::prelude::*;
 
