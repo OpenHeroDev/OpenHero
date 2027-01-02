@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::image::ImageSampler;
-use bevy::math::{Affine2, IVec2, Rect, UVec2, Vec2};
+use bevy::math::{Affine2, IVec2, Rect, URect, UVec2, Vec2};
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssets;
@@ -552,6 +552,8 @@ struct Batch {
     below: Option<usize>,
     /// How many masks a pixel has to be inside of.
     level: u32,
+    /// The only part of the target that it may change.
+    cut: Option<URect>,
     indices: Range<u32>,
     instances: Range<u32>,
 }
@@ -725,6 +727,7 @@ struct Canvas {
     pending: Vec<Batch>,
     masks: Vec<Mask>,
     level: u32,
+    cut: Option<URect>,
     /// A copy of what was drawn, and where it is out of date.
     copy: Option<usize>,
     dirty: Option<Rect>,
@@ -809,6 +812,7 @@ impl<'a> Planner<'a> {
             pending: Vec::new(),
             masks: Vec::new(),
             level: 0,
+            cut: None,
             copy: None,
             dirty: None,
         }
@@ -867,6 +871,14 @@ impl<'a> Planner<'a> {
                 }
                 // The end of a layer that has no effect.
                 DrawOp::EndLayer { .. } => {}
+                DrawOp::BeginCut { area } => {
+                    let shift = canvas.min.as_vec2();
+                    let most = canvas.size.as_vec2();
+                    let min = (area.min - shift).floor().clamp(Vec2::ZERO, most);
+                    let max = (area.max - shift).ceil().clamp(min, most);
+                    canvas.cut = Some(URect::from_corners(min.as_uvec2(), max.as_uvec2()));
+                }
+                DrawOp::EndCut => canvas.cut = None,
                 DrawOp::BeginMask => {
                     let mask = if canvas.shaping() {
                         Mask::Ignored { shaping: true }
@@ -1087,6 +1099,7 @@ impl<'a> Planner<'a> {
                     && last.source == source
                     && last.below == below
                     && last.level == level
+                    && last.cut == canvas.cut
                     && last.indices == indices
                     && last.instances.end == instance
                     // Every one of these blends has to read the one before it.
@@ -1099,6 +1112,7 @@ impl<'a> Planner<'a> {
                 source,
                 below,
                 level,
+                cut: canvas.cut,
                 indices,
                 instances: instance..instance + 1,
             }),
@@ -2045,7 +2059,19 @@ impl Painter {
                     let mut pipe = None;
                     let mut level = None;
                     let mut source = None;
+                    let mut cut = None;
                     for batch in &plan.batches[batches.clone()] {
+                        if batch.cut.is_some_and(|cut| cut.is_empty()) {
+                            continue;
+                        }
+                        if cut != batch.cut {
+                            cut = batch.cut;
+                            let whole =
+                                URect::from_corners(UVec2::ZERO, plan.textures[*colour].size);
+                            let box_ = cut.unwrap_or(whole);
+                            let size = box_.size();
+                            pass.set_scissor_rect(box_.min.x, box_.min.y, size.x, size.y);
+                        }
                         if pipe != Some(batch.pipe) {
                             pipe = Some(batch.pipe);
                             pass.set_pipeline(gpu.ready.scene[&(batch.pipe, stencil.is_some())]);

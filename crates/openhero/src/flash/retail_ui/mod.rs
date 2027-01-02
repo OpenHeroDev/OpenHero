@@ -9,9 +9,6 @@
 //!
 //! [`widgets`] spawns whole controls, such as buttons and sliders.
 
-// The windows take over these controls one by one.
-#![allow(dead_code, unused_imports)]
-
 mod dress;
 mod parts;
 mod sheet;

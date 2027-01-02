@@ -104,6 +104,11 @@ impl RetailControl {
 #[derive(Component, Debug, Default)]
 pub(crate) struct RetailLabel;
 
+/// Marks the glow behind a tab's text. It shows while the tab is selected and
+/// has its art.
+#[derive(Component, Debug, Default)]
+pub(super) struct RetailGlow;
+
 /// Marks a child that always has the state of its parent's [`RetailControl`],
 /// such as the box of a checkbox. It needs a `RetailControl` of its own.
 #[derive(Component, Debug, Default)]
@@ -369,6 +374,7 @@ pub(super) fn dress(
     ui_scale: Option<Res<UiScale>>,
     window: Query<&Window, With<PrimaryWindow>>,
     changed: Query<Entity, (With<RetailPart>, Changes)>,
+    resized: Query<(), Changed<RetailPart>>,
     all: Query<(Entity, &RetailPart)>,
     mut owners: Query<(
         &RetailPart,
@@ -396,12 +402,12 @@ pub(super) fn dress(
     } else {
         changed.iter().collect()
     };
-    if new_scale || !todo.is_empty() {
-        let height = window
-            .single()
-            .map_or(0.0, |window| window.physical_height() as f32);
-        // A minimized window has no height, and a test has no window.
-        let height = if height > 0.0 { height } else { 1080.0 };
+    // A minimized window has no height. It must not ask for a coarser sheet. A
+    // test has no window.
+    let height = window
+        .single()
+        .map_or(1080.0, |window| window.physical_height() as f32);
+    if height > 0.0 && (new_scale || !resized.is_empty()) {
         // The largest control decides how fine the sheet is.
         let mut largest = [0.0f32; 2];
         for (_, part) in &all {
@@ -411,13 +417,18 @@ pub(super) fn dress(
         }
         for group in [Group::Controls, Group::Frames] {
             if largest[group as usize] > 0.0 {
-                sheets
-                    .bypass_change_detection()
-                    .want(group, largest[group as usize], finest_for(height));
+                sheets.bypass_change_detection().want(
+                    group,
+                    largest[group as usize],
+                    finest_for(height),
+                );
             }
         }
     }
+    // A node can be in both lists, and it must not get two pictures.
     todo.append(&mut lost.0);
+    todo.sort_unstable();
+    todo.dedup();
 
     for entity in todo {
         let Ok((part, control, interaction, button, node, mut dress)) = owners.get_mut(entity)
@@ -602,7 +613,7 @@ pub(super) fn colour_labels(
             )>,
         ),
     >,
-    added: Query<Entity, Added<RetailLabel>>,
+    added: Query<Entity, Or<(Added<RetailLabel>, Added<RetailGlow>)>>,
     controls: Query<(
         &RetailControl,
         Option<&Interaction>,
@@ -612,21 +623,31 @@ pub(super) fn colour_labels(
     children: Query<&Children>,
     parents: Query<&ChildOf>,
     mut labels: Query<&mut TextColor, With<RetailLabel>>,
+    mut glows: Query<&mut Visibility, With<RetailGlow>>,
 ) {
     let colour = |owner: Entity| {
         let (control, interaction, part, dress) = controls.get(owner).ok()?;
         let dressed = dress.is_some_and(|dress| dress.art.is_some());
         let part = part.map(|part| part.part);
-        Some(label_colour(part, control.face(interaction), dressed))
+        let face = control.face(interaction);
+        let glow = if dressed && face.selected {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        Some((label_colour(part, face, dressed), glow))
     };
     for owner in &changed {
-        let Some(colour) = colour(owner) else {
+        let Some((colour, glow)) = colour(owner) else {
             continue;
         };
         let mut open = vec![owner];
         while let Some(at) = open.pop() {
             if let Ok(mut label) = labels.get_mut(at) {
                 label.set_if_neq(TextColor(colour));
+            }
+            if let Ok(mut shown) = glows.get_mut(at) {
+                shown.set_if_neq(glow);
             }
             if let Ok(inside) = children.get(at) {
                 // A control inside this one colours its own labels.
@@ -638,10 +659,14 @@ pub(super) fn colour_labels(
         let owner = std::iter::once(entity)
             .chain(parents.iter_ancestors(entity))
             .find(|above| controls.contains(*above));
-        if let Some(colour) = owner.and_then(colour)
-            && let Ok(mut label) = labels.get_mut(entity)
-        {
+        let Some((colour, glow)) = owner.and_then(colour) else {
+            continue;
+        };
+        if let Ok(mut label) = labels.get_mut(entity) {
             label.set_if_neq(TextColor(colour));
+        }
+        if let Ok(mut shown) = glows.get_mut(entity) {
+            shown.set_if_neq(glow);
         }
     }
 }

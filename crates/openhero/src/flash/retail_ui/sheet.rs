@@ -17,7 +17,7 @@ use super::super::galaxy_map::movie::{Library, Symbol};
 use super::super::galaxy_map::render::{SheetPicture, SheetSurface, sheet_image};
 use super::super::galaxy_map::stage::{ClipId, Frame, Stage};
 use super::super::galaxy_map::text::Fonts;
-use super::super::galaxy_map::types::{Blend, ColourChange, DrawList, DrawOp};
+use super::super::galaxy_map::types::{ColourChange, DrawList, DrawOp};
 use super::parts::{Art, Face, Group, Look, Part, Pose};
 
 /// SWTOR's interface movies run at this speed.
@@ -122,7 +122,7 @@ pub(super) fn plan(group: Group, step: f32, has: &dyn Fn(Part, &Art, &str) -> bo
                         art,
                         size: match pose {
                             Pose::Blank => UVec2::ZERO,
-                            Pose::Labels { .. } => (art.size() * step).ceil().as_uvec2(),
+                            Pose::Labels { .. } => (art.drawn_size() * step).ceil().as_uvec2(),
                         },
                         pose,
                         faces: vec![face.index()],
@@ -326,7 +326,7 @@ pub(super) fn draw_group(
             continue;
         }
         let corner = piece.at.as_vec2();
-        let rect = Rect::from_corners(corner, corner + art.size() * layout.step);
+        let rect = Rect::from_corners(corner, corner + art.drawn_size() * layout.step);
         let mut cell = Cell {
             rect,
             blank: true,
@@ -338,24 +338,30 @@ pub(super) fn draw_group(
             let area = Vec2::new(art.area[0], art.area[1]);
             stage.set_position(clip, corner / layout.step - area);
             let list = stage.draw(fonts);
+            let pieces = art.pieces();
+            for (from, to) in &pieces {
+                stage.set_position(clip, corner / layout.step - area + *to - from.min);
+                let start = corner + *to * layout.step;
+                let area = Rect::from_corners(start, start + from.size() * layout.step);
+                ops.push(DrawOp::BeginCut { area });
+                ops.extend(stage.draw(fonts).ops);
+                ops.push(DrawOp::EndCut);
+            }
             stage.remove(clip);
             cell.fade = ticks as f32 / FRAMES_A_SECOND;
             if let Some(ink) = ink(&library, &list.ops) {
                 cell.blank = false;
-                // The smooth edge of a shape may use the gap. Anything larger
-                // is cut off, so that it does not reach the next picture.
-                let room = rect.inflate(1.0);
-                if room.contains(ink.min) && room.contains(ink.max) {
+                // With a cut, it is there already, piece by piece.
+                if pieces.is_empty() {
+                    // The smooth edge of a shape may use the gap. Anything
+                    // larger is cut off, so that it does not reach the next
+                    // picture.
+                    let room = rect.inflate(1.0);
+                    let fits = room.contains(ink.min) && room.contains(ink.max);
+                    let area = if fits { room } else { rect };
+                    ops.push(DrawOp::BeginCut { area });
                     ops.extend(list.ops);
-                } else {
-                    ops.push(DrawOp::BeginLayer { area: rect });
-                    ops.extend(list.ops);
-                    ops.push(DrawOp::EndLayer {
-                        filters: Vec::new(),
-                        scale: Vec2::ONE,
-                        colour: ColourChange::NONE,
-                        blend: Blend::Normal,
-                    });
+                    ops.push(DrawOp::EndCut);
                 }
             }
         }
@@ -486,6 +492,9 @@ impl RetailSheets {
     }
 }
 
+/// For how many frames a window keeps its height before its art is made.
+const STEADY_FRAMES: u32 = 5;
+
 /// Ask for both sheets as soon as the program runs, and again when the screen
 /// gets another height. They are then ready before the first window opens, and
 /// no window has to ask for a finer one.
@@ -494,6 +503,8 @@ pub(super) fn want_early(
     install: Option<Res<viewer::SharedInstall>>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut asked: Local<f32>,
+    mut steady: Local<(f32, u32)>,
+    mut redraw: MessageWriter<RequestRedraw>,
 ) {
     let Ok(window) = window.single() else {
         return;
@@ -505,6 +516,16 @@ pub(super) fn want_early(
     }
     let finest = finest_for(height);
     if *asked == finest {
+        return;
+    }
+    // The system can change the size of a new window a few times. Only the last
+    // size counts.
+    if steady.0 != height {
+        *steady = (height, 0);
+    }
+    steady.1 += 1;
+    if steady.1 < STEADY_FRAMES {
+        redraw.write(RequestRedraw);
         return;
     }
     *asked = finest;
@@ -558,6 +579,10 @@ pub(super) fn make_sheets(
                             warn!("interface art is missing. {why}");
                         }
                     }
+                    info!(
+                        "interface art: {group:?} is {} by {} at {step} pixels",
+                        drawing.size.x, drawing.size.y
+                    );
                     *sheets_made += 1;
                     let image = images.add(sheet_image(drawing.size));
                     let picture = Arc::new(SheetPicture {

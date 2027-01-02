@@ -14,11 +14,12 @@ use bevy::text::LetterSpacing;
 use super::super::kit::Paint;
 use super::super::ui_theme::{self, ButtonKind};
 use super::dress::{
-    RetailControl, RetailFollows, RetailLabel, RetailPart, RetailPiece, RetailScroll, RetailSlider,
+    RetailControl, RetailFollows, RetailGlow, RetailLabel, RetailPart, RetailPiece, RetailScroll,
+    RetailSlider,
 };
 use super::parts::{
-    HEADING, Look, Part, Quality, SIZE_BODY, SIZE_HEADING, SIZE_SMALL, SIZE_TITLE, TEXT, VALUE,
-    label_colour,
+    GLOW_TAB_SELECTED, HEADING, Look, Part, Quality, SIZE_BODY, SIZE_HEADING, SIZE_SMALL,
+    SIZE_TITLE, TEXT, VALUE, label_colour,
 };
 
 type Parent<'a> = ChildSpawnerCommands<'a>;
@@ -188,10 +189,52 @@ pub(crate) fn tab<'a>(
 ) -> EntityCommands<'a> {
     let colour = label_colour(Some(part), state.face(None), false);
     let fallback = ui_theme::pill_colors(state.selected).0;
-    let label = style.text(text, SIZE_BODY, colour, false);
+    let glows = part != Part::TabSub;
+    let bold = part == Part::TabBottom || (glows && state.selected);
     let mut made = control(to, style, centred(node), part, fallback, state);
-    made.with_child((label, RetailLabel, RetailPiece::Text));
+    made.with_children(|tab| {
+        // The glow lies behind the text, so both share a node.
+        tab.spawn(Node::default()).with_children(|stack| {
+            if glows {
+                glow(stack, style, text, bold);
+            }
+            stack.spawn((
+                style.text(text, SIZE_BODY, colour, bold),
+                RetailLabel,
+                RetailPiece::Text,
+            ));
+        });
+    });
     made
+}
+
+/// The glow around the letters of a selected tab. SWTOR blurs the text by 1.5
+/// pixels and makes that six times as strong, which gives an even rim. Copies of
+/// the text around its place look the same.
+fn glow(to: &mut Parent, style: &Style, text: &str, bold: bool) {
+    const REACH: f32 = 1.2;
+    to.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        },
+        RetailGlow,
+        Visibility::Hidden,
+    ))
+    .with_children(|rim| {
+        for step in 0..8 {
+            let at = Vec2::from_angle(step as f32 * std::f32::consts::FRAC_PI_4) * REACH;
+            rim.spawn((
+                style.text(text, SIZE_BODY, GLOW_TAB_SELECTED, bold),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: style.px(at.x),
+                    top: style.px(at.y),
+                    ..default()
+                },
+            ));
+        }
+    });
 }
 
 /// A box with a text beside it. The whole row takes the pointer.
@@ -489,7 +532,8 @@ pub(crate) fn scroll_bar<'a>(
         style.part(thumb),
         BackgroundColor(ui_theme::BORDER_ACCENT),
         RetailControl::default(),
-        Button,
+        // Not a button, which would make a sound under the mouse.
+        Interaction::None,
         RetailPiece::Knob,
     ));
     made

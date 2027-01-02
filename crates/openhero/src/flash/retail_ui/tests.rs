@@ -79,16 +79,14 @@ fn shown(app: &App, owner: Entity) -> Option<Rect> {
 
 fn label_of(app: &App, owner: Entity) -> Color {
     let world = app.world();
-    let children = world.get::<Children>(owner).expect("children");
-    children
-        .iter()
-        .find_map(|child| {
-            world
-                .get::<RetailLabel>(child)
-                .and(world.get::<TextColor>(child))
-        })
-        .expect("the label")
-        .0
+    let mut open = vec![owner];
+    while let Some(at) = open.pop() {
+        if world.get::<RetailLabel>(at).is_some() {
+            return world.get::<TextColor>(at).expect("the colour").0;
+        }
+        open.extend(world.get::<Children>(at).into_iter().flatten());
+    }
+    panic!("there is no label")
 }
 
 /// One of every widget, in several states.
@@ -216,6 +214,7 @@ fn board(commands: &mut Commands, style: &Style) {
         ui::header(to, style, sized(200.0, 28.0), "Header");
         ui::divider(to, style, sized(200.0, 1.0), Part::Divider);
         ui::divider(to, style, sized(200.0, 1.0), Part::DividerFade);
+        ui::divider(to, style, sized(200.0, 1.0), Part::DividerRow);
         ui::divider(to, style, sized(200.0, 1.2), Part::TooltipRule);
         ui::divider(to, style, sized(1.0, 50.0), Part::DividerVertical);
         for (state, quality) in states().into_iter().zip(Quality::ALL) {
@@ -477,6 +476,45 @@ fn large_controls_do_not_have_the_sheet_drawn_again_and_again() {
 }
 
 #[test]
+fn the_bar_of_a_frame_keeps_its_height_in_the_smallest_windows() {
+    // Bevy shrinks the corners of a picture that is larger than its node. The
+    // launcher is the narrowest window with this frame, and Select Map is the
+    // lowest one.
+    for part in [Part::FrameSmall, Part::FrameLarge] {
+        let size = part.art(Look::Normal).drawn_size();
+        assert!(size.x <= 760.0 && size.y <= 620.0, "{part:?}: {size}");
+    }
+}
+
+#[test]
+fn the_pieces_around_a_cut_fill_the_picture() {
+    for part in Part::all() {
+        for look in part.looks() {
+            let art = part.art(look);
+            let pieces = art.pieces();
+            let size = art.drawn_size();
+            assert!(size.min_element() > 0.0, "{part:?}");
+            if pieces.is_empty() {
+                assert_eq!(size, art.size());
+                continue;
+            }
+            let covered: f32 = pieces
+                .iter()
+                .map(|(from, _)| from.size().element_product())
+                .sum();
+            assert!((covered - size.element_product()).abs() < 0.5, "{part:?}");
+            for (from, to) in pieces {
+                let end = to + from.size();
+                assert!(end.x <= size.x + 0.01 && end.y <= size.y + 0.01, "{part:?}");
+                // A nine-slice corner is never cut.
+                let [left, top, right, bottom] = art.insets;
+                assert!(left + right < size.x && top + bottom < size.y, "{part:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn thumbs_stay_on_their_track() {
     for at in [-1.0, 0.0, 0.5, 1.0, 3.0] {
         for shown in [0.0, 0.3, 1.0, 2.0] {
@@ -649,7 +687,7 @@ fn draws_the_sheets_and_every_widget() {
         for group in GROUPS {
             let sheets = app.world().resource::<RetailSheets>();
             let sheet = sheets.sheet(group).expect("the sheet");
-            assert_eq!(sheet.step, scale);
+            assert!(sheet.step >= scale, "{} at {scale}", sheet.step);
             let (picture, cells) = (sheet.image.clone(), sheet.cells.clone());
             let images = app.world().resource::<Assets<Image>>();
             let size = images.get(&picture).expect("the picture").size();

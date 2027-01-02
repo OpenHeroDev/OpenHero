@@ -58,6 +58,8 @@ pub(crate) enum Part {
     PreferencesRight,
     /// A line with a bracket in its middle.
     Divider,
+    /// The thin line between the rows of the key bindings.
+    DividerRow,
     /// A line that fades at both ends.
     DividerFade,
     DividerVertical,
@@ -328,6 +330,10 @@ pub(super) struct Art {
     /// How much of each side of `area` keeps its size. Art without any is
     /// stretched as a whole.
     pub(super) insets: Sides,
+    /// A band of `area` that is left out, across and down, each as its start
+    /// and its end. Bevy shrinks the corners of a picture that is larger than
+    /// its node, so the even middle of a large frame must not count.
+    pub(super) cut: [[f32; 2]; 2],
     pub(super) states: States,
     /// Labels for clips inside the part that are the same in every state.
     pub(super) poses: &'static [(&'static str, &'static str)],
@@ -350,6 +356,7 @@ const BASE: Art = Art {
     area: [0.0; 4],
     body: [0.0; 4],
     insets: [0.0; 4],
+    cut: [[0.0; 2]; 2],
     states: States::Still(""),
     poses: &[],
     hide: &[],
@@ -367,6 +374,36 @@ impl Art {
     /// The size of the cut box.
     pub(super) fn size(&self) -> Vec2 {
         size(self.area)
+    }
+
+    /// The size of the picture on the sheet, without the band that is cut out.
+    pub(super) fn drawn_size(&self) -> Vec2 {
+        let [across, down] = self.cut;
+        self.size() - Vec2::new(across[1] - across[0], down[1] - down[0])
+    }
+
+    /// The pieces around the band that is cut out: each one's box in the area,
+    /// measured from the area's corner, and its corner in the picture. Art
+    /// without a cut has none.
+    pub(super) fn pieces(&self) -> Vec<(Rect, Vec2)> {
+        if self.cut == [[0.0; 2]; 2] {
+            return Vec::new();
+        }
+        let size = self.size();
+        let spans = |[from, to]: [f32; 2], end: f32| {
+            if to > from {
+                vec![(0.0, from, 0.0), (to, end, from)]
+            } else {
+                vec![(0.0, end, 0.0)]
+            }
+        };
+        let mut pieces = Vec::new();
+        for (top, bottom, y) in spans(self.cut[1], size.y) {
+            for (left, right, x) in spans(self.cut[0], size.x) {
+                pieces.push((Rect::new(left, top, right, bottom), Vec2::new(x, y)));
+            }
+        }
+        pieces
     }
 
     /// The size of the box that covers the node.
@@ -543,9 +580,9 @@ const WINDOW: Art = Art {
     area: [0.0, 0.0, 634.0, 727.0],
     body: [0.0, 0.0, 634.0, 727.0],
     // The right inset is chosen. The clip's own grid keeps 466 pixels there, but
-    // most of them are an even band that can stretch. With the grid's number a
-    // window narrower than 510 pixels would have pressed corners.
+    // most of them are an even band that can stretch.
     insets: [44.0, 314.0, 180.0, 167.0],
+    cut: [[60.0, 454.0], [330.0, 560.0]],
     states: States::Still("dongle_none"),
     group: Group::Frames,
     ..BASE
@@ -562,7 +599,7 @@ const SLIDER_HIDES: &[&str] = &[
 ];
 
 /// Every part without the glyphs.
-const PARTS: [Part; 52] = [
+const PARTS: [Part; 53] = [
     Part::ButtonPlain,
     Part::ButtonNotched,
     Part::ButtonNotchedBig,
@@ -597,6 +634,7 @@ const PARTS: [Part; 52] = [
     Part::PreferencesLeft,
     Part::PreferencesRight,
     Part::Divider,
+    Part::DividerRow,
     Part::DividerFade,
     Part::DividerVertical,
     Part::HeaderBar,
@@ -954,6 +992,7 @@ impl Part {
                 area: [0.0, 0.0, 376.0, 103.0],
                 body: [3.0, 3.0, 373.0, 99.0],
                 insets: [94.0, 53.0, 94.0, 38.0],
+                cut: [[110.0, 282.0], [0.0; 2]],
                 group: Group::Frames,
                 ..BASE
             },
@@ -972,6 +1011,14 @@ impl Part {
                 area: [0.0, 0.0, 112.0, 13.0],
                 body: [5.0, 6.0, 107.0, 7.0],
                 insets: [50.0, 0.0, 58.0, 0.0],
+                ..BASE
+            },
+            Part::DividerRow => Art {
+                movie: "bwaui_preferences_window",
+                export: "hr",
+                area: [0.0, 0.0, 32.0, 3.0],
+                body: [0.0, 1.0, 32.0, 2.0],
+                insets: [2.5, 0.0, 23.0, 0.0],
                 ..BASE
             },
             Part::DividerFade => Art {
@@ -1218,8 +1265,6 @@ pub(crate) const GLYPHS: &[&str] = &[
     "trophy",
     "server",
     "travel",
-    "deventure",
-    "red",
     "link",
 ];
 
@@ -1256,6 +1301,9 @@ const TEXT_BUTTON_LIT: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
 const TEXT_TAB_SUB: Color = Color::srgba(1.0, 1.0, 1.0, 0.8);
 const TEXT_TAB_SUB_DISABLED: Color = Color::srgba(0.6, 0.6, 0.6, 0.8);
 const TEXT_TAB_BOTTOM_OVER: Color = rgb(0x71D9FF);
+/// The letters of a selected tab, and the glow around them.
+const TEXT_TAB_SELECTED: Color = rgb(0x001C27);
+pub(super) const GLOW_TAB_SELECTED: Color = rgb(0x3EB6E2);
 const TEXT_TAB_BOTTOM_DISABLED: Color = rgb(0x001C27);
 const TEXT_TAB_OVER: Color = rgb(0x6DD1FF);
 const TEXT_TAB_DISABLED: Color = Color::srgba(0.129, 0.741, 0.875, 0.3);
@@ -1307,9 +1355,8 @@ pub(crate) fn label_colour(part: Option<Part>, face: Face, dressed: bool) -> Col
         // The selected small tab is nearly black, so its letters stay light.
         Some(Part::TabSub) if face.disabled => TEXT_TAB_SUB_DISABLED,
         Some(Part::TabSub) => TEXT_TAB_SUB,
-        Some(Part::TabTop | Part::TabVendor | Part::TabBottom | Part::ButtonGreen) if dark => {
-            Color::BLACK
-        }
+        Some(Part::ButtonGreen) if dark => Color::BLACK,
+        Some(Part::TabTop | Part::TabVendor | Part::TabBottom) if dark => TEXT_TAB_SELECTED,
         Some(Part::ButtonNotchedBig) if dark => TEXT_BUTTON_LIT,
         Some(Part::TabTop | Part::TabVendor) => {
             if face.disabled {
@@ -1335,10 +1382,7 @@ pub(crate) fn label_colour(part: Option<Part>, face: Face, dressed: bool) -> Col
         }
         _ if face.disabled => DISABLED,
         Some(
-            Part::ButtonNotched
-            | Part::ButtonNotchedBig
-            | Part::ButtonGold
-            | Part::ButtonGreen,
+            Part::ButtonNotched | Part::ButtonNotchedBig | Part::ButtonGold | Part::ButtonGreen,
         ) => TEXT_BUTTON,
         _ => TEXT,
     }
