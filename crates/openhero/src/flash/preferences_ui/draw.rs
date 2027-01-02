@@ -233,7 +233,10 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
                         side.spawn((
                             ctx.text(heading, SIZE_BODY, HEADING),
                             Node {
-                                margin: UiRect {
+                                // With a margin, its width would be less than
+                                // nothing while the window has no size yet, and
+                                // Bevy stops the game for that.
+                                padding: UiRect {
                                     left: ctx.px(8.0),
                                     top: ctx.px(if before.is_some() { 14.0 } else { 0.0 }),
                                     right: Val::ZERO,
@@ -545,48 +548,59 @@ fn spawn_footer_btn(
 }
 
 fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
-    widgets::divider(
-        parent,
-        &ctx.style,
-        Node {
-            width: Val::Percent(100.0),
-            height: ctx.px(1.0),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        Part::DividerFade,
-    );
+    /// The height of a tab, and how far the selected one reaches above the line.
+    const TAB: f32 = 28.0;
+    const ABOVE: f32 = 3.0;
+
     parent
         .spawn(Node {
-            height: ctx.px(28.0),
+            height: ctx.px(TAB),
             // The first tab begins at the frame's left edge.
             margin: UiRect {
                 left: ctx.px(-7.0),
+                right: ctx.px(-5.0),
                 bottom: Val::Px(FRAME_EDGE * ctx.frame_px),
                 ..default()
             },
             flex_direction: FlexDirection::Row,
+            align_items: AlignItems::End,
             column_gap: ctx.px(1.0),
             flex_shrink: 0.0,
             ..default()
         })
         .with_children(|strip| {
+            // The tabs hang from this line. The selected one covers it, so that
+            // it is open to the page above.
+            strip.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    right: Val::Px(0.0),
+                    top: ctx.px(ABOVE),
+                    height: ctx.px(1.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb_u8(0x28, 0xA4, 0xE1)),
+                ZIndex(1),
+            ));
             for tab in PrefsTab::ALL {
+                let selected = ctx.state.tab == tab;
                 widgets::tab(
                     strip,
                     &ctx.style,
                     Node {
                         min_width: ctx.px(137.0),
-                        height: Val::Percent(100.0),
+                        height: ctx.px(if selected { TAB } else { TAB - ABOVE }),
                         padding: UiRect::horizontal(ctx.px(17.0)),
                         flex_shrink: 0.0,
                         ..default()
                     },
                     Part::TabBottom,
                     tab.label(),
-                    RetailControl::selected(ctx.state.tab == tab),
+                    RetailControl::selected(selected),
                 )
                 .insert((
+                    ZIndex(if selected { 2 } else { 0 }),
                     PrefAction::SelectTab(tab),
                     MenuTarget::new(PREFERENCES_ID, tab_target_id(tab))
                         .in_list("tabs")
@@ -680,12 +694,8 @@ fn draw_checkbox(
         control_state(checked, enabled),
     );
     row.with_child((
+        // Bevy gives a text with a least width of 0 no width at all.
         ctx.text(label, SIZE_BODY, text_colour(enabled)),
-        Node {
-            flex_shrink: 1.0,
-            min_width: Val::Px(0.0),
-            ..default()
-        },
         RetailLabel,
     ));
     if enabled {
@@ -2626,7 +2636,7 @@ fn build_keybinds_page(
                     flex_shrink: 0.0,
                     ..default()
                 },
-                Part::DividerFade,
+                Part::DividerRow,
             );
         }
         let action = row_def.action_for(ctx.state.kb_profile, snap.style);
@@ -2894,6 +2904,54 @@ mod tests {
                 1.0,
             );
         })
+    }
+
+    /// The window in a frame of this size.
+    fn app(state: &PreferencesState, width: Val, height: Val) -> App {
+        use super::super::super::window_frame::pad_tests::drawn;
+        drawn(super::super::DESIGN_BODY.as_uvec2(), |commands| {
+            let root = spawn_root(commands);
+            commands.entity(root).insert(Node {
+                position_type: PositionType::Absolute,
+                width,
+                height,
+                flex_direction: FlexDirection::Column,
+                ..default()
+            });
+            let menubar = MenubarConfig::default();
+            rebuild(commands, root, state, None, &menubar, None, None, 1.0, 1.0);
+        })
+    }
+
+    #[test]
+    fn every_text_has_a_width() {
+        with_state(|state| {
+            for tab in PrefsTab::ALL {
+                let pages = &state.draft.as_ref().unwrap().draft.custom_pages;
+                for item in sidebar_items(tab, pages) {
+                    (state.tab, state.sidebar) = (tab, item.clone());
+                    let mut app = app(state, Val::Percent(100.0), Val::Percent(100.0));
+                    let world = app.world_mut();
+                    for (text, node) in world.query::<(&Text, &ComputedNode)>().iter(world) {
+                        let shown = text.is_empty() || node.size().x > 0.0;
+                        assert!(shown, "{item:?}: {:?} has no width", text.0);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_window_without_a_size_does_not_stop_the_game() {
+        with_state(|state| {
+            for tab in PrefsTab::ALL {
+                let pages = &state.draft.as_ref().unwrap().draft.custom_pages;
+                for item in sidebar_items(tab, pages) {
+                    (state.tab, state.sidebar) = (tab, item);
+                    app(state, Val::Px(0.0), Val::Px(0.0));
+                }
+            }
+        });
     }
 
     #[test]
