@@ -2,7 +2,8 @@
 //
 // All colours are sRGB values, because Flash blends those. Every texture that
 // is read or written here holds premultiplied colours. `map_present.wgsl`
-// turns the finished picture into linear light.
+// turns the finished picture into linear light. Only `straight` writes another
+// kind of colours, for the sheet of the shared controls.
 
 struct Params {
     // A scene keeps the change from the window's pixels to the target in the
@@ -143,6 +144,40 @@ fn full_vertex(@builtin(vertex_index) index: u32) -> FullPixel {
 @fragment
 fn copy(in: FullPixel) -> @location(0) vec4<f32> {
     return textureSampleLevel(first_texture, first_sampler, in.uv, 0.0);
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let low = c / 12.92;
+    let high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, low, c <= vec3<f32>(0.04045));
+}
+
+// Turns a finished picture into one that an ordinary interface node can show.
+// Its colours are no longer multiplied by their alpha. The target stores sRGB
+// and encodes the linear colours that are returned here.
+@fragment
+fn straight(in: FullPixel) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(in.position.xy);
+    let here = textureLoad(first_texture, at, 0);
+    if here.a > 0.0 {
+        let colour = clamp(here.rgb / here.a, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(to_linear(colour), here.a);
+    }
+    // A clear pixel takes the colour of its neighbours. Without it, a picture
+    // that is drawn at another size would get a dark edge.
+    let last = vec2<i32>(textureDimensions(first_texture)) - vec2<i32>(1);
+    var sum = vec4<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let beside = clamp(at + vec2<i32>(x, y), vec2<i32>(0), last);
+            sum += textureLoad(first_texture, beside, 0);
+        }
+    }
+    if sum.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let colour = clamp(sum.rgb / sum.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(to_linear(colour), 0.0);
 }
 
 // One pass of Flash's box blur along one axis. The first entry has the step to
