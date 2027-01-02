@@ -140,9 +140,45 @@ pub(crate) struct RetailScroll {
 }
 
 impl RetailScroll {
+    /// A list that fits into its window.
+    pub(crate) const FITS: Self = Self {
+        at: 0.0,
+        shown: 1.0,
+    };
+
+    /// The height of the thumb, as a part of the track. It is never so small
+    /// that the mouse cannot take it.
+    fn height(self) -> f32 {
+        self.shown.clamp(0.05, 1.0)
+    }
+
+    /// Where the mouse takes hold of the thumb after a press at `y`, which goes
+    /// from 0 to 1 down the track. A press beside the thumb takes it in the
+    /// middle.
+    pub(crate) fn hold(self, y: f32) -> f32 {
+        let height = self.height();
+        let on_thumb = y - self.at * (1.0 - height);
+        if (0.0..=height).contains(&on_thumb) {
+            on_thumb
+        } else {
+            height * 0.5
+        }
+    }
+
+    /// How far the list is scrolled, from 0 to 1, with the mouse at `y`. It
+    /// holds the thumb at `held`.
+    pub(crate) fn dragged(self, held: f32, y: f32) -> f32 {
+        let room = 1.0 - self.height();
+        if room > 0.0 {
+            ((y - held) / room).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     /// The thumb's upper edge and its height, in percent of the track.
     pub(super) fn thumb(&self) -> (f32, f32) {
-        let height = self.shown.clamp(0.05, 1.0);
+        let height = self.height();
         (
             self.at.clamp(0.0, 1.0) * (1.0 - height) * 100.0,
             height * 100.0,

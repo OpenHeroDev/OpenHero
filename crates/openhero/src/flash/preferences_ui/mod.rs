@@ -328,8 +328,8 @@ impl Default for PreferencesState {
             addons: AddonsPageState::default(),
             scroll_y: 0.0,
             sidebar_scroll_y: 0.0,
-            page_bar: NOTHING_TO_SCROLL,
-            sidebar_bar: NOTHING_TO_SCROLL,
+            page_bar: RetailScroll::FITS,
+            sidebar_bar: RetailScroll::FITS,
             held_bar: None,
             window_size: None,
             open_dropdown: None,
@@ -368,11 +368,6 @@ pub(super) struct PrefsPanel(pub Pane);
 #[derive(Component)]
 pub(super) struct PrefsScrollBar(pub Pane);
 
-const NOTHING_TO_SCROLL: RetailScroll = RetailScroll {
-    at: 0.0,
-    shown: 1.0,
-};
-
 /// The most that a node can be scrolled, in the units of its `ScrollPosition`.
 fn most_scroll(node: &ComputedNode) -> f32 {
     ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0)
@@ -390,33 +385,6 @@ fn bar_of(scroll: f32, node: &ComputedNode) -> Option<RetailScroll> {
         },
         shown: window / all.max(window),
     })
-}
-
-/// The height of a scroll bar's thumb, as a part of the track.
-fn thumb_height(bar: RetailScroll) -> f32 {
-    bar.shown.clamp(0.05, 1.0)
-}
-
-/// Where the mouse takes hold of the thumb after a press at `y`, which goes
-/// from 0 to 1 down the track. A press beside the thumb takes it in the middle.
-fn hold_bar(bar: RetailScroll, y: f32) -> f32 {
-    let height = thumb_height(bar);
-    let on_thumb = y - bar.at * (1.0 - height);
-    if (0.0..=height).contains(&on_thumb) {
-        on_thumb
-    } else {
-        height * 0.5
-    }
-}
-
-/// How far the list is scrolled, from 0 to 1, with the mouse at `y`.
-fn drag_bar(bar: RetailScroll, held: f32, y: f32) -> f32 {
-    let room = 1.0 - thumb_height(bar);
-    if room > 0.0 {
-        ((y - held) / room).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
 }
 
 #[derive(Component, Clone)]
@@ -1455,12 +1423,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         for (pane, bar, _, node, at) in &q.bars {
             let y = (cursor.y - at.translation.y) / node.size().y.max(1.0) + 0.5;
             if pressed && node.contains_point(*at, cursor) {
-                env.state.held_bar = Some((pane.0, hold_bar(*bar, y)));
+                env.state.held_bar = Some((pane.0, bar.hold(y)));
             }
             let Some((_, held)) = env.state.held_bar.filter(|(held, _)| *held == pane.0) else {
                 continue;
             };
-            let to = drag_bar(*bar, held, y);
+            let to = bar.dragged(held, y);
             match pane.0 {
                 Pane::Sidebar => {
                     if let Ok((mut scroll, node, _)) = q.sidebar_scroll_q.single_mut() {
@@ -2835,16 +2803,16 @@ mod tests {
             shown: 0.2,
         };
         // The thumb covers the track from 0.4 to 0.6.
-        let held = hold_bar(bar, 0.45);
+        let held = bar.hold(0.45);
         assert!((held - 0.05).abs() < 1e-5);
-        assert!((drag_bar(bar, held, 0.45) - bar.at).abs() < 1e-5);
-        assert!((drag_bar(bar, held, 0.85) - 1.0).abs() < 1e-5);
-        assert_eq!(drag_bar(bar, held, -3.0), 0.0);
+        assert!((bar.dragged(held, 0.45) - bar.at).abs() < 1e-5);
+        assert!((bar.dragged(held, 0.85) - 1.0).abs() < 1e-5);
+        assert_eq!(bar.dragged(held, -3.0), 0.0);
         // A press beside it moves its middle there.
-        let held = hold_bar(bar, 0.9);
+        let held = bar.hold(0.9);
         assert!((held - 0.1).abs() < 1e-5);
-        assert!((drag_bar(bar, held, 0.1)).abs() < 1e-5);
+        assert!((bar.dragged(held, 0.1)).abs() < 1e-5);
         // A page that fits stays at its top.
-        assert_eq!(drag_bar(NOTHING_TO_SCROLL, 0.5, 1.0), 0.0);
+        assert_eq!(RetailScroll::FITS.dragged(0.5, 1.0), 0.0);
     }
 }

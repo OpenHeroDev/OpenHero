@@ -1319,7 +1319,7 @@ fn draw_list(
             flex_shrink: 0.0,
             ..default()
         };
-        let bar = scrolled.bar.unwrap_or(NOTHING_TO_SCROLL);
+        let bar = scrolled.bar.unwrap_or(RetailScroll::FITS);
         widgets::scroll_bar(frame, &fonts.style(1.0), node, true, bar).insert((
             ListBar,
             RelativeCursorPosition::default(),
@@ -1570,11 +1570,6 @@ fn clear_page(
     }
 }
 
-const NOTHING_TO_SCROLL: RetailScroll = RetailScroll {
-    at: 0.0,
-    shown: 1.0,
-};
-
 /// The scroll bar shows only while there is something to scroll. Its room
 /// stays, so that the lines of the list do not move.
 fn bar_shows(bar: RetailScroll) -> Visibility {
@@ -1600,34 +1595,6 @@ fn bar_of(list: f32, window: f32, at: f32, most: f32) -> RetailScroll {
             0.0
         },
         shown: window / list.max(window).max(1.0),
-    }
-}
-
-/// The height of a scroll bar's thumb, as a part of the track. It is never so
-/// small that the mouse cannot take it.
-fn thumb_height(bar: RetailScroll) -> f32 {
-    bar.shown.clamp(0.05, 1.0)
-}
-
-/// Where the mouse takes hold of the thumb after a press at `y`, which goes
-/// from 0 to 1 down the track. A press beside the thumb takes it in the middle.
-fn hold_of(bar: RetailScroll, y: f32) -> f32 {
-    let height = thumb_height(bar);
-    let on_thumb = y - bar.at * (1.0 - height);
-    if (0.0..=height).contains(&on_thumb) {
-        on_thumb
-    } else {
-        height * 0.5
-    }
-}
-
-/// How far the list is scrolled, from 0 to 1, with the mouse at `y`.
-fn dragged_to(bar: RetailScroll, held: f32, y: f32) -> f32 {
-    let room = 1.0 - thumb_height(bar);
-    if room > 0.0 {
-        ((y - held) / room).clamp(0.0, 1.0)
-    } else {
-        0.0
     }
 }
 
@@ -1660,8 +1627,8 @@ fn drag_bar(
     let Some(y) = cursor.normalized.map(|at| at.y + 0.5) else {
         return;
     };
-    let hold = *held.get_or_insert_with(|| hold_of(*bar, y));
-    let to = dragged_to(*bar, hold, y);
+    let hold = *held.get_or_insert_with(|| bar.hold(y));
+    let to = bar.dragged(hold, y);
     for (mut at, node) in &mut lists {
         let to = to * most_scroll(node);
         if at.y != to {
@@ -1964,16 +1931,16 @@ mod tests {
         let bar = bar_of(400.0, 100.0, 150.0, 300.0);
         assert_eq!((bar.at, bar.shown), (0.5, 0.25));
         // The thumb goes from 0.375 to 0.625. Taking it does not move the list.
-        let held = hold_of(bar, 0.4);
-        assert!((dragged_to(bar, held, 0.4) - 0.5).abs() < 0.001);
-        assert_eq!(dragged_to(bar, held, 2.0), 1.0);
-        assert_eq!(dragged_to(bar, held, -1.0), 0.0);
+        let held = bar.hold(0.4);
+        assert!((bar.dragged(held, 0.4) - 0.5).abs() < 0.001);
+        assert_eq!(bar.dragged(held, 2.0), 1.0);
+        assert_eq!(bar.dragged(held, -1.0), 0.0);
         // A press beside the thumb brings its middle there.
-        let held = hold_of(bar, 0.9);
+        let held = bar.hold(0.9);
         assert!((held - 0.125).abs() < 0.001);
         let short = bar_of(50.0, 100.0, 0.0, 0.0);
         assert!(bar_shows(short) == Visibility::Hidden);
-        assert_eq!(dragged_to(short, 0.5, 0.9), 0.0);
+        assert_eq!(short.dragged(0.5, 0.9), 0.0);
     }
 
     #[test]
