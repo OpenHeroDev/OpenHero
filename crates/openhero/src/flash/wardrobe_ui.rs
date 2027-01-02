@@ -13,13 +13,18 @@ use std::collections::HashMap;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
+use bevy::text::LetterSpacing;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use swtor_world::wardrobe::{FIRST_WEAPON, Origin, Source, Style};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
-use super::ui_theme::{self, ButtonKind};
+use super::retail_ui::{
+    self, CANNOT_PAY, HEADING, MONEY, Part, PointerState, Quality, RetailControl, RetailFollows,
+    RetailLabel, RetailPart, SIZE_BODY, TEXT, TEXT_BRIGHT, VALUE, widgets,
+};
+use super::ui_theme;
 use super::wardrobe::{Collection, Styles};
 use super::window_frame::{FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
@@ -38,6 +43,13 @@ const DESIGN_HEIGHT: f32 = 740.0;
 const STYLE_COLUMNS: usize = 5;
 const STYLES_PER_PAGE: usize = STYLE_COLUMNS * 4;
 const HUES_PER_PAGE: usize = 66;
+/// The height of a control for each unit of its text's size.
+const CONTROL_HEIGHT: f32 = 26.0 / 12.0;
+/// The side of a square button, the height of a hue's button, and about the
+/// side of a look's tile, in the units the window is laid out in.
+const ICON: f32 = 24.0;
+const HUE: f32 = 19.0;
+const TILE: f32 = 92.0;
 const LONGEST_TEXT: usize = 32;
 /// How far one press of the D-pad moves a colour slider.
 const MIX_STEP: f32 = 0.02;
@@ -267,17 +279,6 @@ fn hue_name(name: &str) -> String {
     let name = name.to_ascii_lowercase();
     let name = name.strip_prefix("garmenthue_").unwrap_or(&name);
     name.replace('_', " ")
-}
-
-fn quality_colour(quality: u32) -> Color {
-    // `itmBaseQuality`, as the item tooltips colour it.
-    match quality {
-        q if q >= 5 => Color::srgb(0.95, 0.75, 0.20),
-        4 => Color::srgb(0.68, 0.36, 0.95),
-        3 => Color::srgb(0.24, 0.62, 0.98),
-        2 => Color::srgb(0.28, 0.86, 0.34),
-        _ => Color::srgb(0.75, 0.80, 0.86),
-    }
 }
 
 /// The looks `want` lists, sorted by the displayed item's name, and how
@@ -811,9 +812,7 @@ pub(super) fn update(
     // --- Draw ---
     let height = window.height() / facts.ui_scale.0.max(0.1) * (place[3] - place[1]);
     let width = window.width() / facts.ui_scale.0.max(0.1) * (place[2] - place[0]);
-    let scale = (height / DESIGN_HEIGHT)
-        .min(width / (DESIGN_HEIGHT * 1.75))
-        .clamp(0.45, 2.5);
+    let scale = scale_for(Vec2::new(width, height));
     if let Some(room) = room.as_deref_mut()
         && !room.active
     {
@@ -879,6 +878,13 @@ pub(super) fn update(
         .with_children(|root| view.draw(root));
 }
 
+/// The logical pixels of one layout unit in a window whose inside has this size.
+fn scale_for(inside: Vec2) -> f32 {
+    (inside.y / DESIGN_HEIGHT)
+        .min(inside.x / (DESIGN_HEIGHT * 1.75))
+        .clamp(0.45, 2.5)
+}
+
 fn set_tint(state: &mut WardrobeState, outfits: &mut Outfits, tint: Tint) {
     let (slot, half) = (state.slot, state.half);
     if slot >= FIRST_WEAPON {
@@ -921,12 +927,9 @@ fn spawn_root(commands: &mut Commands) -> Entity {
                 width: Val::Percent(0.0),
                 height: Val::Percent(0.0),
                 flex_direction: FlexDirection::Column,
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(ui_theme::PANEL_BG),
-            ui_theme::panel_gradient(),
             GlobalZIndex(20),
             Visibility::Hidden,
         ))
@@ -1003,6 +1006,12 @@ impl View<'_> {
         Val::Px(n * self.scale)
     }
 
+    /// SWTOR's controls with their text in this size. Their art shrinks and
+    /// grows with the text.
+    fn style(&self, size: f32) -> retail_ui::Style {
+        retail_ui::Style::new(self.scale * size / SIZE_BODY, self.font.clone(), None)
+    }
+
     fn text(&self, to: &mut Parent, text: impl Into<String>, size: f32, tone: Color) {
         to.spawn(self.words(text, size, tone));
     }
@@ -1015,6 +1024,30 @@ impl View<'_> {
         )
     }
 
+    /// The heading of a column, with SWTOR's line under it.
+    fn heading(&self, to: &mut Parent, text: &str) {
+        let node = Node {
+            align_self: AlignSelf::Center,
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::label(to, &self.style(14.0), node, text, Color::WHITE)
+            .insert(LetterSpacing::Px(2.0 * self.scale));
+        self.line(to, Part::Divider);
+    }
+
+    /// A line across. Its art reaches a few pixels above and below it.
+    fn line(&self, to: &mut Parent, part: Part) {
+        let node = Node {
+            width: Val::Percent(100.0),
+            height: self.px(1.0),
+            margin: UiRect::vertical(self.px(2.0)),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::divider(to, &self.style(14.0), node, part);
+    }
+
     fn row(&self, gap: f32) -> Node {
         Node {
             align_items: AlignItems::Center,
@@ -1024,77 +1057,85 @@ impl View<'_> {
         }
     }
 
-    fn button_styled(
+    /// The place of a control that is as wide as its text.
+    fn fitted(&self, size: f32) -> Node {
+        Node {
+            height: self.px(size * CONTROL_HEIGHT),
+            padding: UiRect::horizontal(self.px(size)),
+            flex_shrink: 0.0,
+            ..default()
+        }
+    }
+
+    /// A button. `part` is one of SWTOR's buttons. A disabled one does nothing
+    /// and the gamepad passes it by.
+    fn button(
         &self,
         to: &mut Parent,
         label: &str,
         action: Action,
-        kind: ButtonKind,
-        on: bool,
+        part: Part,
+        state: RetailControl,
+        size: f32,
     ) {
-        let (bg, border, text_color) = ui_theme::button_colors(kind, on);
-        let mut made = to.spawn((
-            Node {
-                padding: UiRect::axes(self.px(9.0), self.px(4.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-        ));
+        let on = !state.disabled;
+        let node = self.fitted(size);
+        let mut made = widgets::button(to, &self.style(size), node, part, label, silent(state));
         if on {
-            made.insert((Button, action, ui_theme::button_gradient(kind)));
-            if let Some(target) = button_target(action) {
-                made.insert(target);
-            }
-            match kind {
-                ButtonKind::Primary => {
-                    made.insert(ui_theme::active_pill_shadow());
-                }
-                ButtonKind::Gold => {
-                    made.insert(ui_theme::gold_glow());
-                }
-                _ => {}
-            }
+            acts(&mut made, action);
         }
-        made.with_children(|b| {
-            self.text(b, label, 12.0, text_color);
-        });
     }
 
-    fn pill(&self, to: &mut Parent, label: &str, action: Action, active: bool) {
-        let (bg, border, text_color) = ui_theme::pill_colors(active);
-        let mut made = to.spawn((
-            Button,
-            action,
-            Node {
-                padding: UiRect::axes(self.px(10.0), self.px(4.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-        ));
-        if let Some(target) = button_target(action) {
-            made.insert(target);
-        }
-        if active {
-            made.insert((
-                ui_theme::pill_active_gradient(),
-                ui_theme::active_pill_shadow(),
+    /// A square button with one of SWTOR's small pictures.
+    fn icon(&self, to: &mut Parent, glyph: &'static str, action: Action, on: bool) {
+        let scale = self.scale * ICON / Part::ButtonIcon.natural_size().x;
+        let style = retail_ui::Style::new(scale, None, None);
+        let node = Node {
+            width: self.px(ICON),
+            height: self.px(ICON),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        let state = silent(RetailControl::disabled(!on));
+        let mut made = widgets::icon_button(to, &style, node, glyph, state);
+        if on {
+            acts(&mut made, action);
+        } else {
+            // The small pictures have no disabled look of their own.
+            made.with_child((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: self.px(3.0),
+                    right: self.px(3.0),
+                    top: self.px(3.0),
+                    bottom: self.px(3.0),
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK.with_alpha(0.65)),
             ));
         }
-        made.with_children(|b| {
-            self.text(b, label, 12.0, text_color);
-        });
+    }
+
+    /// One of several choices of which one is on.
+    fn tab(&self, to: &mut Parent, label: &str, action: Action, active: bool) {
+        let node = Node {
+            min_width: self.px(48.0),
+            ..self.fitted(12.0)
+        };
+        let state = RetailControl::selected(active);
+        let mut made = widgets::tab(to, &self.style(12.0), node, Part::TabVendor, label, state);
+        acts(&mut made, action);
+    }
+
+    /// Something that is on or off.
+    fn toggle(&self, to: &mut Parent, label: &str, action: Action, active: bool) {
+        let node = Node {
+            padding: UiRect::ZERO,
+            ..self.fitted(12.0)
+        };
+        let state = RetailControl::selected(active);
+        let mut made = widgets::checkbox(to, &self.style(12.0), node, label, state);
+        acts(&mut made, action);
     }
 
     fn panel(&self, width: f32) -> impl Bundle {
@@ -1105,15 +1146,13 @@ impl View<'_> {
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::all(self.px(10.0)),
                 row_gap: self.px(6.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                 overflow: Overflow::clip(),
+                // The edge of the art is a little outside of the panel.
+                overflow_clip_margin: OverflowClipMargin::border_box().with_margin(3.0),
                 ..default()
             },
-            BackgroundColor(ui_theme::CARD_BG),
-            ui_theme::card_gradient(),
-            BorderColor::all(ui_theme::BORDER_PANEL),
-            ui_theme::card_shadow(),
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(ui_theme::PANEL_BG),
         )
     }
 
@@ -1141,7 +1180,6 @@ impl View<'_> {
 
     fn text_box(&self, to: &mut Parent, typing: Typing, text: &str, hint: &str) {
         let on = self.state.typing == typing;
-        let (bg, border) = ui_theme::input_colors(on);
         let (id, list) = match typing {
             Typing::Rename => ("name", "outfit"),
             _ => ("search", "search"),
@@ -1153,32 +1191,40 @@ impl View<'_> {
             Node {
                 flex_grow: 1.0,
                 min_width: self.px(120.0),
-                padding: UiRect::axes(self.px(8.0), self.px(4.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                overflow: Overflow::clip(),
+                height: self.px(12.0 * CONTROL_HEIGHT),
+                padding: UiRect::horizontal(self.px(9.0)),
+                align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(bg),
-            BorderColor::all(border),
+            RetailPart::new(Part::TextInput, self.scale),
+            RetailControl::selected(on),
+            BackgroundColor(ui_theme::input_colors(on).0),
         ))
         .with_children(|b| {
-            if on {
-                self.text(b, format!("{text}|"), 12.0, ui_theme::TEXT_PRIMARY);
+            let (line, tone) = if on {
+                (format!("{text}|"), Color::WHITE)
             } else if text.is_empty() {
-                self.text(b, hint, 12.0, ui_theme::TEXT_MUTED);
+                (hint.to_string(), faint())
             } else {
-                self.text(b, text, 12.0, ui_theme::TEXT_PRIMARY);
-            }
+                (text.to_string(), Color::WHITE)
+            };
+            // The box itself does not cut anything off, because that would cut
+            // the glow around it.
+            b.spawn(Node {
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_child((self.words(line, 12.0, tone), TextLayout::no_wrap()));
         });
     }
 
     fn slots(&self, to: &mut Parent) {
         let active = self.outfits.active;
-        self.text(to, "OUTFIT", 13.0, ui_theme::TEXT_HEADER_CYAN);
-        to.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
+        self.heading(to, "OUTFIT");
         to.spawn(self.row(6.0)).with_children(|r| {
-            self.button_styled(r, "<", Action::Outfit(-1), ButtonKind::Ghost, true);
+            self.icon(r, "arrow_left", Action::Outfit(-1), true);
             if self.state.typing == Typing::Rename {
                 self.text_box(r, Typing::Rename, &self.state.rename, "");
             } else {
@@ -1188,30 +1234,23 @@ impl View<'_> {
                     overflow: Overflow::clip(),
                     ..default()
                 })
-                .with_children(|n| {
-                    self.text(
-                        n,
-                        outfit_name(self.outfits),
-                        14.0,
-                        ui_theme::TEXT_HEADER_GOLD,
-                    )
-                });
+                .with_children(|n| self.text(n, outfit_name(self.outfits), 14.0, HEADING));
             }
-            self.button_styled(r, ">", Action::Outfit(1), ButtonKind::Ghost, true);
+            self.icon(r, "arrow_right", Action::Outfit(1), true);
         });
-        to.spawn(self.row(6.0)).with_children(|r| {
-            self.button_styled(
-                r,
-                "Rename",
-                Action::Focus(Typing::Rename),
-                if self.state.typing == Typing::Rename {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                },
-                active != 0,
-            );
-            self.pill(r, "Show Gear", Action::ShowGear, active == 0);
+        to.spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            ..self.row(6.0)
+        })
+        .with_children(|r| {
+            let state = RetailControl {
+                selected: self.state.typing == Typing::Rename,
+                disabled: active == 0,
+                ..default()
+            };
+            let rename = Action::Focus(Typing::Rename);
+            self.button(r, "Rename", rename, Part::ButtonNotched, state, 12.0);
+            self.toggle(r, "Show Gear", Action::ShowGear, active == 0);
         });
         let look = self.outfits.shown_look();
         let colours = self.outfits.shown_colours();
@@ -1220,12 +1259,10 @@ impl View<'_> {
             let locked = look.as_ref().is_some_and(|l| l.locked[slot]);
             let gear = self.inventory.equipped[OUTFIT_TO_GEAR[slot] as usize - 1].as_ref();
             let (name, tone) = match (stamp, gear) {
-                (Some(s), _) if locked => {
-                    (format!("{} (not collected)", s.name), ui_theme::TEXT_DANGER)
-                }
-                (Some(s), _) => (s.name.clone(), ui_theme::TEXT_PRIMARY),
-                (None, Some(g)) => (format!("{} (gear)", g.name), ui_theme::TEXT_MUTED),
-                (None, None) => ("Empty".into(), ui_theme::TEXT_MUTED),
+                (Some(s), _) if locked => (format!("{} (not collected)", s.name), CANNOT_PAY),
+                (Some(s), _) => (s.name.clone(), TEXT),
+                (None, Some(g)) => (format!("{} (gear)", g.name), faint()),
+                (None, None) => ("Empty".into(), faint()),
             };
             let picked = self.state.slot == slot;
             let mut on_row = target(slot_id(slot), "slots").click("Choose slot");
@@ -1235,34 +1272,22 @@ impl View<'_> {
             if stamp.is_some() {
                 on_row = on_row.second("Clear style");
             }
-            let mut row_cmd = to.spawn((
-                Button,
-                Action::Slot(slot),
-                on_row,
-                Node {
-                    width: Val::Percent(100.0),
-                    padding: UiRect::axes(self.px(8.0), self.px(5.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                    align_items: AlignItems::Center,
-                    column_gap: self.px(6.0),
-                    ..default()
+            let node = Node {
+                width: Val::Percent(100.0),
+                // The arrow of a chosen row is at its left end.
+                padding: UiRect {
+                    left: self.px(22.0),
+                    right: self.px(8.0),
+                    top: self.px(4.0),
+                    bottom: self.px(4.0),
                 },
-                BackgroundColor(if picked {
-                    ui_theme::ROW_SELECTED_BG
-                } else {
-                    ui_theme::ROW_BG
-                }),
-                BorderColor::all(if picked {
-                    ui_theme::BORDER_GOLD
-                } else {
-                    ui_theme::BORDER_SUBTLE
-                }),
-            ));
-            if picked {
-                row_cmd.insert((ui_theme::selected_row_gradient(), ui_theme::gold_glow()));
-            }
-            row_cmd.with_children(|r| {
+                column_gap: self.px(6.0),
+                ..default()
+            };
+            let state = RetailControl::selected(picked);
+            let mut row = widgets::list_row(to, &self.style(14.0), node, Part::ListRow, "", state);
+            row.insert((Action::Slot(slot), on_row));
+            row.with_children(|r| {
                 r.spawn(Node {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
@@ -1271,100 +1296,108 @@ impl View<'_> {
                     ..default()
                 })
                 .with_children(|t| {
-                    self.text(t, SLOT_NAMES[slot], 11.0, ui_theme::TEXT_HEADER_CYAN);
-                    self.text(t, name, 12.0, tone);
+                    t.spawn((self.words(SLOT_NAMES[slot], 12.0, TEXT_BRIGHT), RetailLabel));
+                    self.text(t, name, 13.0, tone);
                 });
                 if slot < FIRST_WEAPON {
                     for tint in colours.tints[slot] {
                         if let Some(rgb) = tint_rgb(tint, self.styles) {
-                            self.swatch(r, rgb, 14.0);
+                            self.swatch(r, 16.0, BackgroundColor(colour(rgb)));
                         }
                     }
                 }
                 if stamp.is_some() {
-                    self.button_styled(r, "x", Action::ClearSlot(slot), ButtonKind::Danger, true);
+                    self.icon(r, "x", Action::ClearSlot(slot), true);
                 }
             });
         }
     }
 
-    fn swatch(&self, to: &mut Parent, rgb: [u8; 3], side: f32) {
+    /// A colour in the small frame that SWTOR puts around the colours of a dye.
+    fn swatch(&self, to: &mut Parent, side: f32, fill: impl Bundle) {
         to.spawn((
             Node {
                 width: self.px(side),
                 height: self.px(side),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(2.0),
+                padding: UiRect::all(self.px(2.5)),
                 flex_shrink: 0.0,
                 ..default()
             },
-            BackgroundColor(colour(rgb)),
-            BorderColor::all(ui_theme::BORDER_PANEL),
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(ui_theme::INPUT_BG),
+        ))
+        .with_child((
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+            fill,
         ));
     }
 
     fn preview(&self, to: &mut Parent) {
+        // The frame is a node of its own around the picture, so that nothing
+        // of it lies over the character.
         to.spawn((
-            Viewport,
             Node {
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 min_height: Val::Px(0.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                overflow: Overflow::clip(),
+                padding: UiRect::all(self.px(3.0)),
                 ..default()
             },
-            BackgroundColor(ui_theme::PANEL_BG),
-            ui_theme::tile_backdrop_gradient(),
-            BorderColor::all(ui_theme::BORDER_SUBTLE),
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(ui_theme::INPUT_BG),
         ))
-        .with_children(|v| {
-            if let Some(room) = self.room
-                && let Some(picture) = &room.picture
-            {
-                v.spawn((
-                    MaterialNode(picture.clone()),
+        .with_children(|frame| {
+            frame
+                .spawn((
+                    Viewport,
                     Node {
+                        width: Val::Percent(100.0),
                         height: Val::Percent(100.0),
-                        max_width: Val::Percent(100.0),
-                        aspect_ratio: Some(room.width as f32 / room.height.max(1) as f32),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        overflow: Overflow::clip(),
                         ..default()
                     },
-                ));
-            }
+                ))
+                .with_children(|v| {
+                    if let Some(room) = self.room
+                        && let Some(picture) = &room.picture
+                    {
+                        v.spawn((
+                            MaterialNode(picture.clone()),
+                            Node {
+                                height: Val::Percent(100.0),
+                                max_width: Val::Percent(100.0),
+                                aspect_ratio: Some(room.width as f32 / room.height.max(1) as f32),
+                                ..default()
+                            },
+                        ));
+                    }
+                });
         });
         let drawn = self.room.is_some_and(|r| r.weapon_drawn);
         to.spawn(Node {
             justify_content: JustifyContent::Center,
-            ..self.row(6.0)
+            ..self.row(12.0)
         })
         .with_children(|r| {
-            self.button_styled(r, "<", Action::Turn(-0.35), ButtonKind::Ghost, true);
-            self.pill(r, "Draw Weapon", Action::Weapon, drawn);
-            self.pill(
-                r,
-                "Hide Head Slot",
-                Action::Helmet,
-                self.inventory.hide_helmet,
-            );
-            self.button_styled(r, ">", Action::Turn(0.35), ButtonKind::Ghost, true);
+            self.icon(r, "spin_left", Action::Turn(-0.35), true);
+            self.toggle(r, "Draw Weapon", Action::Weapon, drawn);
+            let hidden = self.inventory.hide_helmet;
+            self.toggle(r, "Hide Head Slot", Action::Helmet, hidden);
+            self.icon(r, "spin_right", Action::Turn(0.35), true);
         });
     }
 
     /// `< 2 / 14 >`.
     fn pages(&self, to: &mut Parent, page: usize, len: usize, per: usize, turn: fn(i32) -> Action) {
         let last = len.saturating_sub(1) / per;
-        self.button_styled(to, "<", turn(-1), ButtonKind::Ghost, page > 0);
-        self.text(
-            to,
-            format!("{} / {}", page + 1, last + 1),
-            12.0,
-            ui_theme::TEXT_COUNT,
-        );
-        self.button_styled(to, ">", turn(1), ButtonKind::Ghost, page < last);
+        self.icon(to, "arrow_left", turn(-1), page > 0);
+        self.text(to, format!("{} / {}", page + 1, last + 1), 12.0, TEXT);
+        self.icon(to, "arrow_right", turn(1), page < last);
     }
 
     fn looks(&self, to: &mut Parent) {
@@ -1374,24 +1407,16 @@ impl View<'_> {
             ..self.row(8.0)
         })
         .with_children(|r| {
-            self.text(
-                r,
-                format!("{} STYLES", SLOT_NAMES[s.slot].to_uppercase()),
-                13.0,
-                ui_theme::TEXT_HEADER_CYAN,
-            );
+            let title = format!("{} STYLES", SLOT_NAMES[s.slot].to_uppercase());
+            widgets::label(r, &self.style(14.0), Node::default(), &title, Color::WHITE)
+                .insert(LetterSpacing::Px(2.0 * self.scale));
             let (has, of) = s.counts;
-            self.text(
-                r,
-                format!("Collected {has} of {of}"),
-                12.0,
-                ui_theme::TEXT_HEADER_GOLD,
-            );
+            self.text(r, format!("Collected {has} of {of}"), 12.0, HEADING);
         });
-        to.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
+        self.line(to, Part::Divider);
         to.spawn(self.row(6.0)).with_children(|r| {
             self.text_box(r, Typing::Search, &s.search, "Search by name");
-            self.pill(r, "Collected Only", Action::CollectedOnly, s.collected_only);
+            self.toggle(r, "Collected Only", Action::CollectedOnly, s.collected_only);
             self.pages(
                 r,
                 s.style_page,
@@ -1400,14 +1425,14 @@ impl View<'_> {
                 Action::StylePage,
             );
         });
-        to.spawn(self.row(6.0)).with_children(|r| {
+        to.spawn(self.row(4.0)).with_children(|r| {
             for (label, origin) in [
                 ("All", None),
                 ("Loot", Some(Origin::Loot)),
                 ("Cartel Market", Some(Origin::Cartel)),
                 ("NPC", Some(Origin::Npc)),
             ] {
-                self.pill(r, label, Action::From(origin), s.origin == origin);
+                self.tab(r, label, Action::From(origin), s.origin == origin);
             }
         });
         let shown = self.outfits.shown_stamps().and_then(|l| l[s.slot].clone());
@@ -1443,6 +1468,8 @@ impl View<'_> {
                 column_gap: self.px(6.0),
                 row_gap: self.px(6.0),
                 overflow: Overflow::clip(),
+                // Room for the glow of a tile at the edge.
+                overflow_clip_margin: OverflowClipMargin::border_box().with_margin(6.0),
                 ..default()
             },
         ))
@@ -1467,64 +1494,73 @@ impl View<'_> {
                     grid_column: GridPlacement::span(STYLE_COLUMNS as u16),
                     ..default()
                 })
-                .with_children(|n| self.text(n, line, 13.0, ui_theme::TEXT_MUTED));
+                .with_children(|n| self.text(n, line, 13.0, TEXT));
                 return;
             }
+            // The tiles get their size from the grid. Their art needs to know
+            // about how large they are for the width of its rim.
+            let size = self.scale * TILE / Part::SlotEmpty.natural_size().x;
+            let style_of_tile = retail_ui::Style::new(size, None, None);
             for (i, style, source) in self.page() {
                 let has = self.all || self.collection.has(style);
                 let on = shown_key == Some(style.key.as_str());
                 let fade = if has { 1.0 } else { 0.3 };
-                let mut tile_cmd = grid.spawn((
-                    Button,
+                let node = Node {
+                    aspect_ratio: Some(1.0),
+                    height: Val::Percent(100.0),
+                    max_width: Val::Percent(100.0),
+                    min_width: Val::Px(0.0),
+                    min_height: Val::Px(0.0),
+                    ..default()
+                };
+                let slot = widgets::Slot {
+                    quick: false,
+                    filled: true,
+                    quality: Some(Quality::from_number(source.quality)),
+                };
+                let state = RetailControl::selected(on);
+                let mut tile = widgets::slot(grid, &style_of_tile, node, slot, state);
+                tile.insert((
                     Action::Style(i),
                     target(TargetId::of("style", &style.key), "styles").click("Wear"),
-                    Node {
-                        aspect_ratio: Some(1.0),
-                        height: Val::Percent(100.0),
-                        max_width: Val::Percent(100.0),
-                        min_width: Val::Px(0.0),
-                        min_height: Val::Px(0.0),
-                        border: UiRect::all(Val::Px(if on { 2.0 } else { 1.5 })),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                ));
+                // The slot's rim and its glow lie over what is in here.
+                tile.with_children(|tile| {
+                    tile.spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
                         overflow: Overflow::clip(),
                         ..default()
-                    },
-                    BackgroundColor(ui_theme::CARD_BG),
-                    ui_theme::tile_backdrop_gradient(),
-                    BorderColor::all(if on {
-                        ui_theme::BORDER_GOLD
-                    } else {
-                        quality_colour(source.quality).with_alpha(fade)
-                    }),
-                ));
-                if on {
-                    tile_cmd.insert(ui_theme::gold_glow());
-                }
-                tile_cmd.with_children(|tile| {
-                    if let Some(Some(image)) = s.icons.get(&source.icon) {
-                        tile.spawn((
-                            Node {
+                    })
+                    .with_children(|inside| {
+                        if let Some(Some(image)) = s.icons.get(&source.icon) {
+                            inside.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(0.0),
+                                    top: Val::Px(0.0),
+                                    width: Val::Percent(100.0),
+                                    height: Val::Percent(100.0),
+                                    ..default()
+                                },
+                                ImageNode::new(image.clone())
+                                    .with_color(Color::WHITE.with_alpha(fade)),
+                            ));
+                        }
+                        inside
+                            .spawn(Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(0.0),
                                 top: Val::Px(0.0),
                                 width: Val::Percent(100.0),
-                                height: Val::Percent(100.0),
+                                padding: UiRect::axes(self.px(5.0), self.px(4.0)),
+                                overflow: Overflow::clip(),
                                 ..default()
-                            },
-                            ImageNode::new(image.clone()).with_color(Color::WHITE.with_alpha(fade)),
-                        ));
-                    }
-                    tile.spawn((Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(0.0),
-                        top: Val::Px(0.0),
-                        width: Val::Percent(100.0),
-                        padding: UiRect::axes(self.px(5.0), self.px(3.0)),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },))
-                        .with_children(|hdr| {
-                            hdr.spawn((
+                            })
+                            .with_child((
                                 Text::new(source.name.to_uppercase()),
                                 ui_theme::text_font(self.font.as_ref(), 9.5 * self.scale),
                                 TextLayout::justify(Justify::Left),
@@ -1533,6 +1569,7 @@ impl View<'_> {
                                     offset: Vec2::new(1.0, 1.0),
                                     color: Color::srgba(0.0, 0.0, 0.0, 0.95),
                                 },
+                                // It keeps the name readable on a bright icon.
                                 BoxShadow::new(
                                     Color::srgba(0.0, 0.0, 0.0, 0.45),
                                     Val::Px(0.0),
@@ -1541,22 +1578,17 @@ impl View<'_> {
                                     Val::Px(8.0),
                                 ),
                             ));
-                        });
+                    });
                 });
             }
         });
     }
 
     fn colours(&self, to: &mut Parent) {
-        to.spawn(ui_theme::divider_node());
+        self.line(to, Part::DividerFade);
         let s = self.state;
         if s.slot >= FIRST_WEAPON {
-            self.text(
-                to,
-                "Weapons keep their own colors.",
-                12.0,
-                ui_theme::TEXT_MUTED,
-            );
+            self.text(to, "Weapons keep their own colors.", 12.0, TEXT);
             return;
         }
         let colours = self.outfits.shown_colours();
@@ -1564,20 +1596,17 @@ impl View<'_> {
         let hues = self.styles.map_or(&[][..], |s| &s.hues);
         to.spawn(self.row(6.0)).with_children(|r| {
             for (half, label) in ["Primary", "Secondary"].into_iter().enumerate() {
-                self.pill(r, label, Action::Half(half), s.half == half);
+                self.tab(r, label, Action::Half(half), s.half == half);
             }
-            self.button_styled(
+            self.button(
                 r,
                 "Original",
                 Action::Original,
-                if tint == Tint::Original {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Secondary
-                },
-                true,
+                Part::ButtonNotched,
+                RetailControl::selected(tint == Tint::Original),
+                12.0,
             );
-            self.pill(r, "Match Chest", Action::MatchChest, colours.match_chest);
+            self.toggle(r, "Match Chest", Action::MatchChest, colours.match_chest);
             self.pages(r, s.hue_page, hues.len(), HUES_PER_PAGE, Action::HuePage);
         });
         to.spawn(Node {
@@ -1597,40 +1626,33 @@ impl View<'_> {
             {
                 let on = tint == Tint::Palette(hue.id);
                 grid.spawn((
-                    Button,
+                    colour_button(HUE * self.scale, on),
                     Action::Hue(hue.id),
                     target(TargetId::of("hue", hue.id), "hues").click("Use color"),
                     Node {
-                        height: self.px(19.0),
-                        border: UiRect::all(Val::Px(if on { 2.0 } else { 1.0 })),
-                        border_radius: ui_theme::radius(2.0),
+                        height: self.px(HUE),
+                        padding: UiRect::all(self.px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(colour(hue.rgb)),
-                    BorderColor::all(if on {
-                        ui_theme::BORDER_GOLD
-                    } else {
-                        ui_theme::BORDER_SUBTLE
-                    }),
-                ));
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            border_radius: BorderRadius::all(self.px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(colour(hue.rgb)),
+                    ));
+                    if on {
+                        b.spawn(picked_glow(HUE * self.scale));
+                    }
+                });
             }
         });
         let rgb = hsv_to_rgb(s.mix);
-        to.spawn(self.row(8.0)).with_children(|r| {
-            r.spawn((
-                MixSwatch,
-                Node {
-                    width: self.px(46.0),
-                    height: self.px(46.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                BackgroundColor(colour(rgb)),
-                BorderColor::all(ui_theme::BORDER_PANEL),
-                ui_theme::card_shadow(),
-            ));
+        to.spawn(self.row(10.0)).with_children(|r| {
+            self.swatch(r, 46.0, (MixSwatch, BackgroundColor(colour(rgb))));
             r.spawn(Node {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
@@ -1649,7 +1671,7 @@ impl View<'_> {
                 ..default()
             })
             .with_children(|c| {
-                c.spawn((MixText, self.words(hex(rgb), 13.0, ui_theme::TEXT_PRIMARY)));
+                c.spawn((MixText, self.words(hex(rgb), 14.0, VALUE)));
                 let line = match tint {
                     Tint::Original => "Original color".to_string(),
                     Tint::Custom(_) => "Custom color".to_string(),
@@ -1659,13 +1681,16 @@ impl View<'_> {
                         .map(|h| hue_name(&h.name))
                         .unwrap_or_default(),
                 };
-                self.text(c, line, 11.0, ui_theme::TEXT_HEADER_CYAN);
+                self.text(c, line, 12.0, TEXT);
             });
         });
     }
 
+    /// A slider with SWTOR's rim and knob. SWTOR has no track that shows
+    /// colours, so these are blocks of our own inside the rim.
     fn slider(&self, to: &mut Parent, which: usize) {
         const STEPS: usize = 24;
+        const TALL: f32 = 18.0;
         let label = ["Hue", "Saturation", "Brightness"][which];
         let mix = self.state.mix;
         let mut part = target(mix_id(which), "mix").adjust(Axis::Across);
@@ -1673,56 +1698,70 @@ impl View<'_> {
             // The footer's buttons are too far to the side for the search.
             part = part.neighbour(Dir::Down, Neighbour::To("discard".into()));
         }
-        to.spawn(self.row(6.0)).with_children(|r| {
+        to.spawn(self.row(8.0)).with_children(|r| {
             r.spawn(Node {
                 width: self.px(66.0),
                 flex_shrink: 0.0,
                 ..default()
             })
-            .with_children(|l| self.text(l, label, 10.5, ui_theme::TEXT_COUNT));
+            .with_children(|l| self.text(l, label, 11.0, TEXT));
             r.spawn((
                 Interaction::default(),
                 Slider(which),
                 part,
                 Node {
                     flex_grow: 1.0,
-                    height: self.px(12.0),
-                    border_radius: ui_theme::radius(2.0),
+                    height: self.px(TALL),
                     ..default()
                 },
+                RetailPart::new(Part::SliderTrack, self.scale),
+                RetailControl::default(),
+                BackgroundColor(ui_theme::INPUT_BG),
             ))
             .with_children(|track| {
-                for step in 0..STEPS {
-                    let at = (step as f32 + 0.5) / STEPS as f32;
-                    let shade = match which {
-                        0 => [at, 1.0, 1.0],
-                        1 => [mix[0], at, mix[2].max(0.4)],
-                        _ => [mix[0], mix[1], at],
-                    };
-                    track.spawn((
-                        Node {
-                            flex_grow: 1.0,
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                        BackgroundColor(colour(hsv_to_rgb(shade))),
-                    ));
-                }
+                track
+                    .spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: self.px(4.0),
+                        right: self.px(4.0),
+                        top: self.px(4.0),
+                        bottom: self.px(4.0),
+                        ..default()
+                    })
+                    .with_children(|blocks| {
+                        for step in 0..STEPS {
+                            let at = (step as f32 + 0.5) / STEPS as f32;
+                            let shade = match which {
+                                0 => [at, 1.0, 1.0],
+                                1 => [mix[0], at, mix[2].max(0.4)],
+                                _ => [mix[0], mix[1], at],
+                            };
+                            blocks.spawn((
+                                Node {
+                                    flex_grow: 1.0,
+                                    height: Val::Percent(100.0),
+                                    ..default()
+                                },
+                                BackgroundColor(colour(hsv_to_rgb(shade))),
+                            ));
+                        }
+                    });
+                let knob = Part::SliderKnob.natural_size();
                 track.spawn((
                     Mark(which),
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Percent(mix[which] * 100.0),
-                        top: self.px(-2.0),
-                        width: self.px(4.0),
-                        height: self.px(16.0),
-                        margin: UiRect::left(self.px(-2.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(1.0),
+                        top: self.px((TALL - knob.y) * 0.5),
+                        width: self.px(knob.x),
+                        height: self.px(knob.y),
+                        margin: UiRect::left(self.px(-knob.x * 0.5)),
                         ..default()
                     },
-                    BackgroundColor(Color::WHITE),
-                    BorderColor::all(Color::BLACK),
+                    RetailPart::new(Part::SliderKnob, self.scale),
+                    RetailControl::default(),
+                    RetailFollows,
+                    BackgroundColor(VALUE),
                 ));
             });
         });
@@ -1735,62 +1774,107 @@ impl View<'_> {
         let (line, tone) = if locked {
             (
                 "A style you are previewing is not collected.".into(),
-                ui_theme::TEXT_DANGER,
+                CANNOT_PAY,
             )
         } else if !changed {
             (
                 "Colors are free. Each changed style costs credits.".into(),
-                ui_theme::TEXT_MUTED,
+                TEXT,
             )
         } else {
             let cost = crate::taxi::credits_text(self.cost);
-            (
-                format!("Cost: {cost}"),
-                if poor {
-                    ui_theme::TEXT_DANGER
-                } else {
-                    ui_theme::TEXT_HEADER_GOLD
-                },
-            )
+            let tone = if poor { CANNOT_PAY } else { MONEY };
+            (format!("Cost: {cost}"), tone)
         };
-        root.spawn(ui_theme::divider_node());
         root.spawn((
             Node {
-                padding: UiRect::axes(self.px(14.0), self.px(8.0)),
+                margin: UiRect {
+                    left: self.px(8.0),
+                    right: self.px(8.0),
+                    bottom: self.px(8.0),
+                    ..default()
+                },
+                padding: UiRect::axes(self.px(14.0), self.px(5.0)),
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
                 flex_shrink: 0.0,
                 ..default()
             },
-            BackgroundColor(ui_theme::CARD_FOOTER_BG),
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(ui_theme::PANEL_BG),
         ))
         .with_children(|foot| {
             let credits = crate::taxi::credits_text(self.credits);
-            self.text(
-                foot,
-                format!("You have {credits}"),
-                13.0,
-                ui_theme::TEXT_HEADER_GOLD,
-            );
-            foot.spawn(self.row(8.0)).with_children(|r| {
-                self.text(r, line, 13.0, tone);
-                self.button_styled(
+            self.text(foot, format!("You have {credits}"), 14.0, MONEY);
+            foot.spawn(self.row(10.0)).with_children(|r| {
+                self.text(r, line, 14.0, tone);
+                self.button(
                     r,
                     "Discard",
                     Action::Discard,
-                    ButtonKind::Secondary,
-                    changed,
+                    Part::ButtonNotched,
+                    RetailControl::disabled(!changed),
+                    14.0,
                 );
-                self.button_styled(
+                self.button(
                     r,
                     "Apply",
                     Action::Apply,
-                    ButtonKind::Primary,
-                    changed && !locked && !poor,
+                    Part::ButtonGold,
+                    RetailControl::disabled(!changed || locked || poor),
+                    14.0,
                 );
             });
         });
     }
+}
+
+/// What a button or a pill does, and its place for the gamepad.
+fn acts(made: &mut EntityCommands, action: Action) {
+    made.insert(action);
+    if let Some(target) = button_target(action) {
+        made.insert(target);
+    }
+}
+
+/// A disabled control that is told where the pointer is becomes no `Button`,
+/// and so has no rollover sound.
+fn silent(state: RetailControl) -> RetailControl {
+    let pointer = state.disabled.then_some(PointerState::Up);
+    RetailControl { pointer, ..state }
+}
+
+/// A text that matters less.
+fn faint() -> Color {
+    TEXT.with_alpha(0.6)
+}
+
+/// The rim of SWTOR's small square button for a colour that can be picked.
+/// `side` is the button's height in logical pixels. The colour goes inside.
+pub(super) fn colour_button(side: f32, on: bool) -> impl Bundle {
+    (
+        Button,
+        RetailPart::new(Part::ButtonIcon, side / Part::ButtonIcon.natural_size().y),
+        RetailControl::selected(on),
+        BackgroundColor(ui_theme::INPUT_BG),
+    )
+}
+
+/// The gold glow of a picked slot, over a button whose height is `side`
+/// logical pixels. It is the button's last child.
+pub(super) fn picked_glow(side: f32) -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            top: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            ..default()
+        },
+        RetailPart::new(Part::SlotSelected, side / Part::SlotEmpty.natural_size().y),
+        RetailControl::selected(true),
+    )
 }
 
 #[cfg(test)]
@@ -1902,10 +1986,21 @@ mod tests {
         assert_eq!(slot_beside(8, 1), None);
     }
 
-    #[test]
-    fn the_dpad_reaches_every_part_of_the_window() {
-        use super::super::window_frame::pad_tests::{assert_all_reached, laid_out};
+    /// The pages to lay out: the chest with its colours, on the middle page of
+    /// both lists where there is one. A weapon has no colours.
+    const SHOWN: [(usize, usize, Typing); 4] = [
+        (6, 0, Typing::Nothing),
+        (6, 1, Typing::Rename),
+        (6, 2, Typing::Search),
+        (7, 0, Typing::Nothing),
+    ];
 
+    /// Hands `then` the window with 45 looks and 90 hues.
+    fn with_view<T>(
+        scale: f32,
+        (slot, page, typing): (usize, usize, Typing),
+        then: impl FnOnce(&View) -> T,
+    ) -> T {
         let mut text = "left_out\t0\n".to_string();
         for n in 1..=45 {
             text +=
@@ -1938,53 +2033,110 @@ mod tests {
         );
         let inventory = PlayerInventory::default();
         let collection = Collection::default();
-        // The chest with its colours, on the middle page of both lists where
-        // there is one. A weapon has no colours.
-        for (slot, page, typing) in [
-            (6, 0, Typing::Nothing),
-            (6, 1, Typing::Rename),
-            (6, 2, Typing::Search),
-            (7, 0, Typing::Nothing),
-        ] {
-            let want = Listed { slot, ..default() };
-            let (list, counts) = listed(&styles, &want, |_| true);
-            let state = WardrobeState {
-                slot,
-                style_page: page,
-                hue_page: page.min(1),
-                typing,
-                list,
-                counts,
-                listed: Some(want),
+        let want = Listed { slot, ..default() };
+        let (list, counts) = listed(&styles, &want, |_| true);
+        let state = WardrobeState {
+            slot,
+            style_page: page,
+            hue_page: page.min(1),
+            typing,
+            list,
+            counts,
+            listed: Some(want),
+            ..default()
+        };
+        let view = View {
+            state: &state,
+            styles: Some(&styles),
+            collection: &collection,
+            outfits: &outfits,
+            inventory: &inventory,
+            credits: 1_000_000,
+            cost: 0,
+            all: true,
+            room: None,
+            scale,
+            font: None,
+        };
+        then(&view)
+    }
+
+    fn spawn(commands: &mut Commands, view: &View) {
+        commands
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip(),
                 ..default()
-            };
-            let view = View {
-                state: &state,
-                styles: Some(&styles),
-                collection: &collection,
-                outfits: &outfits,
-                inventory: &inventory,
-                credits: 1_000_000,
-                cost: 0,
-                all: true,
-                room: None,
-                scale: 1.0,
-                font: None,
-            };
-            let parts = laid_out(UVec2::new(1300, 740), |commands| {
-                commands
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|root| view.draw(root));
-            });
+            })
+            .with_children(|root| view.draw(root));
+    }
+
+    #[test]
+    fn the_dpad_reaches_every_part_of_the_window() {
+        use super::super::window_frame::pad_tests::{assert_all_reached, laid_out};
+
+        for shown in SHOWN {
+            let (slot, page, _) = shown;
+            let size = UVec2::new(1300, 740);
+            let parts = with_view(1.0, shown, |view| laid_out(size, |c| spawn(c, view)));
             let name = format!("slot {slot}, page {page}");
             let start = assert_all_reached(&name, WARDROBE_ID, &parts);
             assert_eq!(start, Some(slot_id(slot)), "{name}");
+        }
+    }
+
+    /// On every screen all parts are inside the window, none covers another,
+    /// and none lies over the character.
+    #[test]
+    fn the_window_fits_every_screen() {
+        use super::super::docks;
+        use super::super::window_frame::pad_tests::drawn;
+
+        for (wide, tall) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let stage = Vec2::new(wide as f32, tall as f32);
+            let (frame, _) = docks::panel_frame_size(WARDROBE_ID, SHELL_SIZE, stage, 1.0.into());
+            let [left, top, right, bottom] = docks::insets(WARDROBE_ID);
+            let size = (frame - Vec2::new(left + right, top + bottom)).as_uvec2();
+            for shown in SHOWN {
+                let scale = scale_for(size.as_vec2());
+                let mut app = with_view(scale, shown, |view| drawn(size, |c| spawn(c, view)));
+                let world = app.world_mut();
+                let rect = |node: &ComputedNode, at: &UiGlobalTransform| {
+                    Rect::from_center_size(at.translation, node.size())
+                };
+                let mut all: Vec<(String, Rect)> = world
+                    .query::<(&MenuTarget, &ComputedNode, &UiGlobalTransform)>()
+                    .iter(world)
+                    .map(|(target, node, at)| (format!("{:?}", target.key.id), rect(node, at)))
+                    .collect();
+                let (node, at) = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Viewport>>()
+                    .single(world)
+                    .unwrap();
+                let preview = rect(node, at);
+                assert!(
+                    preview.height() > size.y as f32 * 0.6,
+                    "{preview:?} in {size}"
+                );
+                all.push(("the character".into(), preview));
+                let window = Rect::from_corners(Vec2::ZERO, size.as_vec2()).inflate(1.0);
+                for (n, (name, first)) in all.iter().enumerate() {
+                    let inside = window.contains(first.min) && window.contains(first.max);
+                    assert!(
+                        inside,
+                        "{name} is outside of {size} at {shown:?}: {first:?}"
+                    );
+                    for (other, second) in &all[n + 1..] {
+                        let both = first.intersect(*second).size();
+                        assert!(
+                            both.min_element() < 1.0,
+                            "{name} covers {other} in {size} at {shown:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
