@@ -7,7 +7,7 @@
 //! keeps the plain colours that the window gave it. Its place and its size are
 //! the same in both cases.
 //!
-//! [`widgets`] spawns whole controls, such as buttons and sliders.
+//! [`widgets`] spawns whole controls, such as buttons and checkboxes.
 
 mod dress;
 mod parts;
@@ -22,13 +22,11 @@ use bevy::ui::UiSystems;
 use bevy::window::RequestRedraw;
 
 pub(crate) use dress::{
-    ControlSound, RetailControl, RetailFollows, RetailLabel, RetailPart, RetailPiece, RetailScroll,
-    RetailSlider,
+    RetailControl, RetailFollows, RetailLabel, RetailPart, RetailPiece, RetailScroll,
 };
 pub(crate) use parts::{
-    CAN_PAY, CANNOT_PAY, DISABLED, DISABLED_ROW, GLYPHS, HEADING, Header, Look, MONEY, Part,
-    PointerState, Quality, SIZE_BODY, SIZE_HEADING, SIZE_SMALL, SIZE_TITLE, TEXT, TEXT_BRIGHT,
-    TITLE_BLUE, VALUE, quality_colour,
+    CAN_PAY, CANNOT_PAY, DISABLED, HEADING, Look, MONEY, Part, PointerState, Quality, SIZE_BODY,
+    SIZE_HEADING, SIZE_SMALL, SIZE_TITLE, TEXT, TEXT_BRIGHT, TITLE_BLUE, VALUE, quality_colour,
 };
 pub(crate) use sheet::RetailSheets;
 pub(crate) use widgets::Style;

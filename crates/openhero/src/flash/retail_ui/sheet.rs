@@ -479,6 +479,7 @@ impl RetailSheets {
     }
 
     /// Whether every sheet that was asked for is there or could not be read.
+    #[cfg(test)]
     pub(crate) fn settled(&self) -> bool {
         self.groups.iter().all(|group| {
             matches!(group.work, Work::Nothing)

@@ -207,12 +207,6 @@ impl Quality {
             Self::Moddable => "moddable",
         }
     }
-
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|quality| quality.name().eq_ignore_ascii_case(name))
-    }
 }
 
 /// What the pointer does with a control.

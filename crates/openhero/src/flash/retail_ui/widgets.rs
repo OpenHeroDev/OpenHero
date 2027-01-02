@@ -15,7 +15,6 @@ use super::super::kit::Paint;
 use super::super::ui_theme::{self, ButtonKind};
 use super::dress::{
     RetailControl, RetailFollows, RetailGlow, RetailLabel, RetailPart, RetailPiece, RetailScroll,
-    RetailSlider,
 };
 use super::parts::{
     GLOW_TAB_SELECTED, HEADING, Look, Part, Quality, SIZE_BODY, SIZE_HEADING, SIZE_SMALL,
@@ -166,18 +165,6 @@ pub(crate) fn icon_button<'a>(
     made
 }
 
-/// The close button of a window. `part` is [`Part::FrameClose`] or
-/// [`Part::FrameCloseOld`].
-pub(crate) fn close_button<'a>(
-    to: &'a mut Parent,
-    style: &Style,
-    node: Node,
-    part: Part,
-    state: RetailControl,
-) -> EntityCommands<'a> {
-    control(to, style, node, part, ui_theme::PILL_BG, state)
-}
-
 /// A tab. `part` is one of the `Tab` parts.
 pub(crate) fn tab<'a>(
     to: &'a mut Parent,
@@ -204,7 +191,6 @@ pub(crate) fn tab<'a>(
             style.part(Part::TabBottomLight),
             RetailControl {
                 pointer: Some(state.face(None).pointer),
-                sound: Default::default(),
                 ..state.clone()
             },
             RetailFollows,
@@ -321,10 +307,7 @@ fn choice<'a>(
             style.natural(part),
             style.part(part),
             BackgroundColor(fallback),
-            RetailControl {
-                sound: Default::default(),
-                ..follower
-            },
+            RetailControl { ..follower },
             RetailFollows,
             RetailPiece::Box,
         ));
@@ -362,78 +345,6 @@ pub(crate) fn radio<'a>(
     state: RetailControl,
 ) -> EntityCommands<'a> {
     choice(to, style, node, Part::Radio, text, state)
-}
-
-/// A slider with an arrow at each end. `value` is from 0 to 1. The arrows are
-/// buttons of their own, and the track has an `Interaction` for dragging. Look
-/// for their [`RetailPiece`]. Change the [`RetailSlider`] to move the knob.
-pub(crate) fn slider<'a>(
-    to: &'a mut Parent,
-    style: &Style,
-    node: Node,
-    value: f32,
-    state: RetailControl,
-) -> EntityCommands<'a> {
-    let piece_state = RetailControl {
-        disabled: state.disabled,
-        ..default()
-    };
-    let arrow = |part: Part, piece: RetailPiece| {
-        (
-            style.natural(part),
-            style.part(part),
-            BackgroundColor(ui_theme::PILL_BG),
-            piece_state.clone(),
-            Button,
-            piece,
-        )
-    };
-    let knob_size = Part::SliderKnob.natural_size() * style.scale;
-    let mut made = to.spawn((across(node), RetailSlider(value)));
-    made.with_children(|row| {
-        row.spawn(arrow(Part::SliderLeft, RetailPiece::Left));
-        row.spawn((
-            Node {
-                flex_grow: 1.0,
-                height: style.px(Part::SliderTrack.natural_size().y),
-                margin: UiRect::horizontal(style.px(2.0)),
-                // The knob's middle moves between the ends of the track.
-                padding: UiRect::horizontal(style.px(7.0)),
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            style.part(Part::SliderTrack),
-            BackgroundColor(ui_theme::INPUT_BG),
-            state.clone(),
-            Interaction::None,
-            RetailPiece::Track,
-        ))
-        .with_children(|track| {
-            track
-                .spawn(Node {
-                    flex_grow: 1.0,
-                    height: Val::Px(knob_size.y),
-                    ..default()
-                })
-                .with_child((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Percent(value.clamp(0.0, 1.0) * 100.0),
-                        margin: UiRect::left(Val::Px(-knob_size.x * 0.5)),
-                        width: Val::Px(knob_size.x),
-                        height: Val::Px(knob_size.y),
-                        ..default()
-                    },
-                    style.part(Part::SliderKnob),
-                    BackgroundColor(VALUE),
-                    piece_state.clone(),
-                    Interaction::None,
-                    RetailPiece::Knob,
-                ));
-        });
-        row.spawn(arrow(Part::SliderRight, RetailPiece::Right));
-    });
-    made
 }
 
 /// The closed box of a dropdown with the chosen text. The arrow is part of the
@@ -680,7 +591,6 @@ pub(crate) fn slot<'a>(
     };
     let follower = RetailControl {
         pointer: Some(state.face(None).pointer),
-        sound: Default::default(),
         ..state.clone()
     };
     let over = move |part: Part, look: Look, layer: i32| {
@@ -709,15 +619,6 @@ pub(crate) fn slot<'a>(
         inside.spawn(over(Part::SlotSelected, Look::Normal, 3));
     });
     made
-}
-
-/// The box of a tooltip. Spawn its lines as children.
-pub(crate) fn tooltip<'a>(to: &'a mut Parent, style: &Style, node: Node) -> EntityCommands<'a> {
-    to.spawn((
-        node,
-        style.part(Part::Tooltip),
-        BackgroundColor(ui_theme::INPUT_BG),
-    ))
 }
 
 /// A progress bar. `value` is from 0 to 1. The full part is the child with

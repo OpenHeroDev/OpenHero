@@ -157,7 +157,7 @@ Both use the same checkboxes, radio buttons, sliders, dropdowns, text boxes, slo
 
 1. Use the functions in `widgets.rs`. They take a node from the caller, so the window decides the place and the size.
 2. Put the window's own markers and its `MenuTarget` on the node that the function returns.
-3. Change `RetailControl`, `RetailSlider` or `RetailScroll` to change what a control shows, and only when the value differs. Do not write background or border colours to a node with a `RetailPart`, because the systems remove them.
+3. Change `RetailControl` or `RetailScroll` to change what a control shows, and only when the value differs. Do not write background or border colours to a node with a `RetailPart`, because the systems remove them.
 4. The picture is the first child of its node. Code that looks for a child has to use a marker.
 5. Do not clip a control itself, or its glow is cut off. Clip the list around it.
 6. A window that finds out itself what the mouse is over sets `RetailControl::pointer`. All others leave it empty.

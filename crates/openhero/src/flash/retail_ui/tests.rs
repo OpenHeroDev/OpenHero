@@ -144,25 +144,8 @@ fn board(commands: &mut Commands, style: &Style) {
         }
         for state in states() {
             ui::icon_button(to, style, sized(29.0, 29.0), "search", state.clone());
-            ui::close_button(
-                to,
-                style,
-                sized(27.0, 27.0),
-                Part::FrameClose,
-                state.clone(),
-            );
-            ui::close_button(
-                to,
-                style,
-                sized(26.0, 25.0),
-                Part::FrameCloseOld,
-                state.clone(),
-            );
             ui::checkbox(to, style, sized(90.0, 24.0), "Check", state.clone());
             ui::radio(to, style, sized(90.0, 24.0), "Radio", state.clone());
-        }
-        for state in states() {
-            ui::slider(to, style, sized(220.0, 26.0), 0.4, state);
         }
         for state in states() {
             ui::dropdown(to, style, sized(200.0, 28.0), "Choice", state.clone());
@@ -227,7 +210,6 @@ fn board(commands: &mut Commands, style: &Style) {
                 ui::slot(to, style, sized(50.0, 50.0), slot, state.clone());
             }
         }
-        ui::tooltip(to, style, sized(160.0, 60.0));
         ui::progress_bar(to, style, sized(200.0, 12.0), 0.6);
         ui::label(to, style, Node::default(), "Label", TEXT);
         ui::small_label(to, style, Node::default(), "Small", TEXT);

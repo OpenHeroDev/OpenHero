@@ -37,18 +37,6 @@ impl RetailPart {
     }
 }
 
-/// The sounds of a control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ControlSound {
-    /// For windows that play their own sounds.
-    #[default]
-    None,
-    Button,
-    SmallButton,
-    Tab,
-    Dropdown,
-}
-
 /// A control that changes with the pointer.
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub(crate) struct RetailControl {
@@ -57,7 +45,6 @@ pub(crate) struct RetailControl {
     /// Set by windows that find out themselves what the pointer is over.
     /// Otherwise the node's `Interaction` decides.
     pub(crate) pointer: Option<PointerState>,
-    pub(crate) sound: ControlSound,
 }
 
 impl RetailControl {
@@ -73,11 +60,6 @@ impl RetailControl {
             disabled,
             ..Default::default()
         }
-    }
-
-    pub(crate) fn with_sound(mut self, sound: ControlSound) -> Self {
-        self.sound = sound;
-        self
     }
 
     pub(super) fn face(&self, interaction: Option<&Interaction>) -> Face {
@@ -121,19 +103,11 @@ pub(crate) enum RetailPiece {
     Text,
     /// The box of a checkbox or a radio button.
     Box,
-    /// The track of a slider.
-    Track,
-    /// The knob of a slider or the thumb of a scroll bar.
+    /// The thumb of a scroll bar.
     Knob,
-    Left,
-    Right,
     /// The full part of a progress bar.
     Fill,
 }
-
-/// The value of a slider from 0 to 1. A change moves its knob.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RetailSlider(pub(crate) f32);
 
 /// The place of a scroll bar's thumb. A change moves it.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -253,16 +227,14 @@ pub(super) fn follow(
                     selected: face.selected,
                     disabled: face.disabled,
                     pointer: Some(face.pointer),
-                    sound: ControlSound::None,
                 });
             }
         }
     }
 }
 
-/// Move the knobs of sliders and the thumbs of scroll bars.
+/// Move the thumbs of scroll bars.
 pub(super) fn place_knobs(
-    sliders: Query<(Entity, &RetailSlider), Changed<RetailSlider>>,
     scrolls: Query<(Entity, &RetailScroll), Changed<RetailScroll>>,
     children: Query<&Children>,
     mut pieces: Query<(&RetailPiece, &mut Node)>,
@@ -274,10 +246,6 @@ pub(super) fn place_knobs(
             }
         }
     };
-    for (owner, slider) in &sliders {
-        let left = Val::Percent(slider.0.clamp(0.0, 1.0) * 100.0);
-        knob(owner, &|node| node.left = left);
-    }
     for (owner, scroll) in &scrolls {
         let (top, height) = scroll.thumb();
         knob(owner, &|node| {
@@ -336,28 +304,6 @@ fn picture(sheet: &Sheet, cell: &Cell, art: &Art, scale: f32) -> ImageNode {
     }
 }
 
-/// Play the sound of a change. Bevy buttons already have a rollover sound from
-/// `bevy_button_rollover_sound`.
-fn play(sound: ControlSound, before: Face, now: Face, has_rollover: bool) {
-    use PointerState::{Down, Over, Up};
-    if sound == ControlSound::None || now.disabled {
-        return;
-    }
-    let event = match (before.pointer, now.pointer) {
-        (Up, Over) if !has_rollover => "play_gui_interface_rollover",
-        (Up | Over, Down) => match sound {
-            ControlSound::None => return,
-            ControlSound::Button => "play_gui_interface_buttonclick",
-            ControlSound::SmallButton => "play_gui_interface_buttonclick_small",
-            ControlSound::Tab => "play_gui_interface_windowtab",
-            ControlSound::Dropdown => "play_gui_interface_dropdown",
-        },
-        (Down, Over) if sound == ControlSound::Button => "play_gui_interface_buttonrelease",
-        _ => return,
-    };
-    crate::ui_sound::request(event);
-}
-
 type Changes = Or<(
     Changed<RetailPart>,
     Changed<RetailControl>,
@@ -380,7 +326,6 @@ pub(super) fn dress(
         &RetailPart,
         Option<&RetailControl>,
         Option<&Interaction>,
-        Has<Button>,
         &Node,
         &mut RetailDress,
     )>,
@@ -431,17 +376,10 @@ pub(super) fn dress(
     todo.dedup();
 
     for entity in todo {
-        let Ok((part, control, interaction, button, node, mut dress)) = owners.get_mut(entity)
-        else {
+        let Ok((part, control, interaction, node, mut dress)) = owners.get_mut(entity) else {
             continue;
         };
         let face = control.map_or(Face::default(), |control| control.face(interaction));
-        if let Some(control) = control
-            && dress.face != face
-        {
-            let has_rollover = button && control.pointer.is_none();
-            play(control.sound, dress.face, face, has_rollover);
-        }
         let Some((sheet, cell)) = sheets.cell(part.part, part.look, face) else {
             // The node keeps its plain colours.
             if dress.face != face {
