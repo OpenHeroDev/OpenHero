@@ -18,7 +18,7 @@ use crate::addon_runtime::AddonCatalog;
 
 use super::super::retail_ui::{
     CANNOT_PAY, DISABLED, HEADING, Look, Part, PointerState, RetailControl, RetailLabel, SIZE_BODY,
-    SIZE_SMALL, Style, TEXT, VALUE, widgets,
+    SIZE_HEADING, SIZE_SMALL, Style, TEXT, VALUE, widgets,
 };
 use super::super::ui_theme;
 use super::addons_page;
