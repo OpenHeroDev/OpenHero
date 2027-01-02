@@ -56,6 +56,7 @@ enum Command {
     Effect(u32, Option<crate::game::Effect>),
     CastTimer(u32, Option<crate::game::Timer>),
     Mouse(crate::Mouse),
+    MousePlace(f64, f64),
     Key(crate::KeyInput),
     Preset(String),
     Scale(f64),
@@ -829,6 +830,13 @@ impl HudThread {
         self.try_send_command(Command::Mouse(input));
     }
 
+    /// Puts the mouse at a place of the movie before the movie gets the
+    /// commands that follow. A [`crate::Mouse::Move`] can reach the movie after
+    /// them, and then a window that opens at the mouse uses the old place.
+    pub fn place_mouse(&self, x: f64, y: f64) {
+        self.try_send_command(Command::MousePlace(x, y));
+    }
+
     /// Pass keyboard, character, clipboard, or focus input to the HUD.
     pub fn key(&self, input: crate::KeyInput) {
         self.note_input();
@@ -1414,6 +1422,12 @@ fn run(
                         };
                         cursor_over.store(over, Ordering::Relaxed);
                     }
+                }
+                Ok(Command::MousePlace(x, y)) => {
+                    pending_move = None;
+                    cursor_present = true;
+                    pointer_moved = true;
+                    hud.mouse(crate::Mouse::Move { x, y });
                 }
                 Ok(Command::Key(input)) => {
                     let ends = matches!(

@@ -995,7 +995,8 @@ pub(crate) struct Overlay {
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
     pub(super) crew_skills_open: bool,
-    /// The loot window shows a corpse's or a chest's items.
+    /// The loot window shows what a corpse or a chest holds. It has the
+    /// gamepad then, and the mouse is free.
     pub(super) loot_open: bool,
     pub(crate) inventory_init_sent: bool,
     /// Cached real SWTOR area map texture + world-space bounds for the active area.
