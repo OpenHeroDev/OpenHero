@@ -2,10 +2,10 @@
 //!
 //! The arrangement is KOTOR's: the next action stands in a large box, the
 //! ones after it wait in a bar that points into it, nearest first, and
-//! CANCEL COMBAT is underneath. The look is SWTOR's: quickbar slots in a
-//! steel tray and a notice in gold that fades at its sides, drawn with
-//! OpenHero's shared theme (`ui_theme`, `docs/DOCKED-BEVY-PANELS.md`) and the
-//! abilities' icons from the player's install.
+//! CANCEL COMBAT is underneath. The look is SWTOR's: quickbar slots in the
+//! panels of its windows, drawn with its own art (`retail_ui`), and the
+//! abilities' icons from the player's install. SWTOR has no art for the dark
+//! bands behind text and for the three points, so those are plain shapes.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -18,6 +18,10 @@ use play::queue::Press;
 use play::tactical::CAPACITY;
 
 use super::kit::{Middle, Paint, Parent, Right};
+use super::retail_ui::{
+    HEADING, Look, Part, PointerState, RetailControl, RetailFollows, RetailPart, Style, TEXT,
+    TITLE_BLUE, widgets,
+};
 use super::{GameUiFont, Overlay, ui_theme};
 
 /// Every position, in design units: one is a pixel on a 1920 by 1080 screen.
@@ -140,14 +144,13 @@ pub(super) fn update(
     install: Option<Res<viewer::SharedInstall>>,
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
-    mut buttons: Query<(&Interaction, &Click, &mut BorderColor), Clicked>,
+    buttons: Query<(&Interaction, &Click), Clicked>,
     roots: Query<Entity, With<Root>>,
     loading: Query<(), With<crate::LoadingScreen>>,
     mut drawn: Local<Drawn>,
 ) {
     let g = &mut *game;
-    for (interaction, click, mut border) in &mut buttons {
-        *border = BorderColor::all(border_of(*click, *interaction != Interaction::None));
+    for (interaction, click) in &buttons {
         if *interaction == Interaction::Pressed {
             match *click {
                 Click::Remove(n) => {
@@ -280,15 +283,6 @@ fn resume_key(g: &crate::Game) -> String {
     crate::action_hud::key_name(g, input::Action::TacticalPause).unwrap_or_default()
 }
 
-fn border_of(click: Click, hovered: bool) -> Color {
-    match (click, hovered) {
-        (_, true) => ui_theme::BORDER_HOVER,
-        (Click::Remove(0), _) => ui_theme::BORDER_GOLD,
-        (Click::Remove(_), _) => ui_theme::BORDER_PANEL,
-        (Click::CancelCombat, _) => ui_theme::BORDER_PANEL,
-    }
-}
-
 fn draw(commands: &mut Commands, v: &View, font: Option<Handle<Font>>, bold: Option<Handle<Font>>) {
     let paint = Paint {
         scale: layout::scale(v.screen.x, v.screen.y),
@@ -326,12 +320,12 @@ fn draw(commands: &mut Commands, v: &View, font: Option<Handle<Font>>, bold: Opt
         .with_children(|b| strip(b, &paint, v));
 }
 
-/// The navy behind text that stands on the world. Bluer than a panel, since
-/// the world shows through.
-pub(super) const BAND: Color = Color::srgb(0.02, 0.075, 0.15);
+/// The navy behind text that stands on the world. It is the colour inside
+/// SWTOR's panels.
+pub(super) const BAND: Color = Color::srgb(0.0, 0.07, 0.13);
 
 /// A gradient from side to side that is clear at both ends.
-pub(super) fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
+fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
     let clear = color.with_alpha(0.0);
     let half = color.with_alpha(color.alpha() * 0.6);
     BackgroundGradient::from(LinearGradient::to_right(vec![
@@ -344,21 +338,15 @@ pub(super) fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
     ]))
 }
 
-/// The pause as SWTOR shows its notices: gold capitals on a dark band that
-/// fades at both sides, between two thin gold lines.
+/// The pause as SWTOR shows its notices: amber capitals on a dark band that
+/// fades at both sides, between two of its thin lines.
 fn banner(to: &mut Parent, paint: &Paint, v: &View) {
     let (w, h) = layout::BANNER;
     let mid = w * 0.5;
     let band = BAND.with_alpha(0.9);
     to.spawn((paint.place(0.0, 0.0, w, h), fading(band, 32.0)));
-    for (y, inset) in [(0.0, 60.0), (h - 1.0, 60.0)] {
-        to.spawn((
-            Node {
-                height: Val::Px(1.0),
-                ..paint.place(inset, y, w - inset * 2.0, 1.0)
-            },
-            fading(ui_theme::BORDER_GOLD, 40.0),
-        ));
+    for y in [0.0, h - 1.0] {
+        paint.line(to, 60.0, y, w - 120.0);
     }
     to.spawn(Node {
         justify_content: JustifyContent::Center,
@@ -369,7 +357,7 @@ fn banner(to: &mut Parent, paint: &Paint, v: &View) {
         b.spawn((
             Text::new("PAUSED"),
             ui_theme::text_font(bold(paint), 30.0 * paint.scale),
-            TextColor(ui_theme::TEXT_HEADER_GOLD),
+            TextColor(HEADING),
             LetterSpacing::Px(7.0 * paint.scale),
             shadow(paint),
         ));
@@ -379,8 +367,7 @@ fn banner(to: &mut Parent, paint: &Paint, v: &View) {
     } else {
         format!("Press {} to resume", v.resume)
     };
-    let tone = ui_theme::TEXT_COUNT;
-    paint.write(to, (mid, 57.0, w), Middle, hint, 15.0, tone, false);
+    paint.write(to, (mid, 57.0, w), Middle, hint, 15.0, TEXT, false);
 }
 
 pub(super) fn bold(paint: &Paint) -> Option<&Handle<Font>> {
@@ -394,44 +381,16 @@ pub(super) fn shadow(paint: &Paint) -> TextShadow {
     }
 }
 
-/// A steel tray with bright corners. The right ones are left out where
-/// another tray joins it.
-fn tray(to: &mut Parent, paint: &Paint, (x, y, w, h): (f32, f32, f32, f32), joined: bool) {
-    to.spawn((
-        Node {
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-            ..paint.place(x, y, w, h)
-        },
-        ui_theme::panel_gradient(),
-        BorderColor::all(ui_theme::BORDER_PANEL),
-        ui_theme::card_shadow(),
-    ));
-    let thick = Val::Px((2.0 * paint.scale).max(1.0));
-    let arm = 12.0;
-    for (left, top) in [(true, true), (true, false), (false, true), (false, false)] {
-        if joined && !left {
-            continue;
-        }
-        let on = |yes: bool| if yes { thick } else { Val::ZERO };
-        to.spawn((
-            Node {
-                border: UiRect {
-                    left: on(left),
-                    right: on(!left),
-                    top: on(top),
-                    bottom: on(!top),
-                },
-                ..paint.place(
-                    if left { x } else { x + w - arm },
-                    if top { y } else { y + h - arm },
-                    arm,
-                    arm,
-                )
-            },
-            BorderColor::all(ui_theme::BORDER_ACCENT),
-        ));
-    }
+/// A panel of SWTOR's windows for the slots to stand in.
+fn tray(to: &mut Parent, paint: &Paint, (x, y, w, h): (f32, f32, f32, f32)) {
+    let node = paint.place(x, y, w, h);
+    widgets::panel(
+        to,
+        &Style::from(paint),
+        node,
+        Part::SubWindow,
+        Look::default(),
+    );
 }
 
 /// Which way a chevron points.
@@ -475,30 +434,86 @@ pub(super) fn chevron(
 fn points(to: &mut Parent, paint: &Paint, middle: f32) {
     for (n, alpha) in [0.3, 0.6, 1.0].into_iter().enumerate() {
         let x = layout::BAR_W - layout::POINT - 1.5 + n as f32 * 8.0;
-        let color = ui_theme::BORDER_ACCENT.with_alpha(alpha);
+        let color = TITLE_BLUE.with_alpha(alpha);
         chevron(to, paint, (x, middle), 11.0, Point::Right, color);
     }
 }
 
-/// The square of a quickbar slot, whose border is its steel rim.
-pub(super) fn slot_node(paint: &Paint, x: f32, y: f32, size: f32) -> Node {
+/// How a slot stands out from the others.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct Stand {
+    /// The mouse can use it. It is a button then, and the mouse brings the
+    /// sheen.
+    pub clicks: bool,
+    /// It has the sheen without the mouse.
+    pub lit: bool,
+    /// It has the glow of a selected slot.
+    pub chosen: bool,
+}
+
+/// A node as large as its parent.
+fn full() -> Node {
     Node {
-        border: UiRect::all(Val::Px((2.0 * paint.scale).max(1.0))),
-        border_radius: ui_theme::radius(ui_theme::RADIUS_SM * paint.scale.max(0.7)),
-        align_items: AlignItems::Center,
-        justify_content: JustifyContent::Center,
-        overflow: Overflow::clip(),
-        ..paint.place(x, y, size, size)
+        position_type: PositionType::Absolute,
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        ..default()
     }
 }
 
-/// How dark a slot's lower edge gets, and how light its upper one, over the
-/// icon.
-const SHADE: f32 = 0.10;
-const SHINE: f32 = 0.015;
+/// A square quickbar slot of `size` with its left top corner at a place. What
+/// it holds goes into it with [`slot_face`].
+///
+/// `retail_ui::widgets::slot` gives every slot a sheen and a glow, most of
+/// which never show. The ability wheel draws up to 28 slots again whenever
+/// another one is lit, so a slot has only what it needs here.
+pub(super) fn slot_box<'a>(
+    to: &'a mut Parent,
+    paint: &Paint,
+    (x, y, size): (f32, f32, f32),
+    stand: Stand,
+) -> EntityCommands<'a> {
+    let scale = paint.scale * size / Part::SlotQuick.natural_size().x;
+    let fallback = if stand.chosen {
+        ui_theme::ROW_SELECTED_BG
+    } else {
+        ui_theme::INPUT_BG
+    };
+    let mut made = to.spawn((
+        Node {
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..paint.place(x, y, size, size)
+        },
+        RetailPart::new(Part::SlotQuick, scale),
+        BackgroundColor(fallback),
+    ));
+    if stand.clicks {
+        made.insert((Button, RetailControl::default()));
+    }
+    made.with_children(|b| {
+        let over = |part: Part, layer: i32, control: RetailControl| {
+            (full(), RetailPart::new(part, scale), ZIndex(layer), control)
+        };
+        if stand.clicks {
+            let sheen = over(Part::SlotHover, 1, RetailControl::default());
+            b.spawn((sheen, RetailFollows));
+        } else if stand.lit {
+            let control = RetailControl {
+                pointer: Some(PointerState::Over),
+                ..default()
+            };
+            b.spawn(over(Part::SlotHover, 1, control));
+        }
+        if stand.chosen {
+            b.spawn(over(Part::SlotSelected, 2, RetailControl::selected(true)));
+        }
+    });
+    made
+}
 
-/// What a slot shows: the icon, or the name when there is none, with light
-/// on its upper half. `light` under 1 darkens it.
+/// What a slot shows: the icon, or the name when there is none. `light` under
+/// 1 darkens it.
 pub(super) fn slot_face(
     to: &mut Parent,
     paint: &Paint,
@@ -507,35 +522,28 @@ pub(super) fn slot_face(
     icon: Option<&Handle<Image>>,
     light: f32,
 ) {
-    let full = || Node {
-        position_type: PositionType::Absolute,
-        width: Val::Percent(100.0),
-        height: Val::Percent(100.0),
-        ..default()
-    };
-    match icon {
-        Some(icon) => {
-            let tint = Color::srgb(light, light, light);
-            to.spawn((ImageNode::new(icon.clone()).with_color(tint), full()));
-        }
-        None => {
-            to.spawn((
-                Text::new(name),
-                ui_theme::text_font(paint.font.as_ref(), size * 0.19 * paint.scale),
-                TextColor(ui_theme::TEXT_PRIMARY.with_alpha(light)),
-                TextLayout::justify(Justify::Center),
-            ));
-        }
+    if let Some(icon) = icon {
+        let tint = Color::srgb(light, light, light);
+        to.spawn((ImageNode::new(icon.clone()).with_color(tint), full()));
+        return;
     }
-    to.spawn((
-        full(),
-        BackgroundGradient::from(LinearGradient::to_bottom(vec![
-            ColorStop::percent(Color::WHITE.with_alpha(SHINE), 0.0),
-            ColorStop::percent(Color::WHITE.with_alpha(SHINE * 0.3), 46.0),
-            ColorStop::percent(Color::BLACK.with_alpha(0.0), 48.0),
-            ColorStop::percent(Color::BLACK.with_alpha(SHADE), 100.0),
-        ])),
-    ));
+    // The slot itself must not cut anything off, because its glow reaches
+    // beyond it. So the name has a node that does.
+    to.spawn(Node {
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        padding: UiRect::all(paint.px(2.0)),
+        overflow: Overflow::clip(),
+        ..full()
+    })
+    .with_children(|b| {
+        b.spawn((
+            Text::new(name),
+            ui_theme::text_font(paint.font.as_ref(), size * 0.19 * paint.scale),
+            TextColor(TEXT.with_alpha(light)),
+            TextLayout::justify(Justify::Center),
+        ));
+    });
 }
 
 /// A number in a slot's corner.
@@ -543,26 +551,28 @@ pub(super) fn corner(to: &mut Parent, paint: &Paint, text: String, size: f32) {
     to.spawn((
         Text::new(text),
         ui_theme::text_font(bold(paint), size * paint.scale),
-        TextColor(ui_theme::TEXT_PRIMARY),
+        TextColor(TEXT),
         shadow(paint),
+        // Over the sheen and the glow.
+        ZIndex(3),
         Node {
             position_type: PositionType::Absolute,
-            right: paint.px(3.0),
-            bottom: paint.px(1.0),
+            right: paint.px(5.0),
+            bottom: paint.px(3.0),
             ..default()
         },
     ));
 }
 
-/// One place of the line, as a quickbar slot: a steel rim, a dark well, the
-/// icon, and its number in the corner. An empty first place shows the basic
-/// attack that goes on meanwhile, darkened; a click does nothing to it.
+/// One place of the line, as a quickbar slot with the icon and its number in
+/// the corner. The next action has the glow of a selected slot. An empty first
+/// place shows the basic attack that goes on meanwhile, darkened; a click does
+/// nothing to it.
 fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>, auto: Option<&Cell>) {
-    let (x, y, size) = layout::cell(n);
-    let node = slot_node(paint, x, y, size);
-    let well = BackgroundColor(ui_theme::INPUT_BG);
+    let place = layout::cell(n);
+    let size = place.2;
     let Some(action) = action else {
-        let mut made = to.spawn((node, well, BorderColor::all(ui_theme::BORDER_SUBTLE)));
+        let mut made = slot_box(to, paint, place, Stand::default());
         if let Some(auto) = auto.filter(|_| n == 0) {
             made.with_children(|b| {
                 slot_face(b, paint, size, &auto.name, auto.icon.as_ref(), 0.45);
@@ -570,12 +580,13 @@ fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>, auto: O
         }
         return;
     };
-    let click = Click::Remove(n);
-    let rim = BorderColor::all(border_of(click, false));
-    let mut made = to.spawn((Button, click, node, well, rim));
-    if n == 0 {
-        made.insert(ui_theme::gold_glow());
-    }
+    let stand = Stand {
+        clicks: true,
+        chosen: n == 0,
+        ..default()
+    };
+    let mut made = slot_box(to, paint, place, stand);
+    made.insert(Click::Remove(n));
     made.with_children(|b| {
         slot_face(b, paint, size, &action.name, action.icon.as_ref(), 1.0);
         if n > 0 {
@@ -587,12 +598,13 @@ fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>, auto: O
 fn strip(to: &mut Parent, paint: &Paint, v: &View) {
     use layout::*;
     let top = NEXT - BAR_H;
-    tray(to, paint, (0.0, top, BAR_W + 4.0, BAR_H), true);
+    // The large box lies over the right end of the bar.
+    tray(to, paint, (0.0, top, BAR_W + 4.0, BAR_H));
     points(to, paint, top + BAR_H * 0.5);
-    tray(to, paint, (BAR_W, 0.0, NEXT, NEXT), false);
+    tray(to, paint, (BAR_W, 0.0, NEXT, NEXT));
     let named = match v.cells.first() {
-        Some(next) => Some((next, ui_theme::TEXT_HEADER_GOLD)),
-        None => v.auto.as_ref().map(|a| (a, ui_theme::TEXT_COUNT)),
+        Some(next) => Some((next, HEADING)),
+        None => v.auto.as_ref().map(|a| (a, TEXT)),
     };
     if let Some((next, tone)) = named {
         // A band under the name, so it can be read over a bright place.
@@ -612,32 +624,16 @@ fn strip(to: &mut Parent, paint: &Paint, v: &View) {
         slot(to, paint, n, v.cells.get(n), v.auto.as_ref());
     }
 
-    let kind = ui_theme::ButtonKind::Secondary;
-    let (fill, _, tone) = ui_theme::button_colors(kind, true);
-    to.spawn((
-        Button,
-        Click::CancelCombat,
-        Node {
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..paint.place(0.0, NEXT + GAP, WIDTH, BUTTON)
-        },
-        BackgroundColor(fill),
-        BorderColor::all(border_of(Click::CancelCombat, false)),
-        ui_theme::button_gradient(kind),
-        ui_theme::card_shadow(),
-    ))
-    .with_children(|b| {
-        b.spawn((
-            Text::new("CANCEL COMBAT"),
-            ui_theme::text_font(bold(paint), 15.0 * paint.scale),
-            TextColor(tone),
-            LetterSpacing::Px(1.5 * paint.scale),
-            shadow(paint),
-        ));
-    });
+    let node = paint.place(0.0, NEXT + GAP, WIDTH, BUTTON);
+    widgets::button(
+        to,
+        &Style::from(paint),
+        node,
+        Part::ButtonNotched,
+        "Cancel combat",
+        RetailControl::default(),
+    )
+    .insert(Click::CancelCombat);
 }
 
 #[cfg(test)]
@@ -709,5 +705,41 @@ mod tests {
             want.push(Click::CancelCombat);
             assert_eq!(clicks, want);
         }
+    }
+
+    #[test]
+    fn only_a_waiting_action_is_a_button_and_the_next_one_glows() {
+        let mut world = World::new();
+        let view = View {
+            screen: Vec2::new(1920.0, 1080.0),
+            low: true,
+            paused: false,
+            resume: String::new(),
+            cells: cells(2),
+            auto: None,
+        };
+        draw(&mut world.commands(), &view, None, None);
+        world.flush();
+        let mut slots = world.query::<(&RetailPart, Option<&Click>, Has<Button>)>();
+        let slots: Vec<_> = slots
+            .iter(&world)
+            .filter(|(part, ..)| part.part == Part::SlotQuick)
+            .map(|(_, click, button)| (click.copied(), button))
+            .collect();
+        assert_eq!(slots.len(), CAPACITY);
+        assert_eq!(slots.iter().filter(|(_, button)| *button).count(), 2);
+        assert!(
+            slots
+                .iter()
+                .all(|(click, button)| click.is_some() == *button)
+        );
+
+        let mut glows = world.query::<(&RetailPart, &ChildOf)>();
+        let on: Vec<_> = glows
+            .iter(&world)
+            .filter(|(part, _)| part.part == Part::SlotSelected)
+            .map(|(_, slot)| world.get::<Click>(slot.parent()).copied())
+            .collect();
+        assert_eq!(on, [Some(Click::Remove(0))]);
     }
 }

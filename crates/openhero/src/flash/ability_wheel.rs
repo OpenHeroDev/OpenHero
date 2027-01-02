@@ -10,6 +10,10 @@
 //!
 //! The ring of windows (`menu_focus::ring`) is drawn here too, with
 //! [`names_view`] and [`Picture`].
+//!
+//! The entries are SWTOR's quickbar slots. SWTOR has no art for a round
+//! window, so the disc in the middle, its arrows and the pointer's dot are
+//! plain shapes in the colours of its interface.
 
 use std::cmp::Reverse;
 
@@ -28,8 +32,9 @@ use viewer_combat::combat_input;
 
 use super::inventory_ui::{PlayerInventory, UseItemOutcome};
 use super::kit::{Paint, Parent};
+use super::retail_ui::{CANNOT_PAY, HEADING, TEXT, TEXT_BRIGHT, TITLE_BLUE};
 use super::tactical_picker::{Item, is_on, is_toggle, usable_items};
-use super::tactical_ui::{self, Icons, Point};
+use super::tactical_ui::{self, Icons, Point, Stand};
 use super::{GameUiFont, Overlay, ui_theme};
 
 /// Design units in the screen's height, which is the wheel's unit of length.
@@ -747,7 +752,7 @@ fn draw(commands: &mut Commands, paint: &Paint, v: &View, pointer: [f32; 2]) -> 
             b.spawn((
                 Dot,
                 dot_node(paint, v.ring.radius, pointer),
-                BackgroundColor(ui_theme::TEXT_PRIMARY),
+                BackgroundColor(TEXT_BRIGHT),
                 BorderColor::all(Color::BLACK.with_alpha(0.85)),
             ));
         })
@@ -762,24 +767,15 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
     let at = Vec2::splat(c - side * 0.5) + Vec2::from(place.centre) * TALL;
     for nth in (1..=face.behind).rev() {
         let at = at + out * side * STACK_STEP * nth as f32;
-        to.spawn((
-            tactical_ui::slot_node(paint, at.x, at.y, side),
-            BackgroundColor(ui_theme::INPUT_BG),
-            BorderColor::all(ui_theme::BORDER_PANEL),
-        ));
+        tactical_ui::slot_box(to, paint, (at.x, at.y, side), Stand::default());
     }
-    let (rim, glow) = match mark {
-        Mark::Plain => (ui_theme::BORDER_PANEL, ui_theme::card_shadow()),
-        Mark::Open => (ui_theme::BORDER_ACCENT, ui_theme::card_shadow()),
-        Mark::Chosen => (ui_theme::BORDER_GOLD, ui_theme::gold_glow()),
+    let stand = Stand {
+        clicks: false,
+        lit: mark == Mark::Open,
+        chosen: mark == Mark::Chosen,
     };
-    to.spawn((
-        tactical_ui::slot_node(paint, at.x, at.y, side),
-        BackgroundColor(ui_theme::INPUT_BG),
-        BorderColor::all(rim),
-        glow,
-    ))
-    .with_children(|b| {
+    let mut made = tactical_ui::slot_box(to, paint, (at.x, at.y, side), stand);
+    made.with_children(|b| {
         let light = if face.state.dim() { 0.38 } else { 1.0 };
         // The size counts only for the name of something without an icon.
         let size = side * face.words;
@@ -794,7 +790,7 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
             b.spawn((
                 Text::new(left.to_string()),
                 ui_theme::text_font(tactical_ui::bold(paint), side * 0.4 * paint.scale),
-                TextColor(ui_theme::TEXT_PRIMARY),
+                TextColor(TEXT_BRIGHT),
                 tactical_ui::shadow(paint),
             ));
         }
@@ -847,7 +843,7 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
             ..paint.place(c - r, c - r, r * 2.0, r * 2.0)
         },
         BackgroundColor(tactical_ui::BAND.with_alpha(0.78)),
-        BorderColor::all(ui_theme::BORDER_SUBTLE),
+        BorderColor::all(TITLE_BLUE.with_alpha(0.4)),
     ))
     .with_children(|b| {
         let Some((name, note)) = label else { return };
@@ -864,13 +860,9 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
                 },
             ));
         };
-        line(name, 19.0, ui_theme::TEXT_HEADER_GOLD);
+        line(name, 19.0, HEADING);
         if let Some((note, warns)) = note {
-            let tone = if warns {
-                ui_theme::TEXT_DANGER
-            } else {
-                ui_theme::TEXT_COUNT
-            };
+            let tone = if warns { CANNOT_PAY } else { TEXT };
             line(note, 15.0, tone);
         }
     });
@@ -878,9 +870,9 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
         // While a rim is open, the mouse wheel steps through its items
         // instead, so the arrows are faint.
         let tone = if v.ring.rim.is_empty() {
-            ui_theme::BORDER_ACCENT.with_alpha(1.0)
+            TITLE_BLUE
         } else {
-            ui_theme::BORDER_SUBTLE
+            TITLE_BLUE.with_alpha(0.3)
         };
         for (y, point) in [(-0.8, Point::Up), (0.8, Point::Down)] {
             tactical_ui::chevron(to, paint, (c, c + r * y), 14.0, point, tone);
