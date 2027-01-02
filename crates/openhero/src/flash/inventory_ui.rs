@@ -441,14 +441,17 @@ pub(crate) fn armor_table(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> &'static fmt_swtor::gom::known::ArmorTable {
-    static TABLE: std::sync::OnceLock<fmt_swtor::gom::known::ArmorTable> =
-        std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        catalog
-            .fields_by_name(install, fmt_swtor::gom::known::ARMOR_TABLE)
-            .map(|f| fmt_swtor::gom::known::ArmorTable::from_fields(&f))
-            .unwrap_or_default()
-    })
+    use fmt_swtor::gom::known::{ARMOR_TABLE, ArmorTable};
+    static TABLE: std::sync::OnceLock<ArmorTable> = std::sync::OnceLock::new();
+    static NONE: ArmorTable = ArmorTable { by_weight: vec![] };
+    if let Some(table) = TABLE.get() {
+        return table;
+    }
+    // A failed read is not kept, so the next one tries again.
+    match catalog.fields_by_name(install, ARMOR_TABLE) {
+        Ok(fields) => TABLE.get_or_init(|| ArmorTable::from_fields(&fields)),
+        Err(_) => &NONE,
+    }
 }
 
 /// A weapon's damage by its kind, quality and item level, as its tooltip shows
