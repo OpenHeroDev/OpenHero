@@ -76,6 +76,7 @@ Four groups of features turned out to need no work:
 - **Effect:** The art is missing, with no placeholder.
 - **Reachable today:** Yes, in part. The world map, icon slots and shared button icons still run as movies. The character sheet header and the scoreboard do not appear in play.
 - **Fix:** Small. Write a bitmap for every whole picture that no cut uses.
+- **Status:** Fixed in the converter with the Bevy galaxy map. Tag 1009 has two kinds. Kind 9 is a sheet for tag 1008 to cut from, and kind 0 is a single picture that is a character itself. The two kinds of number are counted separately, so a sheet and a single picture can share one. Across 448 movies there are 3,283 sheets and 47 single pictures. The same fix corrects 15 cuts in four movies that came from the wrong picture.
 - **Certainty:** Confirmed on both sides.
 - **Check:** Open the galaxy map and compare its art with the game. The scoreboard art can be checked only when OpenHero has a scoreboard.
 
