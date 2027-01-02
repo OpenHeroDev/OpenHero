@@ -43,8 +43,9 @@ tab in Preferences.
 **Light and dark side replies.** Some replies give light or dark side points. Each
 of them has the sign of its side in front of it. The middle of the wheel shows the
 same sign while you point at the reply. The lit piece of the wheel is blue on a
-light side reply, red on a dark side reply and gold on every other reply. The ball
-has the same colours, and it fades to a glow while it rests on a sign.
+light side reply and red on a dark side reply. On every other reply it has SWTOR's own
+light blue. The ball is blue, red or gold, and it fades to a glow while it rests on a
+sign.
 
 The User Interface page on the Game tab in Preferences begins with two settings for
 replies. Highlight Reply Text turns the words of the selected reply gold. It is off

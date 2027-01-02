@@ -1891,7 +1891,11 @@ impl FlashHud {
         let Some(replies) = &self.replies else {
             return;
         };
-        let pieces: Vec<[f32; 3]> = replies.sides.iter().map(|side| side.color()).collect();
+        let pieces: Vec<_> = replies
+            .sides
+            .iter()
+            .map(|side| side.piece_color())
+            .collect();
         // Gold stays readable on a dark scene, where red and blue do not.
         let gold = dialog::ForceRewardType::None.color();
         let words = replies.highlight.then_some(gold);
