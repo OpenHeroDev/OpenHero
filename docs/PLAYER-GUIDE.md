@@ -43,8 +43,9 @@ View on the Camera page of the Addons tab in Preferences, or choose a key for it
 Movement & Camera on the Key Bindings tab. It has no key at first. You see your
 character's own body, hands and weapons. The head, the hair, the helmet and the hood
 are hidden, but you still see their shadow. In a taxi you look out from the passenger's
-seat. The camera leaves the character's head while they get into a taxi or out of it, in
-conversations, and when they are defeated.
+seat, also while the character gets in and out. The view turns with the taxi, and you
+can still look around. The camera stays outside of a taxi without a seat. It also leaves
+the character's head in conversations and when they are defeated.
 
 Two sliders on the same Camera page belong to this view. First Person Field of View
 sets how much you see from left to right, between 60 and 110 degrees. First Person Head

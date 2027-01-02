@@ -11,7 +11,15 @@ use viewer_bodies::own_body::{OwnBody, OwnPose};
 pub struct OwnEyes {
     follow: EyeFollow,
     lies: bool,
-    sits: bool,
+    /// Whether the character gets in or out of a taxi. On foot it is none.
+    moves: Option<bool>,
+    /// Where the camera was in the world, without `gap`.
+    last: Option<Vec3>,
+    /// What is left of a jump, and how fast it gets smaller.
+    gap: Vec3,
+    gap_speed: Vec3,
+    /// For so many seconds a jump can still come after getting in or out.
+    jumps: f32,
 }
 
 /// A body whose hips are more upright than this is shown, and one whose hips are
@@ -19,6 +27,18 @@ pub struct OwnEyes {
 /// through the body.
 const SHOWN_UPRIGHT: f32 = 0.6;
 const HIDDEN_UPRIGHT: f32 = 0.4;
+
+/// A body does not move faster than that by itself, in metres a second. The place
+/// of a character who gets into a taxi jumps when the clip begins and ends.
+const QUICKEST: f32 = 9.0;
+/// A jump over more metres than that leads to another place in the world.
+const FARTHEST: f32 = 4.0;
+/// A jump can come so many seconds after getting in or out.
+const JUMPS_SECS: f32 = 0.3;
+/// How quickly the camera glides over a jump. It takes about 0.7 seconds.
+const GLIDES: f32 = 6.0;
+/// The body is not drawn while the camera is further from its eyes than that.
+const HIDDEN_GAP: f32 = 0.15;
 
 impl OwnEyes {
     /// Puts the camera of `rig` at the character's eyes, and answers how far the
@@ -37,11 +57,13 @@ impl OwnEyes {
             rig.eyes = [0.0; 3];
             return Vec3::ZERO;
         };
-        if self.sits != pose.seat.is_some() {
-            *self = Self {
-                sits: pose.seat.is_some(),
-                ..Self::default()
-            };
+        let moves = pose.seat.map(|seat| seat.moves);
+        let changed = self.moves != moves;
+        if changed {
+            self.moves = moves;
+            self.follow = EyeFollow::default();
+            self.lies = false;
+            self.jumps = JUMPS_SECS;
         }
         self.lies = match pose.seat {
             Some(_) => false,
@@ -62,7 +84,12 @@ impl OwnEyes {
         let tilt = up.z.atan2(up.y);
         let lean = lean_ahead(-rig.pitch - tilt);
         let (camera, shift) = if let Some(seat) = &pose.seat {
-            let head = self.follow.step(pose.head.to_array(), bob, dt).seated();
+            // The clip that gets the character in or out takes the camera along.
+            let head = if seat.moves {
+                pose.head.to_array()
+            } else {
+                self.follow.step(pose.head.to_array(), bob, dt).seated()
+            };
             let at = look.inverse() * seat.at + seen * Vec3::from(head);
             (at + pose.above_head + Vec3::Z * lean, Vec3::ZERO)
         } else {
@@ -72,13 +99,40 @@ impl OwnEyes {
                 seen * pose.neck + Quat::from_rotation_x(tilt) * pose.above_neck + Vec3::Z * lean;
             (Vec3::from(camera), Vec3::from(camera) - eyes)
         };
-        rig.eyes = (camera - Vec3::Y * EYE_HEIGHT).to_array();
+        let gap = self.glide(pose.feet + look * camera, changed, dt);
+        rig.eyes = (camera + look.inverse() * gap - Vec3::Y * EYE_HEIGHT).to_array();
         look * shift * rig.head_share()
+    }
+
+    /// How far the camera stays from `place`, where the eyes are in the world. Over
+    /// a jump it glides, and it follows everything else.
+    fn glide(&mut self, place: Vec3, changed: bool, dt: f32) -> Vec3 {
+        let step = self
+            .last
+            .replace(place)
+            .map_or(Vec3::ZERO, |last| place - last);
+        let can_jump = self.moves == Some(true) || (self.moves.is_none() && self.jumps > 0.0);
+        if changed || (can_jump && step.length() > QUICKEST * dt + 0.03) {
+            self.gap -= step;
+        }
+        if step.length() > FARTHEST && can_jump {
+            (self.gap, self.gap_speed) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.jumps = (self.jumps - dt).max(0.0);
+        // A spring that never swings over. It starts and ends softly.
+        let dt = dt.min(0.05);
+        self.gap_speed -= (self.gap * GLIDES + self.gap_speed * 2.0) * GLIDES * dt;
+        self.gap += self.gap_speed * dt;
+        if self.gap.length() < 1e-3 && self.gap_speed.length() < 1e-2 {
+            (self.gap, self.gap_speed) = (Vec3::ZERO, Vec3::ZERO);
+        }
+        self.gap
     }
 
     /// What the world's camera shows of the body while it is in the head.
     pub fn shown(&self, rig: &Rig, pose: Option<&OwnPose>) -> OwnBody {
-        if pose.is_some() && rig.into_head >= 1.0 && !self.lies {
+        let near = self.gap.length() < HIDDEN_GAP;
+        if pose.is_some() && rig.into_head >= 1.0 && !self.lies && near {
             OwnBody::NoHead
         } else {
             OwnBody::OnlyShadow
@@ -105,6 +159,7 @@ mod tests {
             above_head: Vec3::new(0.0, 0.08, 0.12),
             upright: 1.0,
             seat: None,
+            feet: Vec3::ZERO,
         }
     }
 
@@ -236,6 +291,7 @@ mod tests {
         let seat = Seat {
             turn: Quat::from_rotation_y(0.8) * Quat::from_rotation_z(0.4),
             at: Vec3::new(0.3, 0.5, -0.2),
+            moves: false,
         };
         // A rider who leans far over the handles of a speeder bike.
         let now = OwnPose {
@@ -249,13 +305,71 @@ mod tests {
         // The camera walked before, so it has another place to leave.
         let mut rig = in_head(2.0, 0.2);
         eyes.step(&mut rig, Some(&standing()), 0.0, 0.5, FRAME);
-        let shift = eyes.step(&mut rig, Some(&now), 0.0, 0.5, FRAME);
-        assert_eq!(shift, Vec3::ZERO);
+        for _ in 0..120 {
+            let shift = eyes.step(&mut rig, Some(&now), 0.0, 0.5, FRAME);
+            assert_eq!(shift, Vec3::ZERO);
+        }
         let want =
             seat.at + seat.turn * now.head + viewer::first_person_frame(2.0) * now.above_head;
         let camera = camera(&rig);
         assert!((camera - want).length() < 1e-3, "{camera} {want}");
         assert_eq!(eyes.shown(&rig, Some(&now)), OwnBody::NoHead);
+    }
+
+    #[test]
+    fn the_camera_never_jumps_while_the_character_gets_in_and_out() {
+        let (stands, sits) = (standing().head, Vec3::new(0.0, 0.9, 0.3));
+        // They stand beside the taxi, and the clips begin and end there.
+        let beside = Vec3::new(1.6, 0.0, -0.4);
+        let landed = Vec3::Z * 30.0;
+        let mut eyes = OwnEyes::default();
+        let mut rig = in_head(0.7, 0.0);
+        let mut last: Option<Vec3> = None;
+        for frame in 0..420 {
+            let way = |from: i32, to: i32| (frame - from) as f32 / (to - from) as f32;
+            let (feet, head, moves) = match frame {
+                0..60 => (beside, stands, None),
+                // The taxi comes, then the clip begins, and then the taxi's place
+                // counts as that of the feet.
+                60 => (beside, stands, Some(true)),
+                61 => (beside, beside + stands, Some(true)),
+                62..160 => {
+                    let head = (beside + stands).lerp(sits, way(62, 160));
+                    (Vec3::ZERO, head, Some(true))
+                }
+                160..260 => (landed * way(160, 260), sits, Some(false)),
+                260..340 => (
+                    landed,
+                    sits.lerp(beside + stands, way(260, 340)),
+                    Some(true),
+                ),
+                _ => (landed, stands, None),
+            };
+            let now = OwnPose {
+                head,
+                feet,
+                seat: moves.map(|moves| Seat {
+                    turn: Quat::IDENTITY,
+                    at: Vec3::ZERO,
+                    moves,
+                }),
+                ..standing()
+            };
+            eyes.step(&mut rig, Some(&now), 0.0, 0.5, FRAME);
+            let camera = feet + camera(&rig);
+            let flies = if (161..260).contains(&frame) {
+                0.3
+            } else {
+                0.0
+            };
+            if let Some(last) = last.replace(camera) {
+                let moved = (camera - last - Vec3::Z * flies).length();
+                assert!(moved < 0.1, "{frame}: {moved}");
+            }
+        }
+        let end = last.unwrap() - landed;
+        let want = viewer::first_person_frame(0.7) * standing().stands;
+        assert!((end - want).length() < 0.05, "{end} {want}");
     }
 
     #[test]

@@ -9302,6 +9302,7 @@ pub fn sync(
             let mut pose =
                 own_body::own_pose(body?, at.scale, |joint| joints.get(joint).ok().copied())?;
             pose.seat = own_seat.as_ref().and_then(|seat| seat.0);
+            pose.feet = feet;
             Some(pose)
         });
     let bob = g.menu.gameplay.first_person_bob;

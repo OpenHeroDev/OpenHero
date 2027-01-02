@@ -733,6 +733,10 @@ pub(crate) struct TaxiRide {
     pitch: f32,
     bank: f32,
     turn: Quat,
+    /// The turn of one step of the game before, and the one that the picture has
+    /// between the two.
+    before: Quat,
+    shown: Quat,
     started: bool,
     /// How far back the camera rides for this taxi, once its model is in.
     chase: f32,
@@ -1422,6 +1426,8 @@ fn start_ride(
         pitch: 0.0,
         bank: 0.0,
         turn: Quat::IDENTITY,
+        before: Quat::IDENTITY,
+        shown: Quat::IDENTITY,
         started: false,
         chase: 0.0,
         look: Lookout::default(),
@@ -1460,7 +1466,24 @@ struct Lookout {
     turned: f32,
     /// The yaw that the ride gave the camera last.
     last: Option<f32>,
+    /// What the first person view takes for ahead. It goes after the way that the
+    /// taxi faces, `quick` times a second.
+    ahead: Option<f32>,
+    quick: f32,
+    /// How far it was from the way that the taxi faces in the picture before.
+    off: f32,
+    /// How much of the taxi's climb the first person view has taken on.
+    climbs: f32,
 }
+
+/// How far to each side a passenger can look, in radians: 120 degrees. The neck
+/// and the shoulders of a person who sits turn no further.
+const MOST_LOOK: f32 = 2.094;
+
+/// How quickly the first person view turns to the way that the taxi faces while
+/// the passenger gets in, and how quickly it turns with the taxi on the way.
+const LOOK_AHEAD: f32 = 2.5;
+const LOOK_ALONG: f32 = 8.0;
 
 impl Lookout {
     /// The camera's next yaw, for a taxi that faces `facing`. `held` is while
@@ -1473,7 +1496,40 @@ impl Lookout {
         let k = 1.0 - (-2.5 * dt).exp();
         let next = yaw + wrap(facing + self.turned - yaw) * k;
         self.last = Some(next);
+        self.ahead = None;
         next
+    }
+
+    /// The next yaw of the first person view, for a taxi that faces `facing`. It
+    /// turns with the taxi, so the passenger looks where the taxi goes. What the
+    /// player turns it by stays, as far as a passenger can turn their head.
+    fn ride_along(&mut self, yaw: f32, facing: f32, boarding: bool, dt: f32) -> f32 {
+        let by_player = self.last.map_or(0.0, |last| wrap(yaw - last));
+        let mut ahead = self.ahead.unwrap_or_else(|| {
+            self.quick = 0.0;
+            self.off = wrap(yaw - facing).abs();
+            yaw - by_player - self.turned
+        });
+        self.turned = (self.turned + by_player).clamp(-MOST_LOOK, MOST_LOOK);
+        let quick = if boarding { LOOK_AHEAD } else { LOOK_ALONG };
+        self.quick += (quick - self.quick) * (1.0 - (-3.0 * dt).exp());
+        ahead += wrap(facing - ahead) * (1.0 - (-self.quick * dt).exp());
+        self.ahead = Some(ahead);
+        // At the start the passenger can look further round than that.
+        let most = MOST_LOOK.max(self.off);
+        let off = wrap(ahead + self.turned - facing).clamp(-most, most);
+        self.off = off.abs();
+        let next = facing + off;
+        self.last = Some(next);
+        next
+    }
+
+    /// How much further up the first person view looks now, for a taxi that climbs
+    /// by `pitch`.
+    fn climb(&mut self, pitch: f32, dt: f32) -> f32 {
+        let more = (pitch - self.climbs) * (1.0 - (-4.0 * dt).exp());
+        self.climbs += more;
+        more
     }
 }
 
@@ -1554,6 +1610,7 @@ pub(crate) fn fly(
         ride.bank = 0.0;
         game.zoom_target = ride.zoom_before;
     }
+    ride.before = ride.turn;
     // Nose up is a turn of -pitch about its side; a bank to its left (the
     // way it turns when its heading grows) is a turn of -bank about its nose.
     ride.turn = Quat::from_rotation_y(ride.yaw)
@@ -1573,10 +1630,14 @@ pub(crate) fn fly(
     game.facing = nose.x.atan2(-nose.z).rem_euclid(std::f32::consts::TAU);
     game.body_yaw = game.facing;
     game.loco_bearing = 0.0;
-    game.rig.yaw = ride
-        .look
-        .follow(game.rig.yaw, game.facing, game.orbit, dt)
-        .rem_euclid(std::f32::consts::TAU);
+    // The first person view turns in every picture, and not in every step of the
+    // game (see `seat`).
+    if !game.rig.in_head() {
+        game.rig.yaw = ride
+            .look
+            .follow(game.rig.yaw, game.facing, game.orbit, dt)
+            .rem_euclid(std::f32::consts::TAU);
+    }
     if let Some(me) = game
         .world
         .units
@@ -1614,7 +1675,7 @@ pub(crate) fn speeder(
     mut gestures: ResMut<viewer_bodies::GestureCache>,
     mut bodies: Query<(&viewer_bodies::Body, &mut viewer_bodies::SkinnedBody)>,
     mut places: Query<&mut Transform>,
-    time: Res<Time>,
+    (time, steps): (Res<Time>, Res<Time<Fixed>>),
     (mut meshes, mut materials, mut images): (
         ResMut<Assets<Mesh>>,
         ResMut<Assets<StandardMaterial>>,
@@ -1624,6 +1685,7 @@ pub(crate) fn speeder(
     let Some(mut ride) = ride.filter(|r| !r.broken) else {
         return;
     };
+    ride.shown = ride.before.slerp(ride.turn, steps.overstep_fraction());
     let player = bodies
         .iter_mut()
         .find(|(b, _)| b.0 == sim::demo::PLAYER)
@@ -1687,7 +1749,7 @@ pub(crate) fn speeder(
         }
         return;
     }
-    let turn = ride.turn;
+    let turn = ride.shown;
     // The passenger goes with it, and the picture shows both for the same
     // moment.
     let passenger = walk.and_then(|walk| walk.seen_feet(&game.world));
@@ -1815,22 +1877,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_passenger_has_a_seat_only_between_getting_in_and_getting_out() {
+    fn the_first_person_view_stays_with_the_passenger() {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.insert_resource(crate::config::new_game(false));
         world.init_resource::<viewer_bodies::own_body::OwnSeat>();
+        world.init_resource::<Time>();
         // Where the camera of the first person view is.
         let camera = |world: &mut World| {
             world.run_system_once(seat).unwrap();
             let rig = &world.resource::<Game>().rig;
             let seat = world.resource::<viewer_bodies::own_body::OwnSeat>().0;
             assert_eq!(rig.sits, seat.is_some());
-            match (rig.sits, rig.stays_out) {
-                (false, false) => "on foot",
-                (false, true) => "outside",
-                (true, false) => "in the seat",
-                (true, true) => unreachable!("in the seat and outside"),
+            match (seat.map(|seat| seat.moves), rig.stays_out) {
+                (None, false) => "on foot",
+                (None, true) => "outside",
+                (Some(true), false) => "with the passenger",
+                (Some(false), false) => "in the seat",
+                (Some(_), true) => unreachable!("in the seat and outside"),
             }
         };
         assert_eq!(camera(&mut world), "on foot");
@@ -1844,7 +1908,7 @@ mod tests {
             fallback_vehicle(),
         );
         world.flush();
-        assert_eq!(camera(&mut world), "outside", "the taxi is not there yet");
+        assert_eq!(camera(&mut world), "on foot", "the taxi is not there yet");
         let mut change = |with: fn(&mut TaxiRide)| {
             with(&mut world.resource_mut::<TaxiRide>());
             camera(&mut world)
@@ -1853,9 +1917,9 @@ mod tests {
             ride.speeder = Some(Entity::PLACEHOLDER);
             ride.board = 1.5;
         });
-        assert_eq!(gets_in, "outside");
+        assert_eq!(gets_in, "with the passenger");
         assert_eq!(change(|ride| ride.board = 0.0), "in the seat");
-        assert_eq!(change(|ride| ride.done = true), "outside", "gets out");
+        assert_eq!(change(|ride| ride.done = true), "with the passenger");
         let van = change(|ride| {
             ride.done = false;
             ride.vehicle.ride = None;
@@ -1863,6 +1927,55 @@ mod tests {
         assert_eq!(van, "outside", "a van has no seat");
         world.remove_resource::<TaxiRide>();
         assert_eq!(camera(&mut world), "on foot");
+    }
+
+    #[test]
+    fn the_first_person_view_looks_where_the_taxi_goes() {
+        const PICTURE: f32 = 1.0 / 60.0;
+        let mut look = Lookout::default();
+        // The character looks far to the side while they get in, and the stick
+        // moves a little by itself.
+        let (mut yaw, mut facing) = (2.8_f32, 0.0_f32);
+        let mut picture = |look: &mut Lookout, by_player: f32, facing: f32, boarding: bool| {
+            let next = look.ride_along(yaw + by_player, facing, boarding, PICTURE);
+            let turned = wrap(next - yaw) / PICTURE;
+            yaw = next;
+            (wrap(next - facing), turned)
+        };
+        let mut off = 0.0;
+        for _ in 0..150 {
+            let (now, turned) = picture(&mut look, 0.0002, facing, true);
+            assert!(turned.abs() < 4.0, "the view jerks round: {turned}");
+            off = now;
+        }
+        assert!(off.abs() < 0.1, "{off}");
+        // A sharp turn. The taxi goes round by 90 degrees in half a second.
+        for i in 0..90 {
+            facing += if i < 30 { 3f32.to_radians() } else { 0.0 };
+            let (now, turned) = picture(&mut look, 0.0, facing, false);
+            assert!(now.abs() < 0.6, "the view stays behind: {now}");
+            assert!(turned.abs() < 4.0, "{turned}");
+            off = now;
+        }
+        assert!(off.abs() < 0.1, "{off}");
+        // The player looks to the side, and the view stays there in the next turn.
+        for i in 0..120 {
+            let by_player = if i < 30 { 1.2 / 30.0 } else { 0.0 };
+            facing -= if i > 60 { 0.02 } else { 0.0 };
+            off = picture(&mut look, by_player, facing, false).0;
+        }
+        assert!((off - 1.2).abs() < 0.25, "{off}");
+        // Nobody can look straight back.
+        for _ in 0..60 {
+            off = picture(&mut look, 0.1, facing, false).0;
+            assert!(off <= MOST_LOOK + 1e-3, "{off}");
+        }
+        assert!(off > MOST_LOOK - 0.1, "{off}");
+        // The view goes up with the taxi, and comes back when it is level again.
+        let up: f32 = (0..120).map(|_| look.climb(0.3, PICTURE)).sum();
+        assert!((up - 0.3).abs() < 0.01, "{up}");
+        let down: f32 = (0..120).map(|_| look.climb(0.0, PICTURE)).sum();
+        assert!((up + down).abs() < 0.01, "{down}");
     }
 
     /// Every taxi of the areas in `TAXI_AREAS` with a skeleton and a riding
@@ -2028,30 +2141,50 @@ mod tests {
 }
 
 impl TaxiRide {
-    /// Whether the passenger sits in the taxi now. Nobody does while they get in
-    /// or out, and a van has no seat for them.
-    fn seated(&self) -> bool {
-        let gone = self.done || self.broken;
-        self.vehicle.ride.is_some() && self.speeder.is_some() && self.board <= 0.0 && !gone
+    /// Where the passenger is in the taxi. Nobody has a seat before the taxi is
+    /// there, and a van has none at all. The clips for getting in and out move the
+    /// passenger by themselves, and the body stands at the landing place again once
+    /// the taxi is down.
+    fn seat(&self) -> Option<viewer_bodies::own_body::Seat> {
+        let has_seat = self.vehicle.ride.is_some() && self.speeder.is_some() && !self.broken;
+        has_seat.then(|| viewer_bodies::own_body::Seat {
+            turn: self.shown,
+            at: if self.done {
+                Vec3::ZERO
+            } else {
+                self.shown * self.rider
+            },
+            moves: self.done || self.board > 0.0,
+        })
     }
 }
 
-/// Tells the first person view where the passenger sits, so that the camera goes
-/// with the seat. It waits outside while they get in and out.
+/// Keeps the first person view with the passenger, from getting in to getting out,
+/// and turns it with the taxi. It stays outside of a van, which has no seat.
 pub(crate) fn seat(
-    ride: Option<Res<TaxiRide>>,
+    ride: Option<ResMut<TaxiRide>>,
     mut seat: ResMut<viewer_bodies::own_body::OwnSeat>,
     mut game: ResMut<Game>,
+    time: Res<Time>,
 ) {
-    seat.0 =
-        ride.as_deref()
-            .filter(|ride| ride.seated())
-            .map(|ride| viewer_bodies::own_body::Seat {
-                turn: ride.turn,
-                at: ride.turn * ride.rider,
-            });
+    let ride = ride.filter(|ride| !ride.broken);
+    seat.0 = ride.as_deref().and_then(TaxiRide::seat);
     game.rig.sits = seat.0.is_some();
-    game.rig.stays_out = ride.is_some() && seat.0.is_none();
+    game.rig.stays_out = ride
+        .as_deref()
+        .is_some_and(|ride| ride.vehicle.ride.is_none());
+    let Some(mut ride) = ride.filter(|_| game.rig.in_head()) else {
+        return;
+    };
+    let dt = time.delta_secs();
+    let (facing, pitch, boarding) = (ride.yaw, ride.pitch, ride.board > 0.0);
+    // The view's bearing is in the sim's ground plane (x, -z), as in `fly`.
+    let facing = facing.sin().atan2(-facing.cos());
+    let yaw = ride.look.ride_along(game.rig.yaw, facing, boarding, dt);
+    game.rig.yaw = yaw.rem_euclid(std::f32::consts::TAU);
+    let most = play::camera::PITCH_LIMIT;
+    let up = game.rig.pitch + ride.look.climb(pitch, dt);
+    game.rig.pitch = up.clamp(-most, most);
 }
 
 /// The passenger leans and pitches with the speeder: once the body is
@@ -2066,8 +2199,8 @@ pub(crate) fn lean(
         return;
     }
     if let Some((_, mut t)) = bodies.iter_mut().find(|(b, _)| b.0 == sim::demo::PLAYER) {
-        t.rotation = ride.turn;
-        t.translation += ride.turn * ride.rider;
+        t.rotation = ride.shown;
+        t.translation += ride.shown * ride.rider;
     }
 }
 

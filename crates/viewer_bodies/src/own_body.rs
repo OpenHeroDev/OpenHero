@@ -81,6 +81,8 @@ pub struct Seat {
     pub turn: Quat,
     /// The place of the body's root from the feet of the character, in the world.
     pub at: Vec3,
+    /// Whether the character gets in or out. A clip moves them by metres then.
+    pub moves: bool,
 }
 
 /// The seat that the player sits in now.
@@ -111,6 +113,8 @@ pub struct OwnPose {
     pub upright: f32,
     /// The seat of a character who rides in a taxi.
     pub seat: Option<Seat>,
+    /// Where the feet are in the picture, in the world. The caller knows that.
+    pub feet: Vec3,
 }
 
 /// The pose of `body` for the first person view. `joint` says where a joint of it
@@ -148,6 +152,7 @@ pub fn own_pose(
         above_head: size * above_head,
         upright: turned(&hips).y,
         seat: None,
+        feet: Vec3::ZERO,
     })
 }
 
