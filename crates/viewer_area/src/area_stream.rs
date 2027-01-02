@@ -219,8 +219,8 @@ pub fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut Transf
     }
 }
 
-/// Moves every [`PlatformMover`] to where the area's collision has its
-/// platform, so that what is drawn is what is stood on.
+/// Moves every [`PlatformMover`] to where the picture has its platform. Who
+/// stands on it is drawn for the same moment ([`Walk::seen_feet`]).
 pub fn move_platforms(
     walk: Option<Res<Walk>>,
     mut movers: Query<(&PlatformMover, &mut Transform)>,
@@ -228,7 +228,7 @@ pub fn move_platforms(
     let Some(walk) = walk else {
         return;
     };
-    let secs: f64 = walk.collision.platform_secs();
+    let secs: f64 = walk.seen_platform_secs();
     for (mover, mut transform) in &mut movers {
         *transform = mover.transform(secs);
     }

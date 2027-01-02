@@ -1941,6 +1941,37 @@ fn build_tactical_page(
 }
 
 fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "First Person", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "First Person View",
+                BoolId::FirstPerson,
+                true,
+                "You look through your character's eyes and see their body, hands and weapons. Conversations keep their own camera. You can choose a key for it on the Movement & Camera page of the key bindings.",
+            )],
+        );
+        control_row(card, ctx, |r| {
+            for (label, id, text) in [
+                (
+                    "First Person Field of View",
+                    SliderId::FirstPersonFov,
+                    "This is how much you see from left to right.",
+                ),
+                (
+                    "First Person Head Bob",
+                    SliderId::FirstPersonBob,
+                    "This is how much the camera moves with your character's steps. At 0% it stays calm. At 100% it moves as much as your character's body.",
+                ),
+            ] {
+                described(r, ctx, LABEL_GAP, text, |cell| {
+                    draw_slider(cell, ctx, snap, label, id, true);
+                });
+            }
+        });
+    });
     section_card(parent, ctx, "Classic & Tactical Styles", |card| {
         note(
             card,

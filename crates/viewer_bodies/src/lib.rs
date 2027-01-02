@@ -20,6 +20,7 @@ pub mod fx;
 pub mod held_hits;
 pub mod idle_effects;
 pub mod jolt;
+pub mod own_body;
 pub mod placed_idle;
 pub mod swing_ways;
 
@@ -89,6 +90,7 @@ impl Plugin for BodiesPlugin {
                         .before(animate_skinned_bodies),
                     animate_skinned_bodies,
                     update_character_lods.after(animate_skinned_bodies),
+                    own_body::cut_head.after(animate_skinned_bodies),
                     (
                         keep_scene_weapons,
                         saber_blades,
@@ -2559,6 +2561,7 @@ fn attach_outfit_inner(
     let mut melee_pieces = Vec::new();
     let mut ranged_pieces = Vec::new();
     let mut head_pieces = Vec::new();
+    let mut head_parts = Vec::new();
     let mut helmet_pieces = Vec::new();
     let mut lod_pieces = Vec::new();
     // The pieces whose material has wrinkle maps.
@@ -2759,6 +2762,9 @@ fn attach_outfit_inner(
             if is_head {
                 head_pieces.push(drawn);
             }
+            if is_head_part(&part.slot) {
+                head_parts.push(drawn);
+            }
             if let Some((level, coarsest)) = piece_lod {
                 lod_pieces.push((drawn, level, coarsest));
                 lod_groups.push(level_set.unwrap_or(0));
@@ -2824,6 +2830,9 @@ fn attach_outfit_inner(
             shown: [Vec4::ZERO; 2],
         });
     }
+    commands
+        .entity(root)
+        .insert(own_body::HeadParts(head_parts));
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
         joints,
@@ -6396,6 +6405,29 @@ pub fn locomotion_weights(movement: (f32, f32), facing: f32, sprinting: bool) ->
     weights
 }
 
+/// How the player's legs move. The walk toggle walks and the movement keys run.
+/// The left stick gives every pace between the two. At Sprint speed the run
+/// plays faster, so that the feet keep up.
+fn player_legs(game: &Game, weights: &[f32; 5]) -> viewer::pace::Legs {
+    use viewer::pace::{Legs, legs, speed};
+    let speedup = viewer::tune::Movement::current().sprint_clip_speedup;
+    let full = game.world.speed_of(PLAYER) as f32;
+    let of = |gaits: [Gait; 2]| gaits.map(|gait| weights[gait.index()]).iter().sum::<f32>();
+    let ran = of([Gait::Run, Gait::RunBack]) > of([Gait::Walk, Gait::WalkBack]);
+    match game.frame.stick_pace {
+        // A character that cannot leave its spot has no speed.
+        Some(pace) if full > 0.0 => legs(speed(pace, full), ran, speedup),
+        _ if game.walking => Legs {
+            run: false,
+            rate: 1.0,
+        },
+        _ => Legs {
+            run: true,
+            rate: legs(full, true, speedup).rate.max(1.0),
+        },
+    }
+}
+
 /// The clips every stand-in body can play, matched to the game's skeleton
 /// once. Each body shares this set; nothing from the install is stored.
 #[derive(Resource, Clone)]
@@ -7674,7 +7706,9 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
 /// when `strafe_body_turn` is disabled so the spine counter-twists forward.
 /// While the player aims by hand in Action mode, the camera goes before any
-/// target. In the character creator the character faces the way it is turned:
+/// target. In the first person view the chest follows the camera in every style,
+/// but a passenger who looks around keeps the hands on the taxi.
+/// In the character creator the character faces the way it is turned:
 /// the camera there is not the game's, whose yaw is from before.
 pub fn aim_twist(g: &Game) -> f32 {
     aim_twist_toward(g, chosen_target(g))
@@ -7698,7 +7732,7 @@ pub fn chosen_target(g: &Game) -> Option<EntityId> {
 
 /// As [`aim_twist`], with `chosen` as the target to turn to.
 fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
-    if g.creating {
+    if g.creating || (g.rig.sits && g.rig.in_head()) {
         return 0.0;
     }
     let Some(me) = g.world.unit(PLAYER) else {
@@ -7708,7 +7742,7 @@ fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
     let target = chosen.filter(|_| !by_hand);
     let want = match target.and_then(|t| g.world.unit(t)) {
         Some(u) => targeting::face_yaw(me.position.map(|v| v as f32), u.position.map(|v| v as f32)),
-        None if g.rig.mode == Mode::Action => g.rig.yaw,
+        None if g.rig.mode == Mode::Action || g.rig.in_head() => g.rig.yaw,
         None if viewer::tune::Movement::current().strafe_body_turn <= 0.5 => g.facing,
         None => return 0.0,
     };
@@ -9165,8 +9199,7 @@ pub fn animate_skinned_bodies(
         let scene_held = game.talk.as_ref().is_some_and(|t| t.held);
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
-        // The walk toggle and a small tilt of the stick both walk.
-        let walks = game.walking || game.frame.stick_walk;
+        let legs = player_legs(&game, &body.weights);
         let dist_sq = player_pos.map(|origin| transform.translation.distance_squared(origin));
         // Toggle NotShadowCaster on distant NPC pieces with a 52 m / 58 m
         // hysteresis band, skipping steady-state frames and rate-limiting
@@ -9288,7 +9321,7 @@ pub fn animate_skinned_bodies(
             // Compare movement against steering `facing` (not lagging `body_yaw`)
             // so turning into or out of a strafe never flashes `RunBack`.
             let facing = legs_facing(&game, gun_aim.drawn_turn());
-            locomotion_weights(game.movement, facing, !walks)
+            locomotion_weights(game.movement, facing, legs.run)
         } else if npc_moving && !in_cutscene {
             // An NPC faces where it goes, so it walks or runs straight ahead.
             locomotion_weights((0.0, 1.0), 0.0, !npc_walking)
@@ -9539,7 +9572,7 @@ pub fn animate_skinned_bodies(
             let motion = if player {
                 swtor_physics::driver::Motion {
                     moving: game.movement != (0.0, 0.0),
-                    running: !walks,
+                    running: legs.run,
                     grounded: walk.collision.is_empty() || walk.motion.grounded,
                     vertical_speed: if walk.collision.is_empty() {
                         0.0
@@ -9909,14 +9942,7 @@ pub fn animate_skinned_bodies(
             .is_some_and(|d| d.action.hitstop_remaining > 0.0);
         if !hitstopped {
             if player {
-                // At Sprint speed the run clip plays faster, by the share
-                // `data/tuning/movement.txt` gives, so the feet keep up.
-                let pace = game.world.unit(PLAYER).map_or(1.0, |u| {
-                    let ratio = u.speed as f32 / sim::BASE_RUN_SPEED as f32;
-                    1.0 + (ratio - 1.0).max(0.0)
-                        * viewer::tune::Movement::current().sprint_clip_speedup
-                });
-                body.phase = (body.phase + dt * pace / length) % 1.0;
+                body.phase = (body.phase + dt * legs.rate / length) % 1.0;
             } else if sim.is_some() || driven.is_some() || npc_loco.is_some() {
                 // Combat units and driven NPCs blend between idle (~3 s) and run
                 // (~0.7 s) clips; integrating phase incrementally avoids dividing
@@ -13304,6 +13330,13 @@ mod m1_tests {
         g.rig.mode = play::camera::Mode::Action;
         g.rig.yaw = g.facing;
         assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+        // In the first person view the other styles do the same.
+        g.rig.mode = play::camera::Mode::Classic;
+        assert_eq!(aim_twist(&g), 0.0);
+        g.rig.into_head = 1.0;
+        assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+        g.rig.into_head = 0.0;
+        g.rig.mode = play::camera::Mode::Action;
         // An enemy who is only near the crosshair changes nothing.
         set_target(&mut g, EntityId(10));
         g.soft.current = Some(EntityId(10));

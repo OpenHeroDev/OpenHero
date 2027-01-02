@@ -273,6 +273,7 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         "holster" => Some(Action::Holster),
         "sit" => Some(Action::Sit),
         "toggle_hud" => Some(Action::ToggleHud),
+        "first_person" => Some(Action::FirstPerson),
         "target_nearest" => Some(Action::TargetNearest),
         "target_next" => Some(Action::TargetNext),
         "target_previous" => Some(Action::TargetPrevious),
@@ -1912,6 +1913,7 @@ mod tests {
             ("ability_group", Action::AbilityGroup),
             ("ability_wheel", Action::AbilityWheel),
             ("toggle_hud", Action::ToggleHud),
+            ("first_person", Action::FirstPerson),
         ] {
             assert_eq!(parse_action(name, None), Some(action), "{name}");
             assert!(!opens_window(action), "{name}");

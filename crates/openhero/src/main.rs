@@ -345,7 +345,6 @@ fn register_openhero_hooks() {
         },
         complete_mission_reward: story::complete_mission_reward,
         grant_for_kill: experience::grant_for_kill,
-        set_player_first_person: portrait::set_player_first_person,
         charselect_lens: || {
             #[cfg(feature = "flash_hud")]
             {
@@ -1127,6 +1126,7 @@ fn main() {
             .run_if(not(resource_exists::<Picking>)),
     )
     .add_systems(FixedUpdate, elevators::hold_still.before(step))
+    .add_plugins(viewer::state::draw_between_steps)
     .add_systems(
         FixedUpdate,
         (
@@ -1210,7 +1210,8 @@ fn main() {
                 .after(flash::FlashSet),
         )
         .add_systems(FixedUpdate, taxi::fly.after(step))
-        .add_systems(Update, taxi::speeder.before(sync))
+        .init_resource::<viewer_bodies::own_body::OwnSeat>()
+        .add_systems(Update, (taxi::speeder, taxi::seat).chain().before(sync))
         .add_systems(Update, taxi::lean.after(sync))
         .add_systems(Update, taxi::notice)
         .add_systems(Update, taxi::leave)

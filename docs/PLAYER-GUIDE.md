@@ -9,7 +9,7 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Move | W and S move, A and D turn, Q and E strafe | left stick (the further you tilt it, the faster you go, from a walk to a jog to a run) |
 | Look | right mouse (the turn keys strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
@@ -32,6 +32,26 @@ to 12, so strafing has no key of its own there. The turn keys move you sideways
 in the action camera. If you already gave A, D, Q or E another job in an older
 version, that key keeps its job, and you have to choose a key for the movement
 it would have had.
+
+**Speed with the left stick.** The character starts with a slow walk. As you tilt the
+stick further, the walk gets faster, then it becomes a jog, and near the rim it
+becomes a run. With Sprint turned on, the run is faster too. The movement keys always
+give full speed, unless you turned on the walk with its key.
+
+**First person.** You can look through your character's eyes. Turn on First Person
+View on the Camera page of the Addons tab in Preferences, or choose a key for it under
+Movement & Camera on the Key Bindings tab. It has no key at first. You see your
+character's own body, hands and weapons. The head, the hair, the helmet and the hood
+are hidden, but you still see their shadow. In a taxi you look out from the passenger's
+seat, also while the character gets in and out. The view turns with the taxi, and you
+can still look around. The camera stays outside of a taxi without a seat. It also leaves
+the character's head in conversations and when they are defeated.
+
+Two sliders on the same Camera page belong to this view. First Person Field of View
+sets how much you see from left to right, between 60 and 110 degrees. First Person Head
+Bob sets how much the camera moves with your character's steps. At 0% the camera stays
+calm. At 100%, it moves as much as your character's body. You can choose up to 200%, and
+it is 50% at first.
 
 **A gamepad in conversations.** The left stick moves a glowing ball in the middle
 of the wheel. The reply that it points at lights up, and A takes that reply. The
@@ -545,9 +565,9 @@ first:
   damage you, your companion and your enemies deal, and you can still move each
   slider yourself. You choose the difficulty and the way to learn abilities in the
   character creator, and every character keeps their own.
-- **Camera:** how far to the side and how high the camera stands. The Classic
-  and Tactical styles share one pair of settings, and the Action style has its
-  own.
+- **Camera:** the first person view with its field of view and its head bob, and how
+  far to the side and how high the camera stands otherwise. The Classic and Tactical
+  styles share one pair of settings for that, and the Action style has its own.
 - **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its

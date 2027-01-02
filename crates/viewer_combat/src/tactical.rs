@@ -287,6 +287,8 @@ fn paused_input(g: &mut Game) {
 /// How fast the game goes while the ability wheel is open, with the option
 /// that slows it on.
 const WHEEL_SPEED: f32 = 0.25;
+/// How long the game takes to get there and back, in seconds.
+const WHEEL_EASE: f32 = 0.2;
 
 /// Stops and starts the game's clock with the pause, and ends a pause that
 /// something else has overtaken. The open ability wheel slows the clock, and
@@ -295,6 +297,7 @@ const WHEEL_SPEED: f32 = 0.25;
 pub fn run_clock(
     mut game: ResMut<Game>,
     mut clock: ResMut<Time<Virtual>>,
+    real: Res<Time<Real>>,
     loading: Option<Res<PendingAreaBuild>>,
     area_load: Option<Res<AreaLoad>>,
     picking: Option<Res<Picking>>,
@@ -336,7 +339,9 @@ pub fn run_clock(
     let slow = game.wheel_is_up() && game.menu.gameplay.ability_wheel_slow;
     let speed = if slow { WHEEL_SPEED } else { 1.0 };
     if clock.relative_speed() != speed {
-        clock.set_relative_speed(speed);
+        let now = clock.relative_speed();
+        let change = (1.0 - WHEEL_SPEED) * real.delta_secs() / WHEEL_EASE;
+        clock.set_relative_speed(now + (speed - now).clamp(-change, change));
     }
 }
 
@@ -399,11 +404,19 @@ mod tests {
         }
     }
 
-    /// One frame of [`run_clock`]. Returns the clock's speed after it.
-    fn clock_after(app: &mut App) -> f32 {
+    /// One frame of [`run_clock`] after this many seconds. Returns the clock's
+    /// speed after it.
+    fn clock_in(app: &mut App, seconds: f32) -> f32 {
         use bevy::ecs::system::RunSystemOnce;
+        let step = std::time::Duration::from_secs_f32(seconds);
+        let mut real = app.world_mut().get_resource_or_init::<Time<Real>>();
+        real.advance_by(step);
         app.world_mut().run_system_once(run_clock).unwrap();
         app.world().resource::<Time<Virtual>>().relative_speed()
+    }
+
+    fn clock_after(app: &mut App) -> f32 {
+        clock_in(app, 1.0)
     }
 
     #[test]
@@ -415,6 +428,9 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(g)
             .insert_resource(Time::<Virtual>::default());
+        // It gets there step by step.
+        let half = clock_in(&mut app, WHEEL_EASE / 2.0);
+        assert!((half - (1.0 + WHEEL_SPEED) / 2.0).abs() < 1e-4, "{half}");
         assert_eq!(clock_after(&mut app), WHEEL_SPEED);
         let mut g = app.world_mut().resource_mut::<Game>();
         g.menu.gameplay.ability_wheel_slow = false;
@@ -638,6 +654,7 @@ mod tests {
         toggle_pause(&mut g);
         app.insert_resource(g)
             .insert_resource(Time::<Virtual>::default())
+            .init_resource::<Time<Real>>()
             .add_systems(Update, run_clock);
         app.update();
         assert!(app.world().resource::<Time<Virtual>>().is_paused());

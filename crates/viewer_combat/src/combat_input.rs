@@ -1,6 +1,7 @@
 //! Player input, menu/picker actions, target picking, missions, combat step, and sync.
 
 use super::*;
+use crate::own_eyes::OwnEyes;
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use bevy::tasks::{Task, block_on};
 use play::CoverOrder;
@@ -12,6 +13,7 @@ use viewer::options::CombatStyle;
 use viewer::wheel_places::WheelSlot;
 use viewer_area::area_stream::object_use;
 use viewer_area::hydra_runner::owners;
+use viewer_bodies::own_body::{self, OwnBody, OwnSeat};
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +71,13 @@ pub fn read_input(
     if g.ability_wheel.open {
         // Scrolling down goes to the next entry.
         g.ability_wheel.scroll(-notches.round() as i32);
-    } else if notches != 0.0 && !g.creating && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
+    } else if notches != 0.0
+        && !g.creating
+        && !g.hud_pointer
+        && !g.menu.open
+        && !g.menu.gameplay.first_person
+        && g.talk.is_none()
+    {
         let tuned = viewer::tune::Movement::current();
         let step = (1.0 + tuned.camera_zoom_step.max(0.0)).powf(-notches);
         g.zoom_target = (g.zoom_target * step).clamp(
@@ -165,7 +173,7 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
-        g.frame.stick_walk = false;
+        g.frame.stick_pace = None;
         g.steer_keys = play::steer::Keys::default();
         g.mouse_steer = false;
         g.autorun = false;
@@ -377,7 +385,7 @@ pub fn read_input(
         cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
-    frame.stick_walk = stick_walks(g, &frame);
+    frame.stick_pace = stick_pace(g, &frame);
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -393,37 +401,42 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
-        g.frame.stick_walk = false;
+        g.frame.stick_pace = None;
     }
 }
 
-/// Whether the left stick's small tilt makes the player walk this frame. It
-/// does not when the keys or Autoplay move the player, and a held combat
-/// sprint goes before it. Call it after [`steer`]. The simulation step walks
-/// by `Game::frame`, and so do the bodies.
-fn stick_walks(g: &Game, f: &Frame) -> bool {
-    f.stick_walk
-        && !g.steered
-        && !g.menu.gameplay.autoplay
-        && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+/// The pace that the left stick's tilt gives the player in this frame. There
+/// is none when the keys or Autoplay move the player, and a held combat sprint
+/// goes before it. Call it after [`steer`]. The simulation step goes by
+/// `Game::frame`, and so do the bodies.
+fn stick_pace(g: &Game, f: &Frame) -> Option<f32> {
+    f.stick_pace.filter(|_| {
+        !g.steered
+            && !g.menu.gameplay.autoplay
+            && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+    })
 }
 
-/// Shortens the player's steps to the walk's length while the stick walks
-/// them. Sprint and other speed buffs stay on the player, so that a small tilt
-/// does not take the Sprint buff off and put it back on. A slow that is
-/// already slower than a walk stays as it is.
-fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
-    let speed = w.speed_of(PLAYER);
-    if speed <= sim::WALK_SPEED {
+/// Makes the player's steps as long as the stick's pace asks for. Sprint and
+/// other speed buffs stay on the player, so that a small tilt does not take
+/// the Sprint buff off and put it back on. The sim moves everyone by whole
+/// centimetres. What a step leaves over is kept in `rest` for the next one, so
+/// that a slow walk keeps its speed and its direction.
+fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)], pace: f32, rest: &mut [f32; 2]) {
+    let full = w.speed_of(PLAYER) as f32;
+    if full <= 0.0 {
         return;
     }
-    let share = sim::WALK_SPEED as f32 / speed as f32;
+    let speed = viewer::pace::speed(pace, full);
     for (who, intent) in intents {
         if let Intent::Move { x, y } = intent
             && *who == PLAYER
         {
-            *x *= share;
-            *y *= share;
+            for (share, rest) in [x, y].into_iter().zip(rest.iter_mut()) {
+                let wanted = *share * speed + *rest;
+                *rest = wanted - wanted.round();
+                *share = wanted.round() / full;
+            }
         }
     }
 }
@@ -3922,6 +3935,19 @@ pub fn act(g: &mut Game, f: &Frame) {
             }
             Action::Interact => g.interact = true,
             Action::ToggleHud => g.hud_hidden = !g.hud_hidden,
+            Action::FirstPerson => {
+                let first_person = !g.menu.gameplay.first_person;
+                g.menu.gameplay.first_person = first_person;
+                g.log.push(
+                    if first_person {
+                        "first person on"
+                    } else {
+                        "first person off"
+                    }
+                    .into(),
+                );
+                (openhero_state::hooks().save_gameplay)(g);
+            }
             Action::Menu => {
                 if g.flash_hud {
                     g.escape = true;
@@ -4368,7 +4394,9 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
         if (g.mouse_run || g.autorun) && keys.forward == 0.0 {
             keys.forward = 1.0;
         }
-        let s = steer_keys(keys, g.mouse_steer, g.facing, g.rig.yaw, rates, dt);
+        // In first person the character faces where the player looks.
+        let facing = if g.rig.in_head() { g.rig.yaw } else { g.facing };
+        let s = steer_keys(keys, g.mouse_steer, facing, g.rig.yaw, rates, dt);
         g.facing = s.facing;
         g.rig.yaw = s.camera_yaw;
         g.movement = s.movement;
@@ -4554,7 +4582,10 @@ pub fn update_body_yaw(g: &mut Game, dt: f32) {
         let rel = wrap(way - g.facing);
         let is_fwd = !play::steer::bearing_is_backpedal(rel.to_degrees());
         let raw_bearing = if is_fwd { rel } else { wrap(rel + PI) };
-        let full_turn = g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5;
+        // In the first person view a body that turned all the way would have its
+        // shoulder in front of the camera.
+        let full_turn =
+            g.rig.mode == Mode::Classic && tuned.strafe_body_turn > 0.5 && !g.rig.in_head();
         if full_turn {
             raw_bearing
         } else {
@@ -6879,6 +6910,7 @@ pub fn step(
         mut guard_busy,
         mut stray_log_at,
         mut fallen_log_at,
+        mut stick_rest,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -6897,6 +6929,7 @@ pub fn step(
         Local<bool>,
         Local<u64>,
         Local<u64>,
+        Local<[f32; 2]>,
     ),
 ) {
     if pending.is_some() || game.tactical.paused {
@@ -7220,15 +7253,15 @@ pub fn step(
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        // The walk toggle and a small tilt of the stick both walk.
-        me.speed = if g.walking || g.frame.stick_walk {
+        me.speed = if g.walking {
             sim::WALK_SPEED
         } else {
             sim::BASE_RUN_SPEED
         };
     }
-    if g.frame.stick_walk {
-        walk_by_stick(&g.world, &mut intents);
+    match g.frame.stick_pace {
+        Some(pace) => walk_by_stick(&g.world, &mut intents, pace, &mut stick_rest),
+        None => *stick_rest = [0.0; 2],
     }
     if *post_step_events > 0 {
         let keep = g.world.events.len().saturating_sub(*post_step_events);
@@ -9179,6 +9212,8 @@ pub fn sync(
         ),
     >,
     mut unseen: crate::unseen::UnseenCheck,
+    (mut own_eyes, own_seat): (Local<OwnEyes>, Option<Res<OwnSeat>>),
+    joints: Query<&Transform, (Without<Body>, Without<MainCamera>, Without<TargetMarker>)>,
 ) {
     let g = &mut *game;
     let dt = time.delta_secs();
@@ -9224,17 +9259,19 @@ pub fn sync(
                 } else {
                     g.facing = turn_toward(g.facing, target_yaw, TURN_RATE * dt);
                 }
-            } else if follows {
+            } else if follows || g.rig.in_head() {
                 g.facing = g.rig.yaw;
             } else if moving {
                 g.facing = g.movement.0.atan2(g.movement.1);
             }
+        } else if g.rig.in_head() {
+            g.facing = g.rig.yaw;
         } else if moving {
             g.facing = g.movement.0.atan2(g.movement.1);
         }
     }
     update_body_yaw(g, dt);
-    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let feet = walk.seen_feet(&g.world).unwrap_or(Vec3::ZERO);
     // A conversation films itself from its cutscene director's camera shot
     // (or the older stage fallback when no director shot exists), and the
     // player's camera takes over again when it closes.
@@ -9251,14 +9288,43 @@ pub fn sync(
     // hidden for first person while it is open.
     let filming =
         director_shot.is_some() || legacy_shot.is_some() || g.talk.is_some() || creating.is_some();
+    // Character select uses the same camera with a lens of its own.
+    let lens = (openhero_state::hooks().charselect_lens)();
+    let plays = !filming && lens <= 1.0 && g.world.unit(PLAYER).is_some_and(|u| u.alive());
+    g.rig
+        .go_into_head(g.menu.gameplay.first_person && plays, dt);
+    // The bodies get their new pose after this, so the eyes are where they were
+    // in the picture before.
+    let own_pose = bodies
+        .iter()
+        .filter(|body| g.rig.into_head > 0.0 && body.1.0 == PLAYER)
+        .find_map(|(_, _, _, at, _, _, body, _)| {
+            let mut pose =
+                own_body::own_pose(body?, at.scale, |joint| joints.get(joint).ok().copied())?;
+            pose.seat = own_seat.as_ref().and_then(|seat| seat.0);
+            pose.feet = feet;
+            Some(pose)
+        });
+    let bob = g.menu.gameplay.first_person_bob;
+    let own_shift = own_eyes.step(&mut g.rig, own_pose.as_ref(), g.body_yaw, bob, dt);
     // Restored to unsmoothed `camera_view` (vertical height smoothing lagged
     // during jumping and climbing stairs; see docs/CAMERA-AND-INTERACTION-SPEC.md
     // to re-enable `viewer::camera_view_smoothed`).
     let (eye, look, head) = camera_view(&g.rig, feet, &walk.collision);
     let first_person = head && !filming;
-    // In first person the world's camera no longer draws the player, but
+    // In first person the world's camera no longer draws the player's head, but
     // the character sheet's preview and the portrait still do.
-    (openhero_state::hooks().set_player_first_person)(first_person);
+    let shown = if first_person {
+        own_eyes.shown(&g.rig, own_pose.as_ref())
+    } else {
+        OwnBody::Whole
+    };
+    own_body::show(shown);
+    // Where the picture has a unit that is not the player.
+    let seen = |u: &sim::Unit| {
+        let walks = walk.seen_foe(u.id);
+        walks.unwrap_or_else(|| to_bevy(u.position))
+    };
     for (entity, body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
@@ -9284,13 +9350,14 @@ pub fn sync(
                     .player_pose
                     .map_or(feet, |pose| Vec3::from(pose.position))
             }
-        } else if let Some(fw) = walk.foes.get(&u.id) {
-            area_to_bevy(fw.motion.feet)
         } else {
-            to_bevy(u.position)
+            seen(u)
         };
         t.translation = at + Vec3::Y * lift;
         if u.id == PLAYER {
+            if !filming {
+                t.translation += own_shift;
+            }
             if let Some(pose) = cutscene.player_pose {
                 t.rotation = Quat::from_rotation_y(pose.model_yaw());
             } else {
@@ -9301,7 +9368,7 @@ pub fn sync(
         } else if let Some(goal) = u.target.and_then(|t| g.world.unit(t))
             && u.alive()
         {
-            let to = |p: [i32; 3]| p.map(|v| v as f32);
+            let goal_at = if goal.id == PLAYER { feet } else { seen(goal) };
             // A dressed body faces +Z at rest, as the player's does.
             let turn = if skinned.is_some() {
                 std::f32::consts::PI
@@ -9309,7 +9376,7 @@ pub fn sync(
                 0.0
             };
             t.rotation = Quat::from_rotation_y(
-                -targeting::face_yaw(to(u.position), to(goal.position)) + turn,
+                -targeting::face_yaw(viewer::from_bevy(at), viewer::from_bevy(goal_at)) + turn,
             );
         } else if u.alive()
             && let Some(yaw) = walk.foes.get(&u.id).and_then(|fw| fw.facing_yaw)
@@ -9388,7 +9455,7 @@ pub fn sync(
             cam_tf.rotation *= Quat::from_euler(EulerRot::YXZ, 0.0, kick_rad, kick_rad * 0.45);
         }
         *c = cam_tf;
-        fov = (openhero_state::hooks().charselect_lens)();
+        fov = lens;
         if fov <= 1.0 && action_camera(g) {
             let action_tuned = viewer::tune::ActionMode::current();
             g.action_fov_kick.ease_secs = action_tuned.fov_ease_seconds;
@@ -9407,9 +9474,21 @@ pub fn sync(
                 + g.aim_zoom.fov_offset(&g.weapon_feel.values()))
             .clamp(1.0, play::camera::FOV_Y_MAX);
         }
+        let share = g.rig.head_share();
+        if share > 0.0 {
+            let aspect = projection
+                .single()
+                .map_or(play::camera::ASPECT, |p| match p {
+                    Projection::Perspective(p) => p.aspect_ratio,
+                    _ => play::camera::ASPECT,
+                });
+            fov = first_person_fov(g, fov, aspect, share);
+        }
     }
     if let Ok(mut p) = projection.single_mut() {
         set_fov(&mut p, fov);
+        let own_arms = shown == OwnBody::NoHead;
+        set_near(&mut p, if own_arms { NEAR_AT_EYES } else { NEAR });
     }
     let target = g
         .world
@@ -9420,7 +9499,7 @@ pub fn sync(
     if let Ok((mut t, mut vis)) = marker.single_mut() {
         match target {
             Some(u) => {
-                t.translation = to_bevy(u.position) + Vec3::Y * 0.03;
+                t.translation = seen(u) + Vec3::Y * 0.03;
                 if *vis != Visibility::Visible {
                     *vis = Visibility::Visible;
                 }
@@ -9457,6 +9536,22 @@ pub fn sync(
     }
 }
 
+/// The vertical field of view, in degrees, when the camera has gone `share` of
+/// the way into the character's head. `fov` is the one from behind the
+/// character, or 0 for the viewer's own. What a dodge, a sprint or aiming adds
+/// to it stays.
+fn first_person_fov(g: &Game, fov: f32, aspect: f32, share: f32) -> f32 {
+    use play::camera::{FOV_Y, FOV_Y_MAX, vertical_fov};
+    let behind = if action_camera(g) {
+        viewer::tune::ActionMode::current().base_fov_degrees
+    } else {
+        FOV_Y
+    };
+    let fov = if fov > 1.0 { fov } else { FOV_Y };
+    let chosen = vertical_fov(g.menu.gameplay.first_person_fov, aspect);
+    (fov + (chosen - behind) * share).clamp(1.0, FOV_Y_MAX)
+}
+
 /// A conversation shot's vertical field of view, in degrees (0 when the
 /// mark stored none, which keeps the viewer's own).
 pub fn set_fov(projection: &mut Projection, degrees: f32) {
@@ -9469,6 +9564,19 @@ pub fn set_fov(projection: &mut Projection, degrees: f32) {
         && (p.fov - want).abs() > 1e-4
     {
         p.fov = want;
+    }
+}
+
+/// How close to the camera things are still drawn, in metres. In the first person
+/// view the character's own arms and weapon can be very close.
+const NEAR: f32 = 0.1;
+const NEAR_AT_EYES: f32 = 0.04;
+
+fn set_near(projection: &mut Projection, metres: f32) {
+    if let Projection::Perspective(p) = projection
+        && p.near != metres
+    {
+        p.near = metres;
     }
 }
 
@@ -10497,6 +10605,13 @@ mod respawn_tests {
         let limit = viewer::tune::Animation::current()
             .aim_limit_degrees
             .to_radians();
+        assert!((g.loco_bearing - limit).abs() < 1e-5);
+        // So does the first person view in the other styles.
+        g.rig.mode = Mode::Classic;
+        update_body_yaw(&mut g, 0.5);
+        assert!(g.loco_bearing > limit + 0.1);
+        g.rig.into_head = 1.0;
+        update_body_yaw(&mut g, 0.5);
         assert!((g.loco_bearing - limit).abs() < 1e-5);
     }
 
@@ -12042,53 +12157,117 @@ mod action_control_tests {
     }
 
     #[test]
-    fn a_small_tilt_of_the_stick_walks_without_the_walk_toggle() {
+    fn the_sticks_tilt_sets_the_speed_without_the_walk_toggle() {
         let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
         g.menu.gameplay.autoplay = false;
         g.walking = false;
-        // One frame with the stick forward: whether it walks, and how far the
-        // player asks to go.
+        // One frame with the stick forward: its pace, and how far the player
+        // asks to go.
         let push = |g: &mut Game, raw: f32| {
             g.mapper.axis(PadAxis::LeftY, raw);
             let f = g.mapper.finish(0.016);
             steer(g, &f, 0.016);
-            let walks = stick_walks(g, &f);
+            let pace = stick_pace(g, &f);
             assert!(!g.walking, "the toggle stays off");
-            (walks, g.movement.0.hypot(g.movement.1))
+            (pace, g.movement.0.hypot(g.movement.1))
         };
         for mode in [Mode::Action, Mode::Classic] {
             g.rig.mode = mode;
-            for (raw, walks) in [(0.35, true), (1.0, false)] {
-                let (walked, length) = push(&mut g, raw);
-                assert_eq!(walked, walks, "{raw}");
+            let mut last = -1.0;
+            for raw in [0.35, 0.6, 1.0] {
+                let (pace, length) = push(&mut g, raw);
+                let pace = pace.unwrap();
+                assert!(pace > last, "{raw}");
                 assert!((length - 1.0).abs() < 1e-4, "{length}");
+                last = pace;
             }
+            assert_eq!(last, 1.0);
         }
-        // A held combat sprint goes before the small tilt.
+        // A held combat sprint goes before a small tilt.
         push(&mut g, 0.0);
         me(&mut g).action_sprinting = true;
-        assert!(!push(&mut g, 0.35).0);
+        assert_eq!(push(&mut g, 0.35).0, None);
         me(&mut g).action_sprinting = false;
 
-        // A walk covers 8 cm a tick, also with a speed buff.
-        let step = |g: &Game| {
-            let mut intents = [
-                (PLAYER, Intent::Move { x: 0.0, y: 1.0 }),
-                (FOE, Intent::Move { x: 0.0, y: 1.0 }),
-            ];
-            walk_by_stick(&g.world, &mut intents);
-            intents.map(|(_, i)| match i {
-                Intent::Move { y, .. } => y,
-                _ => unreachable!(),
-            })
+        // How far `steps` steps in a direction go, in centimetres.
+        let go = |g: &Game, pace: f32, (x, y): (f32, f32), steps: usize| {
+            let mut rest = [0.0; 2];
+            let mut at = [0.0f32; 2];
+            for _ in 0..steps {
+                let mut intents = [
+                    (PLAYER, Intent::Move { x, y }),
+                    (FOE, Intent::Move { x: 0.0, y: 1.0 }),
+                ];
+                walk_by_stick(&g.world, &mut intents, pace, &mut rest);
+                let [(_, mine), (_, theirs)] = intents;
+                assert!(matches!(theirs, Intent::Move { x: 0.0, y: 1.0 }));
+                let Intent::Move { x, y } = mine else {
+                    unreachable!()
+                };
+                let full = g.world.speed_of(PLAYER) as f32;
+                // The sim rounds to whole centimetres.
+                for (at, share) in at.iter_mut().zip([x, y]) {
+                    let step = share * full;
+                    assert!((step - step.round()).abs() < 1e-3);
+                    *at += step.round();
+                }
+            }
+            at
         };
-        me(&mut g).speed = sim::WALK_SPEED;
-        assert_eq!(step(&g), [1.0, 1.0]);
-        me(&mut g).speed = sim::SPRINT_SPEED;
-        let [mine, theirs] = step(&g);
-        let covered = mine * g.world.speed_of(PLAYER) as f32;
-        assert!((covered - sim::WALK_SPEED as f32).abs() < 1e-3);
-        assert_eq!(theirs, 1.0);
+        for (speed, pace, a_step) in [
+            (sim::BASE_RUN_SPEED, 0.0, 5.6),
+            (sim::BASE_RUN_SPEED, 0.5, 10.3),
+            (sim::BASE_RUN_SPEED, 1.0, 15.0),
+            (sim::SPRINT_SPEED, 0.0, 5.6),
+            (sim::SPRINT_SPEED, 1.0, 20.0),
+            (sim::WALK_SPEED, 1.0, 8.0),
+        ] {
+            me(&mut g).speed = speed;
+            let way = 5f32.to_radians();
+            let [x, y] = go(&g, pace, way.sin_cos(), 100);
+            // Also a slow walk keeps its speed and its direction.
+            assert!((x.hypot(y) - a_step * 100.0).abs() < 1.5, "{speed} {pace}");
+            assert!((x.atan2(y) - way).abs() < 0.003, "{speed} {pace}");
+        }
+    }
+
+    #[test]
+    fn first_person_has_a_key_and_the_character_faces_where_the_player_looks() {
+        use play::camera::{FOV_Y, FOV_Y_MAX};
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_mouse());
+        assert!(!g.menu.gameplay.first_person);
+        act(&mut g, &down(Action::FirstPerson));
+        assert!(g.menu.gameplay.first_person);
+        act(&mut g, &down(Action::FirstPerson));
+        assert!(!g.menu.gameplay.first_person);
+
+        // In the classic camera W goes where the character faces. In first
+        // person that is where the camera looks.
+        g.menu.gameplay.autoplay = false;
+        g.rig.mode = Mode::Classic;
+        (g.facing, g.rig.yaw) = (0.0, 1.0);
+        g.steer_keys.forward = 1.0;
+        let f = g.mapper.finish(0.016);
+        steer(&mut g, &f, 0.016);
+        assert!(g.facing.abs() < 1e-4);
+        g.rig.yaw = 1.0;
+        g.rig.go_into_head(true, 1.0);
+        steer(&mut g, &f, 0.016);
+        assert!((g.facing - 1.0).abs() < 1e-4);
+        assert!((g.movement.0 - 1f32.sin()).abs() < 1e-4);
+
+        // The field of view goes over to the chosen one, and what a dodge adds
+        // to it stays.
+        g.menu.gameplay.first_person_fov = 90.0;
+        assert!((first_person_fov(&g, 0.0, 1.6, 0.0) - FOV_Y).abs() < 1e-3);
+        assert!((first_person_fov(&g, 0.0, 1.6, 1.0) - 64.01).abs() < 0.01);
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        let behind = viewer::tune::ActionMode::current().base_fov_degrees;
+        assert!((first_person_fov(&g, behind + 5.0, 1.6, 1.0) - 69.01).abs() < 0.01);
+        assert!((first_person_fov(&g, behind + 5.0, 1.6, 0.0) - behind - 5.0).abs() < 1e-3);
+        g.menu.gameplay.first_person_fov = 110.0;
+        assert_eq!(first_person_fov(&g, behind, 1.0, 1.0), FOV_Y_MAX);
     }
 
     #[test]

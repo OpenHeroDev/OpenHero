@@ -64,6 +64,18 @@ pub struct Rig {
     /// The player freed the cursor in action mode with `FreeCursor`, and it
     /// stays free until they press it again or leave action mode.
     pub cursor_released: bool,
+    /// How much of the way into the character's head the camera has gone for
+    /// the first person view, from 0.0 to 1.0 ([`Rig::go_into_head`]).
+    pub into_head: f32,
+    /// Where the first person view looks from: how many metres the character's
+    /// eyes are to the left of the place [`EYE_HEIGHT`] above the feet, higher
+    /// than it, and ahead of it. The camera's yaw says what is left and ahead.
+    pub eyes: [f32; 3],
+    /// The first person view waits, because the player gets into a taxi or out of
+    /// it, or rides in one without a seat.
+    pub stays_out: bool,
+    /// The player sits in a taxi.
+    pub sits: bool,
 }
 
 impl Default for Rig {
@@ -81,7 +93,108 @@ impl Default for Rig {
             shoulder_swap_rate: DEFAULT_SHOULDER_SWAP_RATE,
             cursor_free: true,
             cursor_released: false,
+            into_head: 0.0,
+            eyes: [0.0; 3],
+            stays_out: false,
+            sits: false,
         }
+    }
+}
+
+/// How long the camera takes to get into the character's head, or out of it
+/// again, in seconds.
+pub const HEAD_SECS: f32 = 0.25;
+
+/// How long the first person view takes to follow a change of the character's
+/// pose, such as crouching, in seconds. The steps of a run are much faster, so
+/// they hardly move it.
+const EYES_CALM_SECS: f32 = 0.3;
+/// How long it takes to follow the steps, in seconds. A jolt is softer then.
+const EYES_BOB_SECS: f32 = 0.04;
+/// The most that the character's steps move the camera to a side, up or down,
+/// in metres.
+const EYES_BOB_MAX: f32 = 0.08;
+/// The camera stays at least this far above the character's feet, in metres.
+const EYES_LOWEST: f32 = 0.9;
+/// The camera goes no further ahead of the character's feet than this, in
+/// metres, so that it cannot get into a wall.
+const EYES_AHEAD_MAX: f32 = 0.15;
+/// The same while the character looks down and leans ahead for it. A character's
+/// feet stay 0.35 metres away from every wall.
+const EYES_LEAN_MAX: f32 = 0.27;
+/// How far a character who looks down puts the head ahead of the chest, in metres.
+/// From right above the neck the camera would look into the clothes.
+const LEAN: f32 = 0.2;
+/// How far down the character looks when the lean begins, and when it is
+/// complete, in radians from straight ahead.
+const LEAN_FROM: f32 = 25.0 * std::f32::consts::PI / 180.0;
+const LEAN_TO: f32 = 70.0 * std::f32::consts::PI / 180.0;
+
+/// How far the head is ahead of the chest, in metres, while the character looks
+/// `down` by so many radians.
+pub fn lean_ahead(down: f32) -> f32 {
+    let t = ((down - LEAN_FROM) / (LEAN_TO - LEAN_FROM)).clamp(0.0, 1.0);
+    LEAN * t * t * (3.0 - 2.0 * t)
+}
+
+/// Turns the place of the character's eyes, which moves with every step, into a
+/// place for the camera of the first person view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EyeFollow {
+    /// The eyes' place with the steps smoothed out, after one pass and after two.
+    calm: Option<[[f32; 3]; 2]>,
+    /// The eyes' place with the steps still in it.
+    steps: [f32; 3],
+}
+
+/// What [`EyeFollow`] makes of the eyes' place.
+#[derive(Debug, Clone, Copy)]
+pub struct EyePlace {
+    calm: [f32; 3],
+    sway: [f32; 3],
+}
+
+impl EyePlace {
+    /// The camera's place for a character who walks. It stays over the feet, and
+    /// `lean` is how far the head is ahead of the chest ([`lean_ahead`]).
+    pub fn on_foot(&self, lean: f32) -> [f32; 3] {
+        let ahead = self.calm[2].clamp(0.0, EYES_AHEAD_MAX);
+        [
+            self.sway[0],
+            self.calm[1].max(EYES_LOWEST) + self.sway[1],
+            (ahead + lean).min(EYES_LEAN_MAX),
+        ]
+    }
+
+    /// The camera's place for a character who sits.
+    pub fn seated(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.calm[i] + self.sway[i])
+    }
+}
+
+impl EyeFollow {
+    /// Follows the eyes. `eyes` is their place in metres to the left of the feet,
+    /// above them and ahead of them. `bob` says how much of the steps' motion the
+    /// camera takes: 0 is none of it, and 1 is as much as the character moves.
+    pub fn step(&mut self, eyes: [f32; 3], bob: f32, dt: f32) -> EyePlace {
+        let toward = |now: &mut [f32; 3], goal: [f32; 3], secs: f32| {
+            let share = 1.0 - (-dt.max(0.0) / secs).exp();
+            for (now, goal) in now.iter_mut().zip(goal) {
+                *now += (goal - *now) * share;
+            }
+        };
+        if self.calm.is_none() {
+            self.steps = eyes;
+        }
+        let [once, twice] = self.calm.get_or_insert([eyes; 2]);
+        toward(once, eyes, EYES_CALM_SECS);
+        toward(twice, *once, EYES_CALM_SECS);
+        toward(&mut self.steps, eyes, EYES_BOB_SECS);
+        let calm = *twice;
+        let sway = std::array::from_fn(|i| {
+            EYES_BOB_MAX * ((self.steps[i] - calm[i]) / EYES_BOB_MAX).tanh() * bob
+        });
+        EyePlace { calm, sway }
     }
 }
 
@@ -338,9 +451,50 @@ impl Rig {
     }
 
     /// Snaps the camera yaw behind `character_yaw` and restores default pitch.
+    /// In first person the character then looks straight ahead.
     pub fn reset_behind(&mut self, character_yaw: f32) {
         self.yaw = character_yaw.rem_euclid(std::f32::consts::TAU);
-        self.pitch = -0.38;
+        self.pitch = if self.in_head() { 0.0 } else { -0.38 };
+    }
+
+    /// Moves the camera on toward the character's head while `first_person` is
+    /// on, and back to its own place while it is off.
+    pub fn go_into_head(&mut self, first_person: bool, dt: f32) {
+        let step = dt / HEAD_SECS;
+        self.into_head = if first_person && !self.stays_out {
+            (self.into_head + step).min(1.0)
+        } else {
+            (self.into_head - step).max(0.0)
+        };
+    }
+
+    /// Whether the player sees through the character's eyes, or will in a
+    /// moment.
+    pub fn in_head(&self) -> bool {
+        self.into_head > 0.5
+    }
+
+    /// [`Self::into_head`] with a soft start and end.
+    pub fn head_share(&self) -> f32 {
+        let t = self.into_head;
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The rig as the picture uses it. On the way into the character's head
+    /// the distance and the offsets get smaller, and there they are gone. The
+    /// rig itself keeps them for the way back. The camera moves to the
+    /// character's eyes in the same time.
+    pub fn drawn(&self) -> Rig {
+        let share = self.head_share();
+        let left = 1.0 - share;
+        Rig {
+            eyes: self.eyes.map(|v| v * share),
+            distance: self.distance * left,
+            shoulder: self.shoulder * left,
+            vertical_offset: self.vertical_offset * left,
+            plain_vertical: self.plain_vertical * left,
+            ..*self
+        }
     }
 
     /// Whether the character should turn to face the camera's yaw now.
@@ -454,6 +608,13 @@ pub const FOV_Y: f32 = 50.0;
 /// Maximum permitted vertical field of view, in degrees (`pi / 2` rad).
 pub const FOV_Y_MAX: f32 = 90.0;
 
+/// The vertical field of view for a horizontal one, both in degrees, in a
+/// picture that is `aspect` times as wide as it is high.
+pub fn vertical_fov(horizontal: f32, aspect: f32) -> f32 {
+    let half = (horizontal.to_radians() / 2.0).tan() / aspect.max(0.1);
+    2.0 * half.atan().to_degrees()
+}
+
 /// Width over height of the viewer's window when it opens: 16 by 9. The
 /// window can be dragged to another shape, which the pass follows; the
 /// report has no window, so it judges this one.
@@ -501,6 +662,155 @@ pub fn orbit(rig: &Rig, feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 mod tests {
     use super::*;
     use crate::weapon_feel::WeaponFeel;
+
+    #[test]
+    fn the_camera_goes_into_the_head_and_back_to_its_place() {
+        let mut rig = Rig {
+            mode: Mode::Action,
+            shoulder: 0.5,
+            ..Rig::default()
+        };
+        let own = rig;
+        let feet = [1.0, 2.0, 3.0];
+        let mut last = own.distance;
+        for _ in 0..30 {
+            rig.go_into_head(true, 0.01);
+            let now = rig.drawn().distance;
+            assert!(now <= last);
+            last = now;
+        }
+        assert!(rig.in_head() && last == 0.0);
+        let (eye, look) = orbit(&rig.drawn(), feet);
+        assert_eq!(eye, [1.0, 2.0, 3.0 + EYE_HEIGHT]);
+        let forward = rig.forward();
+        for axis in 0..3 {
+            assert!((look[axis] - eye[axis] - forward[axis]).abs() < 1e-6);
+        }
+        // A reset of the camera looks straight ahead there.
+        rig.reset_behind(1.0);
+        assert_eq!((rig.yaw, rig.pitch), (1.0, 0.0));
+        for _ in 0..30 {
+            rig.go_into_head(false, 0.01);
+        }
+        assert_eq!(rig.into_head, 0.0);
+        let (back, _) = orbit(&rig.drawn(), feet);
+        assert_eq!(back, orbit(&rig, feet).0);
+        assert_eq!((rig.distance, rig.shoulder), (own.distance, own.shoulder));
+        rig.reset_behind(1.0);
+        assert_eq!(rig.pitch, own.pitch);
+        // On a taxi ride the camera stays outside.
+        rig.stays_out = true;
+        rig.go_into_head(true, 1.0);
+        assert_eq!(rig.into_head, 0.0);
+    }
+
+    /// The camera's places in the first person view while the eyes go through
+    /// `eyes`, a place for each moment, for three seconds.
+    fn followed(eyes: impl Fn(f32) -> [f32; 3], bob: f32, fps: f32) -> Vec<[f32; 3]> {
+        let mut follow = EyeFollow::default();
+        (0..(3.0 * fps) as usize)
+            .map(|frame| {
+                let place = follow.step(eyes(frame as f32 / fps), bob, 1.0 / fps);
+                place.on_foot(0.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_head_goes_ahead_only_while_the_character_looks_down() {
+        assert_eq!(lean_ahead(-1.0), 0.0);
+        assert_eq!(lean_ahead(0.4), 0.0);
+        let halfway = lean_ahead((LEAN_FROM + LEAN_TO) / 2.0);
+        assert!((halfway - LEAN / 2.0).abs() < 1e-4, "{halfway}");
+        assert_eq!(lean_ahead(PITCH_LIMIT), LEAN);
+        // Near a wall the camera stops before it.
+        let mut follow = EyeFollow::default();
+        let eyes = follow.step([0.0, 1.7, 0.14], 0.5, 0.0);
+        assert!((eyes.on_foot(0.0)[2] - 0.14).abs() < 1e-5);
+        assert_eq!(eyes.on_foot(LEAN)[2], EYES_LEAN_MAX);
+    }
+
+    #[test]
+    fn a_seat_can_be_low_and_far_from_the_feet() {
+        let mut follow = EyeFollow::default();
+        for _ in 0..200 {
+            follow.step([0.4, 0.6, 1.2], 1.0, 1.0 / 60.0);
+        }
+        let eyes = follow.step([0.4, 0.6, 1.2], 1.0, 1.0 / 60.0);
+        for (at, want) in eyes.seated().into_iter().zip([0.4, 0.6, 1.2]) {
+            assert!((at - want).abs() < 1e-3, "{at} {want}");
+        }
+        assert_eq!(eyes.on_foot(0.0)[1], EYES_LOWEST);
+    }
+
+    /// The lowest and the highest place of the last second.
+    fn range(places: &[[f32; 3]], axis: usize) -> (f32, f32) {
+        let last = places[places.len() * 2 / 3..].iter().map(|at| at[axis]);
+        last.fold((f32::MAX, f32::MIN), |(low, high), v| {
+            (low.min(v), high.max(v))
+        })
+    }
+
+    #[test]
+    fn the_steps_move_the_first_person_camera_as_much_as_the_player_wants() {
+        // A run: three steps a second, and the head leans ahead of the feet.
+        let run = |t: f32| {
+            let step = t * 3.0 * std::f32::consts::TAU;
+            [
+                0.1 + 0.02 * (step * 0.5).sin(),
+                1.7 + 0.04 * step.sin(),
+                0.3,
+            ]
+        };
+        let size = |bob: f32| {
+            let (low, high) = range(&followed(run, bob, 60.0), 1);
+            (high - low) / 2.0
+        };
+        assert!(size(0.0) < 0.002, "{}", size(0.0));
+        assert!((0.012..0.02).contains(&size(0.5)), "{}", size(0.5));
+        assert!((0.024..0.04).contains(&size(1.0)), "{}", size(1.0));
+        assert!((size(2.0) - 2.0 * size(1.0)).abs() < 0.005);
+        let places = followed(run, 0.5, 60.0);
+        let ((left, right), (near, far)) = (range(&places, 0), range(&places, 2));
+        assert!(
+            left > -0.02 && right < 0.02,
+            "over the feet: {left} {right}"
+        );
+        assert_eq!((near, far), (EYES_AHEAD_MAX, EYES_AHEAD_MAX));
+        // It looks the same at every frame rate.
+        let (slow, fast) = (followed(run, 1.0, 45.0), followed(run, 1.0, 90.0));
+        for (slow, fast) in slow.iter().zip(fast.iter().step_by(2)) {
+            assert!((slow[1] - fast[1]).abs() < 0.008, "{slow:?} {fast:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_person_camera_follows_a_crouch_and_does_not_lie_down() {
+        // A new pose fades in over a fifth of a second.
+        let goes_down = |to: f32| {
+            move |t: f32| {
+                [
+                    0.0,
+                    1.7 + (to - 1.7) * ((t - 0.5) / 0.2).clamp(0.0, 1.0),
+                    0.1,
+                ]
+            }
+        };
+        let low = followed(goes_down(1.1), 0.5, 60.0);
+        assert!((low.last().unwrap()[1] - 1.1).abs() < 0.01);
+        // No frame moves it by more than a few centimetres.
+        let jump = low.windows(2).map(|w| (w[0][1] - w[1][1]).abs());
+        assert!(jump.fold(0.0, f32::max) < 0.03);
+        let lies = followed(goes_down(0.2), 0.0, 60.0);
+        assert!((lies.last().unwrap()[1] - EYES_LOWEST).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_field_of_view_from_left_to_right_gives_the_one_from_top_to_bottom() {
+        assert!((vertical_fov(90.0, 1.0) - 90.0).abs() < 1e-3);
+        assert!((vertical_fov(90.0, 1.6) - 64.01).abs() < 0.01);
+        assert!((vertical_fov(90.0, 16.0 / 9.0) - 58.72).abs() < 0.01);
+    }
 
     #[test]
     fn modes_differ_in_who_looks() {
