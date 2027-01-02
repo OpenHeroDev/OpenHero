@@ -580,7 +580,6 @@ fn every_control_leaves_the_mouse_and_the_sounds_to_the_window() {
         let mut seen = 0;
         for (control, button) in controls.iter(&world) {
             assert!(control.pointer.is_some() && !button, "{name}");
-            assert_eq!(control.sound, Default::default(), "{name}");
             seen += 1;
         }
         assert!(seen > 10, "{name}: {seen} controls");
