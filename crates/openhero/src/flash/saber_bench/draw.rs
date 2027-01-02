@@ -1,7 +1,8 @@
-//! The workbench window's inside, in plain Bevy UI: the tabs, the hilt's
-//! sections, the picture of the hilt, the part or the materials picked, and
-//! the hints, which are buttons too. While the equipped lightsaber is shown
-//! the window has only its picture and what can be done with it.
+//! The workbench window's inside. The three tabs stand on a panel with the
+//! hilt's sections and the picture of the hilt. Below the panel are the part or
+//! the materials picked, and the hints, which are buttons too. While the
+//! equipped lightsaber is shown the window has only its picture and what can be
+//! done with it.
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
@@ -11,7 +12,7 @@ use saber_parts::finish::{FINISHES, Finish};
 use saber_parts::hands::{Hands, Side};
 
 use super::ui_theme as theme;
-use super::{BenchRoot, Press, SaberBench, Viewport};
+use super::{BenchRoot, Page, Press, SaberBench, Viewport};
 use crate::flash::retail_ui::{
     self, CAN_PAY, CANNOT_PAY, HEADING, Part, RetailControl, RetailFollows, RetailPart, SIZE_BODY,
     TEXT, widgets,
@@ -35,6 +36,22 @@ pub(super) const IN_ROW: usize = 27;
 /// inside is laid out in. A row is then 1,156 of the 1,192 there are.
 pub(super) const COLOUR: [f32; 2] = [38.0, 40.0];
 pub(super) const COLOUR_GAP: f32 = 5.0;
+
+/// The space between the window's edge and what is in it, on every side.
+pub(super) const MARGIN: f32 = 16.0;
+/// The space between the window's rows.
+const ROW_GAP: f32 = 12.0;
+/// The space between two things of one group, such as the buttons of a choice.
+const GAP: f32 = 8.0;
+/// The space between two groups in one row.
+const GROUP_GAP: f32 = 16.0;
+/// The height of the tabs, and the size of their text.
+const TAB: [f32; 2] = [36.0, 17.0];
+/// The height of the row of hints. It is that of the button that is there at
+/// times, so nothing moves when the button comes and goes.
+const FOOTER: f32 = 24.0;
+/// The size of the text of the small choices. Their buttons are twice as high.
+const CHOICE: f32 = 12.0;
 
 pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
     commands
@@ -116,6 +133,7 @@ impl View<'_> {
         s.colours.known().is_some().hash(&mut h);
         (self.can_restore(), s.unsaved()).hash(&mut h);
         s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
+        s.grid.image().map(Handle::id).hash(&mut h);
         s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
         let fonts = (self.font.is_some(), self.bold.is_some());
         (self.scale.to_bits(), fonts).hash(&mut h);
@@ -168,6 +186,7 @@ impl View<'_> {
 
     /// A row that keeps its middle in the middle, with two equal sides. A side
     /// that needs more room than that takes it, so nothing covers anything else.
+    /// The groups have the same space between them as the things in them.
     fn thirds(&self, to: &mut Parent, gap: f32, parts: [&dyn Fn(&mut Parent); 3]) {
         let side = || {
             GridTrack::minmax(
@@ -182,8 +201,9 @@ impl View<'_> {
         to.spawn(Node {
             display: Display::Grid,
             grid_template_columns: vec![side(), middle, side()],
-            column_gap: self.px(8.0),
+            column_gap: self.px(gap),
             width: Val::Percent(100.0),
+            min_height: self.px(FOOTER),
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
             ..default()
@@ -204,16 +224,29 @@ impl View<'_> {
         });
     }
 
-    /// One of several choices of which one is on.
-    fn tab(&self, to: &mut Parent, label: &str, press: Press, on: bool, size: f32) {
-        // The three pages have the larger tabs of SWTOR's newer windows.
-        let part = if size > 15.0 {
-            Part::TabTop
-        } else {
-            Part::TabVendor
+    /// The tab of one of the three pages. It has no lower edge of its own, so
+    /// it has to stand on the panel of the page.
+    fn tab(&self, to: &mut Parent, label: &str, press: Press, on: bool) {
+        let [tall, size] = TAB;
+        let node = Node {
+            height: self.px(tall),
+            ..self.fitted(size)
         };
         let state = RetailControl::selected(on);
-        widgets::tab(to, &self.style(size), self.fitted(size), part, label, state).insert(press);
+        widgets::tab(to, &self.style(size), node, Part::TabTop, label, state).insert(press);
+    }
+
+    /// One of several choices that change no page. The chosen one has a gold
+    /// rim, like the part that is picked.
+    fn choice(&self, to: &mut Parent, label: &str, press: Press, on: bool) {
+        let (style, node) = (self.style(CHOICE), self.fitted(CHOICE));
+        let state = RetailControl::selected(on);
+        widgets::button(to, &style, node, Part::ButtonPlain, label, state).insert(press);
+    }
+
+    /// Things that belong together, at the same distance from each other.
+    fn group(&self, to: &mut Parent, inside: impl FnOnce(&mut Parent)) {
+        to.spawn(self.row(GAP)).with_children(inside);
     }
 
     /// Something that is on or off.
@@ -297,8 +330,8 @@ impl View<'_> {
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(self.px(16.0)),
-                row_gap: self.px(10.0),
+                padding: UiRect::all(self.px(MARGIN)),
+                row_gap: self.px(ROW_GAP),
                 ..default()
             },
             RetailPart::new(Part::ContentFrame, self.scale),
@@ -315,22 +348,25 @@ impl View<'_> {
                 );
                 return;
             }
-            self.tabs(to);
+            // The tabs and the panel under them have no space between them.
+            to.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            })
+            .with_children(|to| {
+                self.tabs(to);
+                self.page(to);
+            });
             if self.state.equipped {
-                self.hilt(to);
                 self.equipped(to);
             } else {
-                self.sections(to);
-                self.hilt(to);
                 self.picked(to);
             }
-            let line = Node {
-                width: Val::Percent(100.0),
-                height: self.px(1.0),
-                flex_shrink: 0.0,
-                ..default()
-            };
-            widgets::divider(to, &self.style(SIZE_BODY), line, Part::DividerFade);
+            self.line(to);
             self.hints(to);
         });
     }
@@ -342,7 +378,7 @@ impl View<'_> {
         let side = self.state.hands.as_ref().map_or(Side::Both, Hands::side);
         self.thirds(
             to,
-            8.0,
+            GAP,
             [
                 &|left| {
                     for to in Side::ALL {
@@ -351,7 +387,7 @@ impl View<'_> {
                             Side::Main => "Main Hand",
                             Side::Off => "Off Hand",
                         };
-                        self.tab(left, name, Press::Hand(to), side == to, 13.0);
+                        self.choice(left, name, Press::Hand(to), side == to);
                     }
                     self.hint(
                         left,
@@ -375,7 +411,7 @@ impl View<'_> {
                         };
                         let press = Press::Bench(Act::Tab(tab));
                         let on = bench.tab == tab && !self.state.equipped;
-                        self.tab(mid, name, press, on, 17.0);
+                        self.tab(mid, name, press, on);
                     }
                     self.hint(
                         mid,
@@ -386,19 +422,66 @@ impl View<'_> {
                 },
                 &|end| {
                     let equipped = self.state.equipped;
-                    self.hint(end, ("V", &[button(P::Select)]), "", Some(Press::Equipped));
-                    self.toggle(end, "Equipped", Press::Equipped, equipped);
-                    // No off hand holds a double-bladed saber.
-                    if side == Side::Off || equipped {
-                        return;
-                    }
-                    for (name, double) in [("Single-Bladed", false), ("Double-Bladed", true)] {
-                        let press = Press::Bench(Act::Double(double));
-                        self.tab(end, name, press, bench.double == double, 13.0);
-                    }
+                    end.spawn(self.row(GROUP_GAP)).with_children(|end| {
+                        self.group(end, |own| {
+                            self.hint(own, ("V", &[button(P::Select)]), "", Some(Press::Equipped));
+                            self.toggle(own, "Equipped", Press::Equipped, equipped);
+                        });
+                        // No off hand holds a double-bladed saber.
+                        if side == Side::Off || equipped {
+                            return;
+                        }
+                        self.group(end, |blades| {
+                            for (name, double) in
+                                [("Single-Bladed", false), ("Double-Bladed", true)]
+                            {
+                                let press = Press::Bench(Act::Double(double));
+                                self.choice(blades, name, press, bench.double == double);
+                            }
+                        });
+                    });
                 },
             ],
         );
+    }
+
+    /// The panel of the page that is open. The tabs stand on its upper edge. The
+    /// hilt's sections are at its top, and the picture of the hilt is below
+    /// them. Its frame is a node of its own around the picture, so that nothing
+    /// of it lies over the hilt.
+    fn page(&self, to: &mut Parent) {
+        to.spawn((
+            Page,
+            Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(self.px(3.0)),
+                ..default()
+            },
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(theme::INPUT_BG),
+        ))
+        .with_children(|page| {
+            if !self.state.equipped {
+                self.sections(page);
+                self.line(page);
+            }
+            self.hilt(page);
+        });
+    }
+
+    /// A thin line from one side to the other.
+    fn line(&self, to: &mut Parent) {
+        let node = Node {
+            width: Val::Percent(100.0),
+            height: self.px(1.0),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::divider(to, &self.style(SIZE_BODY), node, Part::DividerFade);
     }
 
     fn sections(&self, to: &mut Parent) {
@@ -417,22 +500,23 @@ impl View<'_> {
         }
         to.spawn(Node {
             justify_content: JustifyContent::Center,
-            // The hilt stays where it is on a tab without sections.
-            min_height: self.px(26.0),
-            ..self.row(8.0)
+            padding: UiRect::vertical(self.px(GAP)),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
-            if bench.tab == Tab::Blade {
-                for look in Look::ALL {
-                    let press = Press::Bench(Act::Look(look));
-                    self.tab(row, look_name(look), press, bench.look == look, 13.0);
+            self.group(row, |row| {
+                if bench.tab == Tab::Blade {
+                    for look in Look::ALL {
+                        let press = Press::Bench(Act::Look(look));
+                        self.choice(row, look_name(look), press, bench.look == look);
+                    }
                 }
-            }
-            for kind in of {
-                let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
-                let press = Press::Bench(Act::Section(kind));
-                self.tab(row, &name, press, bench.section() == kind, 13.0);
-            }
+                for kind in of {
+                    let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
+                    let press = Press::Bench(Act::Section(kind));
+                    self.choice(row, &name, press, bench.section() == kind);
+                }
+            });
             if bench.tab == Tab::Parts && bench.takes_connector(catalog) {
                 let press = Press::Bench(Act::Connector);
                 self.toggle(row, "Connector", press, bench.connector);
@@ -443,31 +527,36 @@ impl View<'_> {
     /// The picture of the hilt, and over it the frame around the part picked
     /// and the arrows to the parts beside it.
     fn hilt(&self, to: &mut Parent) {
-        // The frame is a node of its own around the picture, so that nothing
-        // of it lies over the hilt.
-        to.spawn((
+        let inside = Node {
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_height: Val::Px(0.0),
+            overflow: Overflow::clip(),
+            ..default()
+        };
+        to.spawn((Viewport, inside)).with_children(|v| {
+            self.grid(v);
+            self.hilt_picture(v);
+        });
+    }
+
+    /// The grid. It is the first thing in the display area, so that the hilt,
+    /// the gold frame and the arrows lie over it. The picture of the hilt is
+    /// clear around the hilt, and the grid shows there.
+    fn grid(&self, v: &mut Parent) {
+        let Some(image) = self.state.grid.image() else {
+            return;
+        };
+        v.spawn((
+            ImageNode::new(image.clone()).with_mode(NodeImageMode::Stretch),
             Node {
-                width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_height: Val::Px(0.0),
-                padding: UiRect::all(self.px(3.0)),
-                ..default()
-            },
-            RetailPart::new(Part::ContentFrame, self.scale),
-            BackgroundColor(theme::INPUT_BG),
-        ))
-        .with_children(|frame| {
-            let inside = Node {
+                position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                overflow: Overflow::clip(),
                 ..default()
-            };
-            frame
-                .spawn((Viewport, inside))
-                .with_children(|v| self.hilt_picture(v));
-        });
+            },
+        ));
     }
 
     fn hilt_picture(&self, v: &mut Parent) {
@@ -574,12 +663,14 @@ impl View<'_> {
         let off_hand = self.state.off_hand();
         to.spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
-            min_height: self.px(78.0),
-            ..self.row(20.0)
+            min_height: self.px(68.0),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
             row.spawn(Node {
                 flex_direction: FlexDirection::Column,
+                // The name stays where it is without a line under it.
+                align_self: AlignSelf::FlexStart,
                 ..default()
             })
             .with_children(|c| {
@@ -652,12 +743,14 @@ impl View<'_> {
         };
         to.spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
-            min_height: self.px(78.0),
-            ..self.row(20.0)
+            min_height: self.px(68.0),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
             row.spawn(Node {
                 flex_direction: FlexDirection::Column,
+                // The name stays where it is without a line under it.
+                align_self: AlignSelf::FlexStart,
                 ..default()
             })
             .with_children(|c| {
@@ -665,30 +758,32 @@ impl View<'_> {
                 self.text(c, large, 30.0, HEADING);
                 self.aside(c, under, 12.0);
             });
-            match bench.tab {
-                Tab::Parts => {}
-                Tab::Materials => {
-                    row.spawn(self.row(8.0)).with_children(|r| {
-                        for (name, accents) in [("Main", false), ("Accents", true)] {
-                            let press = Press::Bench(Act::Accents(accents));
-                            self.tab(r, name, press, bench.accents == accents, 14.0);
-                        }
-                    });
-                    let of = FINISHES.iter().map(swatch);
-                    self.swatches(row, of, bench.finish(catalog), Act::Finish);
-                }
-                Tab::Blade => {
-                    if bench.look != Look::Colour {
-                        row.spawn(self.row(8.0)).with_children(|r| {
-                            for (name, by) in [("Previous", -1), ("Next", 1)] {
-                                let press = Press::Bench(Act::TurnLook(by));
-                                self.button(r, name, press, false, 15.0);
+            // What changes the pick is together at the right.
+            row.spawn(self.row(GROUP_GAP))
+                .with_children(|row| match bench.tab {
+                    Tab::Parts => {}
+                    Tab::Materials => {
+                        self.group(row, |r| {
+                            for (name, accents) in [("Main", false), ("Accents", true)] {
+                                let press = Press::Bench(Act::Accents(accents));
+                                self.choice(r, name, press, bench.accents == accents);
                             }
                         });
+                        let of = FINISHES.iter().map(swatch);
+                        self.swatches(row, of, bench.finish(catalog), Act::Finish);
                     }
-                    self.blade_button(row, bench.lit);
-                }
-            }
+                    Tab::Blade => {
+                        if bench.look != Look::Colour {
+                            self.group(row, |r| {
+                                for (name, by) in [("Previous", -1), ("Next", 1)] {
+                                    let press = Press::Bench(Act::TurnLook(by));
+                                    self.button(r, name, press, false, 15.0);
+                                }
+                            });
+                        }
+                        self.blade_button(row, bench.lit);
+                    }
+                });
         });
         if bench.tab == Tab::Blade && bench.look == Look::Colour {
             self.colours(to, bench);
@@ -803,7 +898,7 @@ impl View<'_> {
         picked: Option<usize>,
         act: impl Fn(usize) -> Act,
     ) {
-        to.spawn(self.row(9.0)).with_children(|row| {
+        to.spawn(self.row(GAP)).with_children(|row| {
             for (i, [edge, middle]) in of.enumerate() {
                 let on = picked == Some(i);
                 row.spawn((
@@ -887,7 +982,7 @@ impl View<'_> {
         let equipped = self.state.equipped;
         self.thirds(
             to,
-            14.0,
+            GROUP_GAP,
             [
                 &|left| match bench.tab {
                     _ if equipped => {
@@ -937,7 +1032,7 @@ impl View<'_> {
                 },
                 &|mid| {
                     let (words, tone) = self.note();
-                    self.text(mid, words, 14.0, tone);
+                    self.text(mid, words, 13.0, tone);
                 },
                 &|right| {
                     if equipped {
@@ -960,7 +1055,13 @@ impl View<'_> {
                         return;
                     }
                     if self.can_restore() {
-                        self.button(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
+                        self.button(
+                            right,
+                            "Use the Game's Hilt",
+                            Press::Restore,
+                            false,
+                            FOOTER / 2.0,
+                        );
                     }
                     self.hint(
                         right,

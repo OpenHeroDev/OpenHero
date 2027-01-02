@@ -178,6 +178,14 @@ fn framing(wanted: &Wanted, aspect: f32, zoom: f32) -> (f32, f32) {
     ((low + high) / 2.0, tall)
 }
 
+/// The size that a picture keeps. The place of a window on the screen decides
+/// how the sides of its display area are rounded, so a window that moves would
+/// otherwise need a new picture each time a side changes by one pixel.
+pub(super) fn steady_size(last: UVec2, now: UVec2) -> UVec2 {
+    let change = (now.as_ivec2() - last.as_ivec2()).abs();
+    if change.max_element() <= 1 { last } else { now }
+}
+
 /// The lens that shows this height of what is [`FAR`] away.
 fn lens(tall: f32) -> PerspectiveProjection {
     PerspectiveProjection {
@@ -301,6 +309,7 @@ impl Stage {
         stores: &mut Stores,
     ) {
         let size = size.clamp(UVec2::splat(64), UVec2::splat(4096));
+        let size = steady_size(self.size, size);
         // The frame after the image was made, once the renderer has it.
         if self.picture.is_none()
             && let Some(image) = &self.image

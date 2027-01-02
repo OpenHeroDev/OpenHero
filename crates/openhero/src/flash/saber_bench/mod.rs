@@ -4,14 +4,16 @@
 //!
 //! What the buttons do to the hilt is [`saber_parts::bench`]. This is the
 //! window around it: [`stage`] draws the hilt in 3D, [`colours`] reads the
-//! blade colours from the install, and [`draw`] draws the rest. Save puts the
-//! hilt in the character's `saber.txt` and on their body.
+//! blade colours from the install, [`grid`] makes the grid behind the hilt, and
+//! [`draw`] draws the rest. Save puts the hilt in the character's `saber.txt`
+//! and on their body.
 //!
 //! The window can also show the lightsaber the character has equipped, as
 //! their body wears it, in place of the hilt on the workbench.
 
 mod colours;
 mod draw;
+mod grid;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -33,7 +35,7 @@ use viewer_bodies::custom_saber::{self, Blades, WornSaber};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::size_bar::SizeRange;
-use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames, steady};
 use super::{GameUiFont, GameUiFontBold, Overlay, built_saber, ui_theme};
 use crate::menu_focus::{MenuDevice, MenuFocus, MenuHand, symbols};
 
@@ -129,10 +131,22 @@ pub(crate) enum Press {
     Close,
 }
 
-/// The window's own node, and the picture of the hilt in it.
+/// The scale of the window's inside. `place` is where the inside is on the
+/// screen, in fractions of it: left, top, right, bottom. It stays the same while
+/// the window moves.
+fn inside_scale([left, top, right, bottom]: [f32; 4], screen: Vec2, ui_scale: f32) -> f32 {
+    let shown = Vec2::new(right - left, bottom - top) * screen / ui_scale.max(0.1);
+    let scale = (shown / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)).min_element();
+    steady(scale.clamp(0.45, 2.5))
+}
+
+/// The window's own node, the panel that the tabs stand on, and the picture of
+/// the hilt in that panel.
 #[derive(Component)]
 pub(crate) struct BenchRoot;
-#[derive(Component)]
+#[derive(Component, Clone)]
+pub(crate) struct Page;
+#[derive(Component, Clone)]
 pub(crate) struct Viewport;
 
 /// What the character carries.
@@ -166,6 +180,8 @@ pub(crate) struct SaberBench {
     /// The last save, or why it failed.
     said: Option<Result<&'static str, String>>,
     stage: stage::Stage,
+    /// The grid behind the hilt.
+    grid: grid::Grid,
     turning: bool,
     /// Whether the gamepad was used last: the hints name its buttons.
     pad: bool,
@@ -520,6 +536,7 @@ pub(super) fn update(
         if let Some(root) = state.root.take() {
             commands.entity(root).despawn();
             state.stage.clear(&mut commands);
+            state.grid = Default::default();
             state.turning = false;
             // Its meshes are only for this window.
             (state.worn, state.worn_from, state.look_again) = Default::default();
@@ -697,10 +714,14 @@ pub(super) fn update(
     }
 
     // --- What it shows ---
-    let size = world.viewport.single().map(|(node, _)| node.size());
-    if let Ok(size) = size
+    let scale = inside_scale(place_arr, stage, world.ui_scale.0);
+    let area = world.viewport.single();
+    if let Ok((size, to_logical)) = area.map(|(node, _)| (node.size(), node.inverse_scale_factor))
         && size.min_element() > 1.0
     {
+        // A layout unit in the pixels of the screen.
+        let unit = scale / to_logical.max(0.01);
+        state.grid.fit(&mut stores.images, size.as_uvec2(), unit);
         let install = stores.install.as_ref().map(|i| i.0.clone());
         match state.wanted(install.as_deref()) {
             Ok(Some((wanted, blades))) => state.stage.update(
@@ -716,14 +737,10 @@ pub(super) fn update(
             Err(e) => state.stage.problem = Some(e),
         }
     }
-    let shown = Vec2::new(window.width() * wide, window.height() * tall);
-    let shown = shown / world.ui_scale.0.max(0.1);
     let view = draw::View {
         state,
         family: symbols::family_in_words(),
-        scale: (shown / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT))
-            .min_element()
-            .clamp(0.45, 2.5),
+        scale,
         font: world.font.as_deref().and_then(|f| f.0.clone()),
         bold: world.bold.as_deref().and_then(|f| f.0.clone()),
     };
