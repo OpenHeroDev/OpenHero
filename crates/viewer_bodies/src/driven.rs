@@ -1537,7 +1537,7 @@ pub fn play_player_shot(shot: Option<(play::AbilityId, u32)>) {
 
 /// The shot of the player's `ability` that plays now, when the attack plays one
 /// shot at a time.
-fn player_shot_of(ability: play::AbilityId) -> Option<u32> {
+pub fn player_shot_of(ability: play::AbilityId) -> Option<u32> {
     let shot = *PLAYER_SHOT.lock().unwrap();
     shot.filter(|(of, _)| *of == ability).map(|(_, shot)| shot)
 }
@@ -2999,6 +2999,7 @@ impl Driven {
             for notes in [&mut self.prev_full_event, &mut self.prev_upper_event]
                 .into_iter()
                 .flatten()
+                .filter(|notes| notes.clip == clip.clip)
             {
                 notes.seen = f32::INFINITY;
             }

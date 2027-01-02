@@ -7046,6 +7046,14 @@ pub fn step(
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         u.one_swing_at_a_time = one_swing;
     }
+    // The rest of an attack is lost when another weapon or style brings another
+    // basic attack.
+    if g.world
+        .waiting_attack(PLAYER)
+        .is_some_and(|attack| attack != basic)
+    {
+        g.world.drop_waiting_swings(PLAYER);
+    }
     // How the player asked for the next swing, and whether only a held button
     // starts the attack of this tick.
     let mut swing_asked = Asked::Press;

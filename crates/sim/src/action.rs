@@ -1235,8 +1235,14 @@ impl World {
     }
 
     /// Gives up the swings that `who` has not made.
-    pub(crate) fn drop_waiting_swings(&mut self, who: EntityId) {
+    pub fn drop_waiting_swings(&mut self, who: EntityId) {
         self.waiting_swings.retain(|w| w.by != who);
+    }
+
+    /// The attack of `who` that has swings left.
+    pub fn waiting_attack(&self, who: EntityId) -> Option<AbilityId> {
+        let mut waiting = self.waiting_swings.iter();
+        waiting.find(|w| w.by == who).map(|w| w.ability)
     }
 
     /// Whether an attack of `who` has swings left to ask for.
