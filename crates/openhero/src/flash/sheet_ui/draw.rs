@@ -45,6 +45,16 @@ const TAB_TEXT: Color = TITLE_BLUE;
 const TAB_TEXT_OVER: Color = Color::srgb(0.682, 0.945, 0.988);
 const TAB_TEXT_OFF: Color = Color::srgba(0.129, 0.741, 0.875, 0.3);
 const DIM: f32 = 0.45;
+/// The name of the discipline over the tree, and the lines that tie a choice to
+/// the ability it changes.
+const TREE_BLUE: Color = Color::srgb(0.0, 0.749, 1.0);
+/// The rim of a slot whose icon has no quality.
+const RIM: Color = Color::srgb(0.0, 0.26, 0.36);
+/// SWTOR multiplies the icons of abilities the character has not reached with
+/// these colours. The choices are darker than the abilities that come by
+/// themselves.
+const UNREACHED: Color = Color::srgb(0.0, 0.45, 0.6);
+const UNREACHED_CHOICE: Color = Color::srgb(0.0, 0.3, 0.42);
 
 /// What lies around the icon of a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +68,11 @@ enum Rim {
     /// The gold glow of an ability that is in use.
     Chosen,
 }
+
+/// Marks a piece of a line that ties a choice of the tree to the ability it
+/// changes.
+#[derive(Component)]
+pub(super) struct TreeLink;
 
 /// Everything one drawing of the window shows.
 pub(super) struct View<'a> {
@@ -302,6 +317,20 @@ impl View<'_> {
 
     /// A heading in spaced capitals over its rule.
     fn heading(&self, to: &mut Parent, x: f32, y: f32, text: &str) {
+        self.spaced(to, (x, y), text, (14.0, 2.0), WHITE);
+        self.rule(to, x, y + 20.0, 212.0);
+    }
+
+    /// Text around the middle `x` with more room between its letters. `size` is
+    /// the size of the letters and the room after each.
+    fn spaced(
+        &self,
+        to: &mut Parent,
+        (x, y): (f32, f32),
+        text: &str,
+        size: (f32, f32),
+        tone: Color,
+    ) {
         to.spawn(Node {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -310,13 +339,12 @@ impl View<'_> {
         .with_children(|b| {
             b.spawn((
                 Text::new(text),
-                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
-                TextColor(WHITE),
+                ui_theme::text_font(self.font.as_ref(), size.0 * self.scale),
+                TextColor(tone),
                 TextLayout::no_wrap(),
-                LetterSpacing::Px(2.0 * self.scale),
+                LetterSpacing::Px(size.1 * self.scale),
             ));
         });
-        self.rule(to, x, y + 20.0, 212.0);
     }
 
     /// One of SWTOR's small pictures, or nothing when the install lacks it.
@@ -413,10 +441,25 @@ impl View<'_> {
     fn slot(
         &self,
         to: &mut Parent,
-        (x, y): (f32, f32),
+        place: (f32, f32),
         icon: &str,
         rim: Rim,
         alpha: f32,
+        count: Option<u32>,
+        action: Action,
+    ) -> Entity {
+        self.tinted_slot(to, place, icon, rim, WHITE.with_alpha(alpha), count, action)
+    }
+
+    /// The same with the colour that the picture is multiplied with.
+    #[allow(clippy::too_many_arguments)]
+    fn tinted_slot(
+        &self,
+        to: &mut Parent,
+        (x, y): (f32, f32),
+        icon: &str,
+        rim: Rim,
+        tone: Color,
         count: Option<u32>,
         action: Action,
     ) -> Entity {
@@ -438,13 +481,41 @@ impl View<'_> {
         }
         made.with_children(|s| {
             if let Some(Some(picture)) = self.state.icons.get(icon) {
-                s.spawn((
-                    ImageNode::new(picture.clone()).with_color(Color::srgba(1.0, 1.0, 1.0, alpha)),
+                // Many icons have a light line at their right and lower edges,
+                // so the outermost part of an icon is cut off.
+                let over = if kind.filled { 3.0 } else { 0.0 };
+                s.spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                })
+                .with_child((
+                    ImageNode::new(picture.clone()).with_color(tone),
                     Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(-over),
+                        top: Val::Percent(-over),
+                        width: Val::Percent(100.0 + 2.0 * over),
+                        height: Val::Percent(100.0 + 2.0 * over),
                         ..default()
                     },
+                ));
+            }
+            if kind.filled && matches!(rim, Rim::Plain | Rim::Chosen) {
+                s.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
+                        border: UiRect::all(self.px(1.2)),
+                        border_radius: BorderRadius::all(self.px(2.0)),
+                        ..default()
+                    },
+                    BorderColor::all(RIM),
+                    ZIndex(1),
                 ));
             }
             if rim == Rim::Barred {
@@ -593,7 +664,7 @@ impl View<'_> {
         let size = Part::Checkbox.natural_size();
         let mut made = to.spawn((
             action,
-            self.place(771.0 - size.x * 0.5, y - size.y * 0.5, size.x, size.y),
+            self.place(760.0, y - size.y * 0.5, size.x, size.y),
             self.style().part(Part::Checkbox),
             self.control(action, on, missing),
             Lit::default(),
@@ -602,9 +673,10 @@ impl View<'_> {
         if let Some(target) = self.target(action) {
             made.insert(target);
         }
+        made.with_children(|square| widgets::check_mark(square, &self.style(), missing));
         let tone = WHITE.with_alpha(if missing { DIM } else { 1.0 });
         for (i, line) in lines.iter().enumerate() {
-            self.text(to, 789.0, y + 19.0 * i as f32, *line, 14.0, tone);
+            self.text(to, 792.0, y + 19.0 * i as f32, *line, 14.0, tone);
         }
     }
 
@@ -636,9 +708,8 @@ impl View<'_> {
             }
         }
         let styles = self.state.which == super::Which::Character && self.state.tab == Tab::Styles;
-        // The bag's tabs stand over its card, not on it.
-        let top = if styles { 0.0 } else { at::SIDE_TABS };
-        self.card(root, (at::SIDE_LEFT, top), at::SIDE_WIDTH);
+        // The panel's tabs stand over its card, not on it.
+        self.card(root, (at::SIDE_LEFT, at::SIDE_TABS), at::SIDE_WIDTH);
         if styles {
             self.style_side(root);
         } else {
@@ -673,6 +744,9 @@ impl View<'_> {
             Node {
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
+                // The light at the upper edge of a main tab takes some room, and
+                // SWTOR's letters are lower by that much.
+                padding: UiRect::top(self.px(if big { h * 0.1 } else { 0.0 })),
                 ..self.place(x, y, w, h)
             },
             RetailPart::new(part, self.scale * zoom),
@@ -685,7 +759,9 @@ impl View<'_> {
         }
         made.with_children(|b| {
             let (font, size, spacing) = if big {
-                (&self.bold, 18.0, 1.2)
+                // The strip does not grow with the window, so the letters
+                // stop growing where they would fill it.
+                (&self.bold, 18.0f32.min(h * 0.58), 1.2)
             } else {
                 (&self.font, 14.0, 1.0)
             };
@@ -717,10 +793,12 @@ impl View<'_> {
 
     fn tabs(&self, to: &mut Parent) {
         let has_companion = self.companion.active;
+        // Design units for each unit of the strip.
+        let unit = self.top / at::STRIP;
         for (tab, label, x, w) in [
             (Tab::Gear, "GEAR", 8.0, 140.0),
             (Tab::Outfitter, "OUTFITTER", 155.0, 169.0),
-            (Tab::Styles, "COMBAT STYLE", 332.0, 215.0),
+            (Tab::Styles, "COMBAT STYLE", 331.0, 216.0),
             (Tab::Loadouts, "LOADOUTS", 554.0, 170.0),
             (Tab::Companion, "COMPANION", 731.0, 190.0),
         ] {
@@ -729,7 +807,7 @@ impl View<'_> {
             } else {
                 Action::Tab(tab)
             };
-            let place = (x, -self.top, w, self.top * at::TAB / at::STRIP);
+            let place = (x, at::TAB_TOP * unit - self.top, w, at::TAB * unit);
             self.tab(to, place, label, action, self.state.tab == tab, true);
         }
     }
@@ -807,7 +885,7 @@ impl View<'_> {
     fn preview_buttons(&self, to: &mut Parent) {
         self.panel(
             to,
-            (350.0, 727.0, 331.0, 62.0),
+            (356.0, 720.5, 315.0, 50.0),
             Part::ContentFrame,
             Action::Block,
         );
@@ -824,23 +902,23 @@ impl View<'_> {
             (463.0, 25.0, "plus", Action::Zoom(0.5), false),
             (500.0, 25.0, "spin_left", Action::Turn(-0.3), false),
             (527.0, 25.0, "spin_right", Action::Turn(0.3), false),
-            (563.0, 25.0, "draw", Action::Weapon, drawn),
-            (589.0, 25.0, "play", Action::Missing("Animation"), false),
-            (645.0, 35.0, "reset", Action::ResetView, false),
+            (564.0, 25.0, "draw", Action::Weapon, drawn),
+            (591.0, 25.0, "play", Action::Missing("Animation"), false),
+            (646.0, 35.0, "reset", Action::ResetView, false),
         ] {
-            self.icon_button(to, (x, 760.0, side), glyph, action, on);
+            self.icon_button(to, (x, 745.5, side), glyph, action, on);
         }
     }
 
     fn numbers(&self, to: &mut Parent, values: [&str; 3]) {
         let x = at::STATS_MIDDLE;
-        for y in [206.0, 306.0, 403.0, 503.0] {
+        for y in [206.0, 305.0, 404.0, 503.0] {
             self.rule(to, x, y, 174.0);
         }
         for (i, (label, y)) in [
             ("DAMAGE", 246.0),
-            ("SURVIVABILITY", 344.0),
-            ("SUPPORT", 441.0),
+            ("SURVIVABILITY", 345.0),
+            ("SUPPORT", 444.0),
         ]
         .into_iter()
         .enumerate()
@@ -956,7 +1034,7 @@ impl View<'_> {
         );
         self.button(
             to,
-            (69.0, 537.0, 157.0, 29.0),
+            (69.5, 537.0, 157.0, 29.0),
             "DETAILS",
             Action::Details,
             Part::ButtonNotched,
@@ -1018,7 +1096,7 @@ impl View<'_> {
     /// The button that hides the head slot.
     fn eye(&self, to: &mut Parent, y: f32) {
         let hidden = self.inventory.hide_helmet;
-        self.icon_button(to, (903.0, y, 27.0), "hideHead", Action::Helmet, hidden);
+        self.icon_button(to, (905.5, y, 27.0), "hideHead", Action::Helmet, hidden);
     }
 
     fn outfitter(&self, to: &mut Parent) {
@@ -1030,7 +1108,7 @@ impl View<'_> {
         self.heading(to, x, 75.0, "WEAPONS");
         self.icon_button(
             to,
-            (773.0, 191.0, 25.0),
+            (772.5, 191.0, 25.0),
             "draw",
             Action::Missing("Weapon Mods"),
             false,
@@ -1067,16 +1145,16 @@ impl View<'_> {
         self.eye(to, 300.5);
         self.icon_button(
             to,
-            (773.0, 479.0, 25.0),
+            (772.5, 479.0, 25.0),
             "copy",
             Action::Missing("Dyes"),
             false,
         );
         self.text(to, 792.0, 479.0, "DYES", 14.5, dim);
         let unify = self.inventory.unify_colors;
-        self.icon_button(to, (773.0, 519.0, 25.0), "outfitter", Action::Unify, unify);
+        self.icon_button(to, (772.5, 519.0, 25.0), "outfitter", Action::Unify, unify);
         self.text(to, 792.0, 519.0, "UNIFY COLORS", 14.5, WHITE);
-        self.line(to, 740.0, 557.0, 270.0);
+        self.line(to, x - 106.0, 557.0, 212.0);
         self.check(
             to,
             590.0,
@@ -1113,11 +1191,11 @@ impl View<'_> {
                     tone,
                 )
             };
-            self.write(to, (516.0, 668.0, 330.0), Middle, line, 13.5, tone, false);
+            self.write(to, (513.5, 668.0, 330.0), Middle, line, 13.5, tone, false);
             let ready = !locked && self.cost <= self.credits;
             self.button(
                 to,
-                (349.0, 684.0, 160.0, 29.0),
+                (347.5, 684.0, 160.0, 29.0),
                 "APPLY",
                 Action::Apply,
                 Part::ButtonGold,
@@ -1125,7 +1203,7 @@ impl View<'_> {
             );
             self.button(
                 to,
-                (521.0, 684.0, 160.0, 29.0),
+                (519.5, 684.0, 160.0, 29.0),
                 "DISCARD",
                 Action::Discard,
                 Part::ButtonNotched,
@@ -1140,11 +1218,11 @@ impl View<'_> {
         let outfits = self.outfits;
         let len = outfits.max() as usize;
         let first = self.first(List::Outfits, len, at::OUTFIT_ROWS);
-        let area = (15.0, 233.0, 295.0, 450.0);
+        let area = (at::EDGE, 233.0, 290.5, 450.0);
         self.scroll(
             to,
             List::Outfits,
-            (292.0, 235.0, 436.0),
+            (292.0, 235.5, 446.0),
             area,
             len,
             at::OUTFIT_ROWS,
@@ -1162,7 +1240,7 @@ impl View<'_> {
             };
             let mut row = to.spawn((
                 action,
-                self.place(17.0, y - 15.0, 269.0, 30.0),
+                self.place(at::EDGE, y - 15.0, 266.5, 30.0),
                 self.style().part(Part::ListRow),
                 BackgroundColor(if active {
                     ui_theme::ROW_SELECTED_BG
@@ -1248,7 +1326,7 @@ impl View<'_> {
         );
         self.era(to);
         self.alignment(to);
-        self.heading(to, 857.0, 75.0, "COMBAT STYLES");
+        self.heading(to, at::GEAR_MIDDLE, 75.0, "COMBAT STYLES");
         self.heading(to, at::GEAR_MIDDLE, 361.5, "DISCIPLINES");
         self.preview_buttons(to);
         let Some(styles) = self.state.styles() else {
@@ -1295,9 +1373,9 @@ impl View<'_> {
             Action::Block,
         );
         self.sprite(to, "loadout", (755.0, 443.0, 42.0, 42.0), 0.9);
-        self.text(to, 796.0, 423.0, "FIELD RESPECIALIZATION", 13.0, HEADING);
-        self.text(to, 796.0, 441.0, "Freely switch Disciplines", 12.5, WHITE);
-        self.text(to, 796.0, 458.0, "anywhere in the world.", 12.5, WHITE);
+        self.text(to, 796.0, 425.0, "FIELD RESPECIALIZATION", 13.0, HEADING);
+        self.text(to, 796.0, 443.0, "Freely switch Disciplines", 12.5, WHITE);
+        self.text(to, 796.0, 461.0, "anywhere in the world.", 12.5, WHITE);
         for (i, d) in sheet.disciplines.iter().take(3).enumerate() {
             let y = 528.0 + 70.0 * i as f32;
             let alpha = if d.active { 1.0 } else { 0.5 };
@@ -1321,12 +1399,18 @@ impl View<'_> {
         }
     }
 
+    /// The chosen tab of the right panel covers the edge of the card below it.
+    fn side_tab_height(chosen: bool) -> f32 {
+        at::SIDE_TABS + if chosen { at::SIDE_TAB_JOIN } else { 0.0 }
+    }
+
     fn style_side(&self, to: &mut Parent) {
         let list = self.state.ability_list;
         let x = at::SIDE_LEFT;
+        let height = Self::side_tab_height;
         self.tab(
             to,
-            (x, 0.0, 251.0, 29.0),
+            (x, 0.0, 251.0, height(!list)),
             "ABILITY TREE",
             Action::AbilityList(false),
             !list,
@@ -1334,7 +1418,7 @@ impl View<'_> {
         );
         self.tab(
             to,
-            (x + 256.0, 0.0, 254.0, 29.0),
+            (x + 259.0, 0.0, 251.0, height(list)),
             "ABILITIES",
             Action::AbilityList(true),
             list,
@@ -1350,10 +1434,10 @@ impl View<'_> {
     fn tree_slot(
         &self,
         to: &mut Parent,
-        x: f32,
-        y: f32,
+        (x, y): (f32, f32),
         id: u64,
         action: Action,
+        choice: bool,
         picked: bool,
         reached: bool,
         target: MenuTarget,
@@ -1368,14 +1452,117 @@ impl View<'_> {
         } else {
             Rim::Plain
         };
-        let alpha = match (reached, picked) {
-            (false, _) => 0.35,
-            (true, false) => 0.55,
-            (true, true) => 1.0,
+        let tone = match (reached, picked) {
+            (false, _) if choice => UNREACHED_CHOICE,
+            (false, _) => UNREACHED,
+            (true, false) => WHITE.with_alpha(0.55),
+            (true, true) => WHITE,
         };
         let place = (x, y - at::SLOT * 0.5);
-        let slot = self.slot(to, place, icon, rim, alpha, None, action);
+        let slot = self.tinted_slot(to, place, icon, rim, tone, None, action);
         self.aim(to, slot, Some(target));
+    }
+
+    /// The bracket around a level of the tree and the double lines of its row.
+    /// The first pair runs towards the abilities and the second one to the
+    /// ability at the right. They fade out before they get there.
+    fn rails(&self, to: &mut Parent, y: f32, places: &data::TreePlaces) {
+        /// The brackets' radii and the distance of each line from their middle.
+        const INNER: f32 = 17.6;
+        const OUTER: f32 = 22.0;
+        const APART: f32 = 2.85;
+        let light = |alpha: f32| WHITE.with_alpha(alpha);
+        let (x, y) = (at::TREE_BRACKET, y - 1.5);
+        let arc = |node: Node, radius: f32| {
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: self.px(2.0 * radius),
+                    height: self.px(2.0 * radius),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::MAX,
+                    ..node
+                },
+                BorderGradient::from(LinearGradient::to_right(vec![
+                    ColorStop::percent(light(0.0), 50.0),
+                    ColorStop::percent(light(0.3), 100.0),
+                ])),
+            )
+        };
+        to.spawn(arc(self.place(x - INNER, y - INNER, 0.0, 0.0), INNER));
+        // The outer bracket is open where the lines begin.
+        let part = OUTER + 1.0 - APART;
+        for (top, shift) in [(y - OUTER - 1.0, 1.0), (y + APART, -OUTER - APART)] {
+            to.spawn(Node {
+                overflow: Overflow::clip(),
+                ..self.place(x, top, OUTER + 1.0, part)
+            })
+            .with_child(arc(
+                Node {
+                    left: self.px(-OUTER),
+                    top: self.px(shift),
+                    ..default()
+                },
+                OUTER,
+            ));
+        }
+        let mut pair = |from: f32, end: f32, stops: [(f32, f32); 3]| {
+            let stops = stops.map(|(at, alpha)| ColorStop::percent(light(alpha), at));
+            for side in [-APART, APART] {
+                to.spawn((
+                    Node {
+                        height: Val::Px(1.0),
+                        ..self.place(from, y + side, end - from, 1.0)
+                    },
+                    BackgroundGradient::from(LinearGradient::to_right(stops.to_vec())),
+                ));
+            }
+        };
+        // Shorter where an ability stands in the first column.
+        let wide = places.columns[0].is_some();
+        let end = if wide { 1184.0 } else { 1235.0 };
+        pair(
+            x + OUTER - 0.2,
+            end,
+            [(0.0, 0.15), (20.0, 0.33), (100.0, 0.0)],
+        );
+        if places.right.is_some() {
+            let from = if wide { 1392.0 } else { 1363.0 };
+            pair(from, 1463.0, [(0.0, 0.0), (70.0, 0.33), (100.0, 0.0)]);
+        }
+    }
+
+    /// The line from the choices of the row at `y` to the ability they change,
+    /// which stands in `column` of the row at `below`. It runs from icon to icon
+    /// and around the right with cut corners.
+    fn link(&self, to: &mut Parent, y: f32, below: f32, column: usize) {
+        const THICK: f32 = 1.4;
+        const CUT: f32 = 8.0;
+        let edge = at::TREE_LINK;
+        let end = |column: usize| at::TREE_CHOICES[column] + at::SLOT;
+        let across = |from: f32, to: f32, y: f32| (from, y - THICK * 0.5, to - from, THICK);
+        for (left, top, w, h) in [
+            across(end(0), at::TREE_CHOICES[1], y),
+            across(end(1), at::TREE_CHOICES[2], y),
+            across(end(2), edge - CUT, y),
+            across(end(column), edge - CUT, below),
+            (edge - THICK * 0.5, y + CUT, THICK, below - y - 2.0 * CUT),
+        ] {
+            to.spawn((
+                TreeLink,
+                self.place(left, top, w, h),
+                BackgroundColor(TREE_BLUE),
+            ));
+        }
+        let long = CUT * std::f32::consts::SQRT_2 + THICK * 0.5;
+        for (middle, turn) in [(y + CUT * 0.5, 45.0f32), (below - CUT * 0.5, -45.0)] {
+            to.spawn((
+                TreeLink,
+                self.place(edge - (CUT + long) * 0.5, middle - THICK * 0.5, long, THICK),
+                UiTransform::from_rotation(Rot2::degrees(turn)),
+                BackgroundColor(TREE_BLUE),
+            ));
+        }
     }
 
     fn tree(&self, to: &mut Parent) {
@@ -1388,48 +1575,37 @@ impl View<'_> {
         let all: Vec<data::TreePlaces> = (0..rows.len())
             .map(|n| data::tree_places(styles, n))
             .collect();
+        // The lines lie behind every icon, and the blue ones over the others.
+        for (n, places) in all.iter().enumerate() {
+            self.rails(to, middle(n), places);
+        }
+        for n in 0..rows.len() {
+            // A choice changes the ability its row is tied to, under it.
+            if let Some((below, column)) = tied_to(styles, n) {
+                self.link(to, middle(n), middle(below), column);
+            }
+        }
         for (n, row) in rows.iter().enumerate() {
             let y = middle(n);
             let reached = i64::from(self.level) >= row.level;
             let tone = if reached { WHITE } else { MUTED };
             self.write(
                 to,
-                (1067.0, y, 40.0),
+                (1068.0, y, 40.0),
                 Middle,
                 row.level.to_string(),
-                17.0,
+                16.3,
                 tone,
                 false,
             );
-            to.spawn((
-                Node {
-                    border: UiRect::right(Val::Px(1.0)),
-                    border_radius: BorderRadius::MAX,
-                    ..self.place(1058.0, y - 17.0, 34.0, 34.0)
-                },
-                BorderColor::all(FAINT),
-            ));
             let places = all[n];
-            // A choice changes the ability its row is tied to, under it.
-            if let Some(tied) = tied_to(styles, n) {
-                let (x, column) = (1380.5, tied.1);
-                let from = at::TREE_CHOICES[column] + at::SLOT;
-                let below = middle(tied.0);
-                for (left, top, w, h) in [
-                    (at::TREE_CHOICES[0], y, x + 26.0 - at::TREE_CHOICES[0], 1.5),
-                    (from, below, x + 26.0 - from, 1.5),
-                    (x + 26.0, y, 1.5, below - y + 1.5),
-                ] {
-                    to.spawn((self.place(left, top, w, h), BackgroundColor(TITLE_BLUE)));
-                }
-            }
             for (column, id) in places.columns.iter().enumerate() {
                 let Some(id) = *id else { continue };
                 let x = at::TREE_CHOICES[column];
                 let target = |choice| self.tree_target(&all, (n, column), choice);
                 if row.choices.is_empty() {
                     let action = Action::TreeAbility(id);
-                    self.tree_slot(to, x, y, id, action, true, reached, target(false));
+                    self.tree_slot(to, (x, y), id, action, false, true, reached, target(false));
                 } else {
                     let action = if reached {
                         Action::Choice {
@@ -1440,17 +1616,17 @@ impl View<'_> {
                         Action::TreeAbility(id)
                     };
                     let picked = row.picked == column;
-                    self.tree_slot(to, x, y, id, action, picked, reached, target(reached));
+                    let target = target(reached);
+                    self.tree_slot(to, (x, y), id, action, true, picked, reached, target);
                 }
             }
             if let Some(id) = places.right {
-                self.line(to, 1410.0, y, 62.0);
                 self.tree_slot(
                     to,
-                    at::TREE_RIGHT,
-                    y,
+                    (at::TREE_RIGHT, y),
                     id,
                     Action::TreeAbility(id),
+                    false,
                     true,
                     reached,
                     self.tree_target(&all, (n, focus::TREE_RIGHT), false),
@@ -1462,15 +1638,7 @@ impl View<'_> {
         let free = !rows.is_empty() && data::tree_places(styles, 0).columns == [None; 3];
         let name = self.discipline.to_uppercase();
         let y = if free { at::TREE_TOP } else { 39.0 };
-        self.write(
-            to,
-            (1295.0, y, 240.0),
-            Middle,
-            name,
-            17.0,
-            TITLE_BLUE,
-            false,
-        );
+        self.spaced(to, (1295.0, y), &name, (16.3, 2.2), TREE_BLUE);
     }
 
     /// The player's abilities the search finds, highest level first.
@@ -1492,14 +1660,14 @@ impl View<'_> {
         let on = self.state.typing == Typing::Search;
         self.input(
             to,
-            (1062.0, 74.0, 196.0),
+            (at::SIDE_FROM, at::TOOLS_MIDDLE, 200.0),
             (self.state.search.as_str(), "Search"),
             on,
             Action::Search,
         );
         self.write(
             to,
-            (1520.0, 74.0, 220.0),
+            (at::SIDE_TO, at::TOOLS_MIDDLE, 220.0),
             Right,
             self.style,
             14.0,
@@ -1508,8 +1676,9 @@ impl View<'_> {
         );
         let found = self.found();
         let first = self.first(List::Abilities, found.len(), at::ABILITY_ROWS);
-        let area = (1050.0, 110.0, 490.0, 620.0);
-        let bar = (1525.0, 118.0, 600.0);
+        let high = at::ROW_PITCH * (at::ABILITY_ROWS - 1) as f32 + at::SLOT;
+        let area = (1045.0, at::ABILITIES_TOP - 5.0, 500.0, high + 10.0);
+        let bar = (at::SIDE_BAR, at::ABILITIES_TOP, high);
         self.scroll(
             to,
             List::Abilities,
@@ -1519,13 +1688,18 @@ impl View<'_> {
             at::ABILITY_ROWS,
         );
         for (n, slot) in found.iter().skip(first).take(at::ABILITY_ROWS).enumerate() {
-            let y = 122.0 + 60.0 * n as f32;
+            let y = at::ABILITIES_TOP + at::ROW_PITCH * n as f32;
             let a = &slot.ability;
             let action = Action::Ability(slot.id);
             // The row's art begins 10 to the left of the icon and 6 over it.
             // It has the line between the rows at its upper edge.
             to.spawn((
-                self.place(1052.0, y - 6.0, 458.0, 58.0),
+                self.place(
+                    at::SIDE_FROM - 10.0,
+                    y - 6.0,
+                    at::ROWS_TO - at::SIDE_FROM + 10.0,
+                    58.0,
+                ),
                 self.style().part(Part::ListRowWide),
                 self.control(action, false, false),
                 Lit(Some(action)),
@@ -1533,13 +1707,14 @@ impl View<'_> {
             to.spawn((
                 action,
                 self.ability_target(slot, n == 0),
-                self.place(1062.0, y, 450.0, at::SLOT),
+                self.place(at::SIDE_FROM, y, at::ROWS_TO - at::SIDE_FROM, at::SLOT),
             ));
-            self.slot(to, (1062.0, y), &a.icon, Rim::Plain, 1.0, None, action);
+            let place = (at::SIDE_FROM, y);
+            self.slot(to, place, &a.icon, Rim::Plain, 1.0, None, action);
             let name = a.name.to_uppercase();
             self.write(
                 to,
-                (1120.0, y + 13.0, 340.0),
+                (at::ROW_TEXT, y + 16.0, 320.0),
                 Left,
                 name,
                 14.5,
@@ -1547,12 +1722,12 @@ impl View<'_> {
                 false,
             );
             let kind = if a.is_passive { "PASSIVE" } else { "ACTIVE" };
-            self.text(to, 1120.0, y + 31.0, kind, 13.0, SOFT);
+            self.text(to, at::ROW_TEXT, y + 35.0, kind, 13.0, SOFT);
             if a.level > 0 {
                 let level = a.level.to_string();
                 self.write(
                     to,
-                    (1505.0, y + 25.0, 60.0),
+                    (at::ROWS_TO - 8.0, y + 25.5, 60.0),
                     Right,
                     level,
                     19.0,
@@ -1592,10 +1767,10 @@ impl View<'_> {
                 let action = Action::TreeAbility(id);
                 self.tree_slot(
                     to,
-                    x - 116.0 + place.x,
-                    470.0 + place.y,
+                    (x - 115.5 + place.x, 475.5 + place.y),
                     id,
                     action,
+                    true,
                     true,
                     reached,
                     MenuTarget::new(self.window(), TargetId::of("pick", n))
@@ -1608,7 +1783,12 @@ impl View<'_> {
         // The gear the active loadout wears, read only.
         self.heading(to, 480.0, 195.0, "EQUIPMENT");
         for (slot, gx, gy) in at::GEAR {
-            let y = if gy < 200.0 { gy + 120.0 } else { gy + 60.0 };
+            // The three groups keep the same distance from each other.
+            let y = match gy {
+                ..200.0 => gy + 120.0,
+                ..450.0 => gy + 90.0,
+                _ => gy + 60.0,
+            };
             if let Some(item) = &self.inventory.equipped[usize::from(slot) - 1] {
                 self.item_slot(to, (gx - gear_shift, y), item, Action::Gear(slot));
             } else {
@@ -1624,9 +1804,9 @@ impl View<'_> {
                 );
             }
         }
-        self.heading(to, 850.0, 40.0, "LOADOUTS");
+        self.heading(to, 853.0, 75.0, "LOADOUTS");
         for n in 1..=MAX_LOADOUT_SLOTS {
-            let y = 96.0 + 58.0 * f32::from(n - 1);
+            let y = 140.0 + 58.0 * f32::from(n - 1);
             let saved = self.loadouts.slots.iter().find(|s| s.slot == n);
             let active = self.loadouts.active_loadout == n;
             let open = n <= OPEN_LOADOUT_SLOTS || saved.is_some();
@@ -1639,7 +1819,7 @@ impl View<'_> {
             let picked = self.state.loadout == n;
             let row = to.spawn((
                 action,
-                self.place(700.0, y - 25.0, 315.0, 50.0),
+                self.place(695.5, y - 25.0, 315.0, 50.0),
                 self.style().part(Part::ListRowWide),
                 self.control(action, picked, !open),
                 Lit::default(),
@@ -1659,13 +1839,13 @@ impl View<'_> {
                 } else {
                     ("LOCKED", MUTED)
                 };
-                self.text(to, 720.0, y, text, 14.0, tone);
+                self.text(to, 713.5, y, text, 14.0, tone);
                 continue;
             };
             if typing {
                 self.input(
                     to,
-                    (712.0, y - 9.0, 230.0),
+                    (707.5, y - 9.0, 230.0),
                     (self.state.text.as_str(), ""),
                     true,
                     Action::LoadoutName(n),
@@ -1673,7 +1853,7 @@ impl View<'_> {
             } else {
                 let tone = if active { HEADING } else { WHITE };
                 let name = saved.name.to_uppercase();
-                self.write(to, (718.0, y - 9.0, 230.0), Left, name, 14.5, tone, false);
+                self.write(to, (713.5, y - 9.0, 230.0), Left, name, 14.5, tone, false);
             }
             let (li, di) =
                 crate::charselect::indices_for_keys(&saved.loadout_key, &saved.discipline_key);
@@ -1681,25 +1861,25 @@ impl View<'_> {
                 .get(di)
                 .map(|d| format!("{} | {}", d.advanced_name, d.name).to_uppercase())
                 .unwrap_or_default();
-            self.write(to, (718.0, y + 11.0, 250.0), Left, kit, 12.0, SOFT, false);
+            self.write(to, (713.5, y + 11.0, 235.0), Left, kit, 12.0, SOFT, false);
             let pencil = to.spawn((
                 Action::LoadoutName(n),
-                self.place(955.0, y - 12.0, 24.0, 24.0),
+                self.place(950.5, y - 12.0, 24.0, 24.0),
                 self.sheen(Action::LoadoutName(n), 24.0),
             ));
             let pencil = pencil.id();
             if !typing {
                 self.aim(to, pencil, self.target(Action::LoadoutName(n)));
             }
-            self.sprite(to, "pencil", (967.0, y, 18.0, 18.0), 1.0);
+            self.sprite(to, "pencil", (962.5, y, 18.0, 18.0), 1.0);
             if !active {
                 to.spawn((
                     Action::LoadoutCopy(n),
                     self.button_in("loadout_copy", n, "Copy active loadout here"),
-                    self.place(983.0, y - 12.0, 24.0, 24.0),
+                    self.place(978.5, y - 12.0, 24.0, 24.0),
                     self.sheen(Action::LoadoutCopy(n), 24.0),
                 ));
-                self.sprite(to, "copy", (995.0, y, 16.0, 16.0), 1.0);
+                self.sprite(to, "copy", (990.5, y, 16.0, 16.0), 1.0);
             }
         }
         let picked = self.state.loadout;
@@ -1707,7 +1887,7 @@ impl View<'_> {
             && self.loadouts.slots.iter().any(|s| s.slot == picked);
         self.button(
             to,
-            (778.0, 712.0, 160.0, 30.0),
+            (773.0, 712.0, 160.0, 30.0),
             "ACTIVATE",
             Action::Loadout(picked),
             Part::ButtonNotched,
@@ -1786,13 +1966,13 @@ impl View<'_> {
     fn side(&self, to: &mut Parent) {
         let side = self.state.side;
         for (this, label, x, w) in [
-            (Side::Bag, "INVENTORY", 1040.0, 161.0),
-            (Side::Missions, "MISSION ITEMS", 1211.0, 164.0),
-            (Side::Currency, "CURRENCY", 1385.0, 164.0),
+            (Side::Bag, "INVENTORY", 1040.0, 163.0),
+            (Side::Missions, "MISSION ITEMS", 1213.5, 163.0),
+            (Side::Currency, "CURRENCY", 1387.0, 163.0),
         ] {
             self.tab(
                 to,
-                (x, 0.0, w, at::SIDE_TABS),
+                (x, 0.0, w, Self::side_tab_height(side == this)),
                 label,
                 Action::Side(this),
                 side == this,
@@ -1804,16 +1984,17 @@ impl View<'_> {
             Side::Missions => self.missions(to),
             Side::Currency => self.currencies(to),
         }
+        let middle = at::PILL_TOP + at::PILL_HEIGHT * 0.5;
         let pill = |to: &mut Parent, x: f32, text: String, tone| {
             // The black box with a blue rim of SWTOR's text boxes.
             to.spawn((
-                self.place(x, 736.0, 231.0, 30.0),
+                self.place(x, at::PILL_TOP, at::PILL_WIDTH, at::PILL_HEIGHT),
                 self.style().part(Part::TextInput),
                 BackgroundColor(ui_theme::INPUT_BG),
             ));
             self.write(
                 to,
-                (x + 220.0, 751.0, 200.0),
+                (x + at::PILL_WIDTH - 11.0, middle, 200.0),
                 Right,
                 text,
                 15.0,
@@ -1824,27 +2005,30 @@ impl View<'_> {
         if side == Side::Bag {
             let i = self.inventory;
             let held = format!("{}/{}", i.bag_used(), i.bag_capacity);
-            pill(to, 1055.0, held, WHITE);
+            pill(to, at::SIDE_FROM, held, WHITE);
         }
-        pill(to, 1299.0, credits_text(self.credits), MONEY);
-        self.sprite(to, "credits", (1318.0, 751.0, 20.0, 20.0), 1.0);
+        let x = at::SIDE_TO - at::PILL_WIDTH;
+        pill(to, x, credits_text(self.credits), MONEY);
+        self.sprite(to, "credits", (x + 19.0, middle, 20.0, 20.0), 1.0);
     }
 
     fn grid(
         &self,
         to: &mut Parent,
         list: List,
+        (top, shown_rows): (f32, usize),
         len: usize,
         cell: impl Fn(&mut Parent, usize, Vec2),
     ) {
         let rows = len.div_ceil(at::BAG_COLUMNS);
-        let first = self.first(list, rows, at::BAG_ROWS);
-        let area = (1050.0, 110.0, 495.0, 610.0);
-        self.scroll(to, list, (1534.0, 117.0, 590.0), area, rows, at::BAG_ROWS);
-        for shown in 0..at::BAG_COLUMNS * at::BAG_ROWS {
+        let first = self.first(list, rows, shown_rows);
+        let high = at::PITCH * (shown_rows - 1) as f32 + at::SLOT;
+        let area = (1050.0, top - 5.0, 495.0, high + 10.0);
+        self.scroll(to, list, (1534.0, top, high), area, rows, shown_rows);
+        for shown in 0..at::BAG_COLUMNS * shown_rows {
             let place = shown + first * at::BAG_COLUMNS;
             if place < len {
-                cell(to, place, at::bag_cell(shown));
+                cell(to, place, at::grid_cell(top, shown));
             }
         }
     }
@@ -1854,6 +2038,7 @@ impl View<'_> {
         self.grid(
             to,
             List::Bag,
+            (at::BAG_ORIGIN.y, at::BAG_ROWS),
             bag.bag_capacity.min(bag.bag.len()),
             |to, place, p| {
                 let action = Action::Bag(place as u32 + 1);
@@ -1879,19 +2064,19 @@ impl View<'_> {
             self.text(to, 1093.0, y, "Expand Inventory Module", 14.5, tone);
         }
         for (sprite, label, x) in [
-            ("bag.move", "Move crafting materials", 1072.0),
-            ("bag.disassemble", "Disassemble", 1105.0),
-            ("bag.crafting", "Crafting materials", 1144.0),
-            ("bag.collections", "Collections", 1183.0),
-            ("bag.packs", "Packs", 1224.0),
+            ("bag.move", "Move crafting materials", 1073.0),
+            ("bag.disassemble", "Disassemble", 1112.0),
+            ("bag.crafting", "Crafting materials", 1151.0),
+            ("bag.collections", "Collections", 1190.0),
+            ("bag.packs", "Packs", 1229.0),
         ] {
             let action = Action::Missing(label);
             to.spawn((
                 action,
                 self.missing_target(label),
-                self.place(x - 15.0, 57.0, 30.0, 30.0),
+                self.place(x - 15.0, at::TOOLS_MIDDLE - 15.0, 30.0, 30.0),
             ));
-            self.sprite(to, sprite, (x, 72.0, 27.0, 27.0), DIM);
+            self.sprite(to, sprite, (x, at::TOOLS_MIDDLE, 27.0, 27.0), DIM);
         }
         self.sort(to);
     }
@@ -1899,7 +2084,8 @@ impl View<'_> {
     /// The Sort By box and, while it is open, its list over the bag.
     fn sort(&self, to: &mut Parent) {
         let open = self.state.sort_menu;
-        let node = self.place(1361.0, 60.0, 164.0, 25.0);
+        let (left, top) = (at::SIDE_TO - 164.0, at::TOOLS_MIDDLE - 12.5);
+        let node = self.place(left, top, 164.0, 25.0);
         let state = self.control(Action::SortMenu, open, false);
         widgets::dropdown(to, &self.style(), node, "Sort By..", state).insert((
             Action::SortMenu,
@@ -1919,10 +2105,10 @@ impl View<'_> {
             (6, "Quantity (low first)"),
         ];
         let h = at::SORT_ROW;
-        let node = self.place(1361.0, 87.0, 164.0, h * choices.len() as f32 + 2.0);
+        let node = self.place(left, top + 27.0, 164.0, h * choices.len() as f32 + 2.0);
         widgets::dropdown_list(to, &self.style(), node).insert(Action::Block);
         for (n, (order, label)) in choices.into_iter().enumerate() {
-            let node = self.place(1363.0, 88.0 + h * n as f32, 160.0, h);
+            let node = self.place(left + 2.0, top + 28.0 + h * n as f32, 160.0, h);
             let action = Action::Sort(order);
             let state = self.control(action, false, false);
             widgets::dropdown_row(to, &self.style(), node, label, state).insert((
@@ -1939,7 +2125,8 @@ impl View<'_> {
             let line = "There are no mission items.";
             self.write(to, (1295.0, 140.0, 420.0), Middle, line, 14.0, MUTED, false);
         }
-        self.grid(to, List::Missions, items.len(), |to, place, p| {
+        let rows = (at::SIDE_TOP, at::MISSION_ROWS);
+        self.grid(to, List::Missions, rows, items.len(), |to, place, p| {
             let item = &items[place];
             self.item_slot(to, (p.x, p.y), item, Action::Mission(item.id));
         });
@@ -1960,18 +2147,22 @@ impl View<'_> {
             );
         }
         let first = self.first(List::Currency, list.len(), at::CURRENCY_ROWS);
-        let area = (1050.0, 40.0, 490.0, 680.0);
-        let bar = (1530.0, 60.0, 640.0);
+        let wide = at::ROWS_TO - at::SIDE_FROM;
+        let high = 72.0 * (at::CURRENCY_ROWS - 1) as f32 + 61.5;
+        let area = (1050.0, at::SIDE_TOP - 5.0, 490.0, high + 10.0);
+        let bar = (at::SIDE_BAR, at::SIDE_TOP, high);
         self.scroll(to, List::Currency, bar, area, list.len(), at::CURRENCY_ROWS);
         for (n, c) in list.iter().skip(first).take(at::CURRENCY_ROWS).enumerate() {
-            let y = 60.0 + 72.0 * n as f32;
+            let y = at::SIDE_TOP + 72.0 * n as f32;
+            // A currency with a weekly limit has two lines beside its icon.
+            let name = y + if c.max_weekly > 0 { 16.0 } else { 25.5 };
             to.spawn((
                 self.row_target("currency", c.id, n == 0),
-                self.place(1062.0, y, 456.0, 61.0),
+                self.place(at::SIDE_FROM, y, wide, 61.0),
             ));
             self.slot(
                 to,
-                (1062.0, y),
+                (at::SIDE_FROM, y),
                 &c.icon,
                 Rim::Of(Quality::from_number(c.quality)),
                 1.0,
@@ -1980,7 +2171,7 @@ impl View<'_> {
             );
             self.write(
                 to,
-                (1122.0, y + 13.0, 250.0),
+                (at::ROW_TEXT, name, 250.0),
                 Left,
                 c.name.as_str(),
                 14.5,
@@ -1998,7 +2189,7 @@ impl View<'_> {
             let held = count(c.amount, c.max_allowed);
             self.write(
                 to,
-                (1518.0, y + 13.0, 160.0),
+                (at::ROWS_TO, name, 160.0),
                 Right,
                 held,
                 14.5,
@@ -2006,11 +2197,11 @@ impl View<'_> {
                 false,
             );
             if c.max_weekly > 0 {
-                self.text(to, 1122.0, y + 33.0, "Weekly Progress", 12.5, MUTED);
+                self.text(to, at::ROW_TEXT, y + 36.0, "Weekly Progress", 12.5, MUTED);
                 let week = count(c.current_weekly, c.max_weekly);
                 self.write(
                     to,
-                    (1518.0, y + 33.0, 160.0),
+                    (at::ROWS_TO, y + 36.0, 160.0),
                     Right,
                     week,
                     12.5,
@@ -2018,7 +2209,7 @@ impl View<'_> {
                     false,
                 );
             }
-            self.line(to, 1062.0, y + 61.0, 456.0);
+            self.line(to, at::SIDE_FROM, y + 61.5, wide);
         }
     }
 
@@ -2053,7 +2244,7 @@ impl View<'_> {
         );
         let first = self.first(List::Details, rows.len(), at::DETAIL_ROWS);
         let area = (x, y, w, 30.0 * at::DETAIL_ROWS as f32 + 52.0);
-        let bar = (x + w - 20.0, y + 42.0, 30.0 * at::DETAIL_ROWS as f32);
+        let bar = (x + w - 22.0, y + 43.0, 30.0 * at::DETAIL_ROWS as f32);
         self.scroll(to, List::Details, bar, area, rows.len(), at::DETAIL_ROWS);
         for (n, row) in rows.iter().skip(first).take(at::DETAIL_ROWS).enumerate() {
             let y = y + 57.0 + 30.0 * n as f32;

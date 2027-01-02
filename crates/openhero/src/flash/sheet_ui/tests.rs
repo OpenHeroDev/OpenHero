@@ -230,10 +230,17 @@ struct Part {
     action: Option<Action>,
     target: Option<MenuTarget>,
     list: Option<MenuList>,
+    /// It is a piece of a line that ties a choice of the tree to an ability.
+    link: bool,
 }
 
 /// Draws the window `state` describes under a new node.
 fn draw_window(state: &mut SheetState, companion_active: bool) -> (World, Entity) {
+    draw_window_at(state, companion_active, 1.0)
+}
+
+/// The same with `scale` pixels for each design unit.
+fn draw_window_at(state: &mut SheetState, companion_active: bool, scale: f32) -> (World, Entity) {
     use flash_hud::panels::{CharacterSheetInfo, CurrencyEntry};
     let mut inventory = PlayerInventory::default();
     for slot in 0..inventory.equipped.len() {
@@ -297,9 +304,13 @@ fn draw_window(state: &mut SheetState, companion_active: bool) -> (World, Entity
         vendor: false,
         pad: true,
         paint: Paint {
-            scale: 1.0,
+            scale,
             left: if character { 0.0 } else { layout::SIDE_LEFT },
-            top: if character { layout::STRIP } else { 0.0 },
+            top: if character {
+                layout::STRIP / scale
+            } else {
+                0.0
+            },
             ..default()
         },
     };
@@ -333,6 +344,7 @@ fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<Part> {
                 action: world.get::<Action>(e).copied(),
                 target: world.get::<MenuTarget>(e).cloned(),
                 list: world.get::<MenuList>(e).cloned(),
+                link: world.get::<draw::TreeLink>(e).is_some(),
             }
         })
         .collect()
@@ -457,6 +469,104 @@ fn every_page_draws_inside_the_window() {
         }
     }
     assert_eq!(pages, 60);
+}
+
+/// The strip for the tabs is drawn by the frame and does not grow with the
+/// window. The tabs end on the lower edge of its dark inside, in every size of
+/// the window.
+#[test]
+fn the_main_tabs_stand_on_the_edge_over_the_panel() {
+    /// Where the strip begins in the frame, and how far down its art is dark.
+    const STRIP_TOP: f32 = 32.0;
+    const STRIP_DARK: f32 = 46.5;
+    let floor = STRIP_TOP + STRIP_DARK - layout::STRIP_INSETS[1];
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+        let stage = Vec2::new(w, h);
+        let (size, _) = layout::frame_size(true, stage, 1.0.into());
+        let [left, top, right, bottom] = layout::STRIP_INSETS;
+        let inside = size - Vec2::new(left + right, top + layout::STRIP + bottom);
+        let scale = (inside / layout::BODY).min_element();
+        let mut state = SheetState::default();
+        let (world, root) = draw_window_at(&mut state, true, scale);
+        let mut tabs = 0;
+        for child in world.get::<Children>(root).unwrap() {
+            if !matches!(world.get::<Action>(*child), Some(Action::Tab(_)))
+                || world.get::<Interaction>(*child).is_none()
+            {
+                continue;
+            }
+            let node = world.get::<Node>(*child).unwrap();
+            let (Val::Px(top), Val::Px(height)) = (node.top, node.height) else {
+                panic!("a tab is placed by {:?}", node.top);
+            };
+            assert!((top + height - floor).abs() < 0.01, "{top} + {height}");
+            assert!((height - layout::TAB).abs() < 0.01);
+            tabs += 1;
+        }
+        assert_eq!(tabs, 5);
+    }
+    // Between the strip's dark inside and the panel only the frame's edge shows.
+    assert!((0.0..10.0).contains(&(layout::STRIP - floor)));
+}
+
+/// The small tabs stand on the card of the page they choose, and the chosen one
+/// covers the card's edge.
+#[test]
+fn the_small_tabs_stand_on_their_card() {
+    for (tab, count) in [(Tab::Gear, 3), (Tab::Styles, 2)] {
+        let mut state = SheetState {
+            tab,
+            styles: Some(styles()),
+            ..Default::default()
+        };
+        let parts = drawn(&mut state, false);
+        let card = layout::STRIP + layout::SIDE_TABS;
+        let on_card = |p: &&Part| {
+            p.rect.min.x == layout::SIDE_LEFT && p.rect.min.y == card && p.action.is_none()
+        };
+        assert!(parts.iter().any(|p| on_card(&p)), "{tab:?} has no card");
+        let mut ends: Vec<f32> = parts
+            .iter()
+            .filter(|p| matches!(p.action, Some(Action::Side(_) | Action::AbilityList(_))))
+            .map(|p| p.rect.max.y - card)
+            .collect();
+        ends.sort_by(f32::total_cmp);
+        assert_eq!(ends.len(), count);
+        assert_eq!(ends.pop(), Some(layout::SIDE_TAB_JOIN));
+        assert!(ends.iter().all(|end| *end == 0.0), "{ends:?}");
+    }
+}
+
+/// The blue lines of the tree run from icon to icon and never over one.
+#[test]
+fn the_lines_of_the_tree_do_not_cross_an_icon() {
+    let mut state = SheetState {
+        tab: Tab::Styles,
+        styles: Some(styles()),
+        ..Default::default()
+    };
+    let parts = drawn(&mut state, false);
+    let links: Vec<&Rect> = parts.iter().filter(|p| p.link).map(|p| &p.rect).collect();
+    let icons: Vec<&Rect> = parts
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.action,
+                Some(Action::Choice { .. } | Action::TreeAbility(_))
+            )
+        })
+        .map(|p| &p.rect)
+        .collect();
+    // The choices of level 23 are tied to the row below them.
+    assert_eq!(links.len(), 7);
+    assert!(icons.len() > 20);
+    for link in &links {
+        for icon in &icons {
+            let both = link.intersect(**icon);
+            let over = both.width() > 0.01 && both.height() > 0.01;
+            assert!(!over, "{link:?} crosses {icon:?}");
+        }
+    }
 }
 
 /// The window finds out itself what the mouse is over and plays the sounds. A

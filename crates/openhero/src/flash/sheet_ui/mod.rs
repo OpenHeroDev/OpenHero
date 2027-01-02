@@ -25,19 +25,19 @@ use flash_hud::hsl_enums as con;
 use fmt_swtor::dds::Decoded;
 use input::options::WantedSize;
 
-use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
+use super::docks::rust_frame_spec_at;
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
 use super::outfitter::Outfits;
 use super::retail_ui::{PointerState, RetailControl};
-use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames, steady};
 use super::{Feed, Overlay, game_windows};
 use crate::menu_focus::{MenuAct, MenuHand, ScrollBy, TargetId, WindowTraits};
 use crate::portrait::VirtualRoomState;
 use data::{Styles, StylesKey};
 #[allow(unused_imports)]
 pub(crate) use focus::{QUICKBAR_ID, RowOption, SheetOptions, options_for, perform};
-pub(crate) use layout::STRIP_INSETS;
+pub(crate) use layout::{STRIP_INSETS, TITLE_INSETS};
 
 /// The frames' custom menu ids.
 pub(crate) const CHARACTER_ID: &str = "openhero_character";
@@ -562,8 +562,9 @@ pub(super) fn update(
         stage,
         game.menu.window_size(which.id()),
     );
+    let insets = layout::insets(which == Which::Character);
     let dock = (!o.modal_open())
-        .then(|| modern_window_dock_frac(&rust_frames, stage, which.id()))
+        .then(|| rust_frames.content_frac(which.id(), stage, insets))
         .flatten();
     let Some(place) = dock else {
         if let Ok((_, mut shown, _)) = nodes.root.get_mut(root) {
@@ -598,9 +599,13 @@ pub(super) fn update(
     } else {
         0.0
     };
-    let scale = ((inside - Vec2::new(0.0, strip)) / design)
-        .min_element()
-        .max(0.2);
+    // `inside` comes from the window's place on the screen. The steady scale
+    // keeps a window that only moves from being drawn anew in every frame.
+    let scale = steady(
+        ((inside - Vec2::new(0.0, strip)) / design)
+            .min_element()
+            .max(0.2),
+    );
 
     // Asked for once the frame is up, a frame or more after the window opened.
     if which == Which::Character

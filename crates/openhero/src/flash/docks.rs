@@ -271,6 +271,9 @@ pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
     if menu_id == super::sheet_ui::CHARACTER_ID {
         return super::sheet_ui::STRIP_INSETS;
     }
+    if menu_id == super::sheet_ui::INVENTORY_ID {
+        return super::sheet_ui::TITLE_INSETS;
+    }
     if menu_id == super::game_windows::ESCAPE_ID {
         return DIALOG_INSETS;
     }
