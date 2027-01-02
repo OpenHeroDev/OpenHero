@@ -317,7 +317,12 @@ impl RustWindowFrames {
                 ));
             }
         } else if entry.pos.is_some() {
-            let [x, y] = initial_pos(entry.spec.anchor, entry.spec.width, entry.spec.height, stage);
+            let [x, y] = initial_pos(
+                entry.spec.anchor,
+                entry.spec.width,
+                entry.spec.height,
+                stage,
+            );
             entry.pos = Some(clamp_to_stage(
                 x,
                 y,
@@ -381,12 +386,7 @@ impl RustWindowFrames {
 
     /// Returns the normalized `[left, top, right, bottom]` (`0.0..=1.0`)
     /// interior content rectangle after subtracting `insets` `[l, t, r, b]`.
-    pub(crate) fn content_frac(
-        &self,
-        id: &str,
-        stage: Vec2,
-        insets: [f32; 4],
-    ) -> Option<[f32; 4]> {
+    pub(crate) fn content_frac(&self, id: &str, stage: Vec2, insets: [f32; 4]) -> Option<[f32; 4]> {
         let [x0, y0, x1, y1] = self.outer_rect(id)?;
         let sw = stage.x.max(1.0);
         let sh = stage.y.max(1.0);
@@ -494,10 +494,6 @@ fn clamp_to_stage(x: f32, y: f32, w: f32, h: f32, stage: Vec2) -> [f32; 2] {
     let max_y = (stage.y - h).max(0.0);
     [x.clamp(0.0, max_x), y.clamp(0.0, max_y)]
 }
-
-// ---------------------------------------------------------------------------
-// Cached SWTOR frame art
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Bevy UI entity components & sync system
@@ -744,16 +740,35 @@ pub(crate) fn sync_rust_window_frames(
     )>,
     mut header_strips: Query<
         (&ChildOf, &mut Node, &mut RetailPart),
-        (With<RustFrameHeaderStrip>, Without<RustFrameRoot>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>),
+        (
+            With<RustFrameHeaderStrip>,
+            Without<RustFrameRoot>,
+            Without<RustFrameDragZone>,
+            Without<RustFrameCloseButton>,
+            Without<RustFrameTitleGroup>,
+            Without<RustFrameCloseVisual>,
+        ),
     >,
     mut drag_zones: Query<
         (&ChildOf, &RustFrameDragZone, &mut Node, &Interaction),
-        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>),
+        (
+            Without<RustFrameRoot>,
+            Without<RustFrameHeaderStrip>,
+            Without<RustFrameCloseButton>,
+            Without<RustFrameTitleGroup>,
+            Without<RustFrameCloseVisual>,
+        ),
     >,
     mut close: CloseLayerQueries,
     mut title_groups: Query<
         (Entity, &ChildOf, &mut RustFrameTitleGroup, &mut Node),
-        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameCloseVisual>),
+        (
+            Without<RustFrameRoot>,
+            Without<RustFrameHeaderStrip>,
+            Without<RustFrameDragZone>,
+            Without<RustFrameCloseButton>,
+            Without<RustFrameCloseVisual>,
+        ),
     >,
 ) {
     let inv_ui = 1.0 / ui_scale.0.max(0.1);
@@ -780,7 +795,12 @@ pub(crate) fn sync_rust_window_frames(
             let [rx, ry] = if entry.user_moved {
                 [x, y]
             } else {
-                initial_pos(entry.spec.anchor, entry.spec.width, entry.spec.height, stage)
+                initial_pos(
+                    entry.spec.anchor,
+                    entry.spec.width,
+                    entry.spec.height,
+                    stage,
+                )
             };
             entry.pos = Some(clamp_to_stage(
                 rx,
@@ -819,7 +839,9 @@ pub(crate) fn sync_rust_window_frames(
     if !hud_hidden {
         if hand.just_pressed(MouseButton::Left)
             && let Some(cur) = cursor
-            && let Some(top_id) = frames.topmost_at_visible(cur, modal_open).map(str::to_string)
+            && let Some(top_id) = frames
+                .topmost_at_visible(cur, modal_open)
+                .map(str::to_string)
             && is_visible_id(&top_id)
         {
             focus_target = Some(top_id);
@@ -864,8 +886,7 @@ pub(crate) fn sync_rust_window_frames(
         let clicked = *interaction == Interaction::Hovered
             && btn.prev == Interaction::Pressed
             && !hand.pressed(MouseButton::Left);
-        let pressed_now =
-            *interaction == Interaction::Pressed && btn.prev != Interaction::Pressed;
+        let pressed_now = *interaction == Interaction::Pressed && btn.prev != Interaction::Pressed;
         if pressed_now {
             crate::ui_sound::request("play_gui_interface_buttonclick");
         }
@@ -918,10 +939,12 @@ pub(crate) fn sync_rust_window_frames(
         if let Some(entry) = frames.entries.get(&root.id)
             && let Some([x, y]) = entry.pos
         {
-            node.left = Val::Px(x * inv_ui);
-            node.top = Val::Px(y * inv_ui);
-            node.width = Val::Px(entry.spec.width * inv_ui);
-            node.height = Val::Px(entry.spec.height * inv_ui);
+            let mut to = node.clone();
+            to.left = Val::Px(x * inv_ui);
+            to.top = Val::Px(y * inv_ui);
+            to.width = Val::Px(entry.spec.width * inv_ui);
+            to.height = Val::Px(entry.spec.height * inv_ui);
+            node.set_if_neq(to);
             let target_z = frames.content_z_index(&root.id) - 1;
             z.set_if_neq(GlobalZIndex(target_z));
         }
@@ -936,10 +959,12 @@ pub(crate) fn sync_rust_window_frames(
             && let Some(entry) = frames.entries.get(&root.id)
         {
             let [left, top, narrower, height] = STRIP;
-            node.left = Val::Px(left * inv_ui);
-            node.top = Val::Px(top * inv_ui);
-            node.width = Val::Px((entry.spec.width - narrower).max(0.0) * inv_ui);
-            node.height = Val::Px(height * inv_ui);
+            let mut to = node.clone();
+            to.left = Val::Px(left * inv_ui);
+            to.top = Val::Px(top * inv_ui);
+            to.width = Val::Px((entry.spec.width - narrower).max(0.0) * inv_ui);
+            to.height = Val::Px(height * inv_ui);
+            node.set_if_neq(to);
             if part.scale != inv_ui {
                 part.scale = inv_ui;
             }
@@ -950,8 +975,10 @@ pub(crate) fn sync_rust_window_frames(
             && let Some(entry) = frames.entries.get(&root.id)
         {
             let drag_h = root.chrome.look().drag;
-            node.width = Val::Px((entry.spec.width - 52.0).max(0.0) * inv_ui);
-            node.height = Val::Px(drag_h * inv_ui);
+            let mut to = node.clone();
+            to.width = Val::Px((entry.spec.width - 52.0).max(0.0) * inv_ui);
+            to.height = Val::Px(drag_h * inv_ui);
+            node.set_if_neq(to);
         }
     }
     for (_, parent, btn, mut node, _, _) in &mut close.btns {
@@ -959,11 +986,13 @@ pub(crate) fn sync_rust_window_frames(
             && frames.entries.contains_key(&btn.id)
         {
             let at = root.chrome.look().close_at;
-            node.left = Val::Auto;
-            node.right = Val::Px(at.x * inv_ui);
-            node.top = Val::Px(at.y * inv_ui);
-            node.width = Val::Px(CLOSE_SIDE * inv_ui);
-            node.height = Val::Px(CLOSE_SIDE * inv_ui);
+            let mut to = node.clone();
+            to.left = Val::Auto;
+            to.right = Val::Px(at.x * inv_ui);
+            to.top = Val::Px(at.y * inv_ui);
+            to.width = Val::Px(CLOSE_SIDE * inv_ui);
+            to.height = Val::Px(CLOSE_SIDE * inv_ui);
+            node.set_if_neq(to);
         }
     }
     for (tg_entity, parent, mut tg, mut tnode) in &mut title_groups {
@@ -971,8 +1000,10 @@ pub(crate) fn sync_rust_window_frames(
             && let Some(entry) = frames.entries.get(&root.id)
         {
             let at = root.chrome.look().title;
-            tnode.left = Val::Px(at.x * inv_ui);
-            tnode.top = Val::Px(at.y * inv_ui);
+            let mut to = tnode.clone();
+            to.left = Val::Px(at.x * inv_ui);
+            to.top = Val::Px(at.y * inv_ui);
+            tnode.set_if_neq(to);
             let upper = entry.spec.title.to_uppercase();
             if tg.last_title != upper || (tg.last_inv_ui - inv_ui).abs() > 1e-4 {
                 tg.last_title = upper.clone();
@@ -1125,7 +1156,13 @@ fn spawn_frame(
             ))
             .with_children(|tp| {
                 if !upper_title.is_empty() {
-                    spawn_title_children(tp, spec.chrome, &upper_title, font_handle.clone(), inv_ui);
+                    spawn_title_children(
+                        tp,
+                        spec.chrome,
+                        &upper_title,
+                        font_handle.clone(),
+                        inv_ui,
+                    );
                 }
             });
 
@@ -1462,7 +1499,10 @@ mod tests {
         });
         let stage = Vec2::new(1000.0, 800.0);
         frames.open("test_win", stage);
-        assert_eq!(frames.outer_rect("test_win"), Some([300.0, 250.0, 700.0, 550.0]));
+        assert_eq!(
+            frames.outer_rect("test_win"),
+            Some([300.0, 250.0, 700.0, 550.0])
+        );
 
         let frac = frames
             .content_frac("test_win", stage, [18.0, 62.0, 26.0, 46.0])
@@ -1473,14 +1513,20 @@ mod tests {
         assert!((frac[3] - 0.630).abs() < 1e-4);
 
         frames.set_position("test_win", 900.0, -50.0, stage);
-        assert_eq!(frames.outer_rect("test_win"), Some([600.0, 0.0, 1000.0, 300.0]));
+        assert_eq!(
+            frames.outer_rect("test_win"),
+            Some([600.0, 0.0, 1000.0, 300.0])
+        );
     }
 
     #[test]
     fn focus_covers_point_and_escape_order() {
         let mut frames = RustWindowFrames::default();
-        for (id, x, esc) in [("a", 10.0, true), ("b", 100.0, true), ("openhero_escape", 200.0, true)]
-        {
+        for (id, x, esc) in [
+            ("a", 10.0, true),
+            ("b", 100.0, true),
+            ("openhero_escape", 200.0, true),
+        ] {
             frames.register(RustFrameSpec {
                 id: id.into(),
                 title: id.into(),
@@ -1503,7 +1549,10 @@ mod tests {
 
         frames.open("openhero_escape", stage);
         assert_eq!(frames.content_z_index("openhero_escape"), 29);
-        assert_eq!(frames.pop_topmost_escape().as_deref(), Some("openhero_escape"));
+        assert_eq!(
+            frames.pop_topmost_escape().as_deref(),
+            Some("openhero_escape")
+        );
         assert_eq!(frames.pop_topmost_escape().as_deref(), Some("a"));
         assert_eq!(frames.pop_topmost_escape().as_deref(), Some("b"));
         assert_eq!(frames.pop_topmost_escape(), None);
@@ -1520,7 +1569,10 @@ mod tests {
         ] {
             let look = chrome.look();
             let top = insets(id)[1];
-            assert!(look.drag <= top, "{chrome:?}: the inside lies under the bar");
+            assert!(
+                look.drag <= top,
+                "{chrome:?}: the inside lies under the bar"
+            );
             assert!(look.title.y + look.title_size <= top + 4.0, "{chrome:?}");
         }
     }
