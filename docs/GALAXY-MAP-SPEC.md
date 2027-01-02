@@ -109,6 +109,42 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 | `cmdToggleGalaxyMapWindow` | none | Opens or closes the map. |
 | `cmdOpenGalaxyMapToLocation` | area id | Opens the map at a planet. |
 
+### What the live game does around the window
+
+Opening the map does these things in this order:
+
+1. The game stops drawing the 3D world.
+2. The music changes to a cue for the character's class.
+3. The sound of the opening map plays, and then the map's background sound starts.
+4. The HUD enters the map state.
+
+When the map closes, the world is drawn again, the music goes silent, the closing sound plays, the background sound stops, and the HUD leaves the map state, in this order.
+
+| Sound | Event |
+| --- | --- |
+| The map opens | `Play_gui_galaxymap_mapopen` |
+| The map closes | `Play_gui_galaxymap_mapclose` |
+| Background sound | `Play_gui_galaxy_map_general_ambience`, `Stop_gui_galaxy_map_general_ambience` |
+| A region is chosen | `Play_gui_galaxy_map_select_region` |
+| A place is chosen | `Play_gui_galaxy_map_select_world` |
+| The close view ends | `Play_gui_galaxy_map_exit_worldmap` |
+| Travel from outside the ship | `Play_gui_galaxymap_travel_activate` |
+| Travel aboard the ship | `play_gui_interface_buttonclick` |
+| Music | `playmusic_eventtheme_class_<class>_tension_galaxymap`, and `playmusic_general_silence` at the end |
+
+The music has six versions: `jedi` for the Jedi Knight and the Jedi Consular, `sith` for the Sith Warrior and the Sith Inquisitor, `trooper`, `smuggler`, `agent` and `bountyhunter`.
+
+These rules also apply in the live game:
+
+- The character cannot walk or turn while the map is open.
+- The client does not close the map when combat starts, when the character dies or when a conversation starts.
+- The first pair in the answer about group members is the player.
+- Only tracked missions get a marker. A mission whose next task is in the current area gets none.
+- The distance starts at the place that holds the current area. If the map does not have the area, the last visited area counts. If that area is the ship, the area where the ship is docked counts.
+- Distances are cut to whole numbers and not rounded.
+- A landing zone whose travel condition is missing is open.
+- The close view reads 12 values for each landing zone but checks the list with 11. With 12 or more landing zones at one place it would leave out the last one. No place has that many.
+
 ---
 
 ## 3. What OpenHero does
@@ -144,7 +180,9 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 
 ## 6. The window rebuilt in Bevy
 
-This section describes how SWTOR's window looks and behaves, and how the Rust version in `crates/openhero/src/flash/galaxy_map/` is put together. The art comes from the player's own installation. The program runs none of the window's class code. That behaviour is written again in Rust.
+This section describes how SWTOR's window looks and behaves, and how the Rust version in `crates/openhero/src/flash/galaxy_map/` is put together. The art comes from the player's own installation. The program runs none of the window's class code. That behaviour is written again in Rust. How the game's movies work in general is explained in [`SCALEFORM-MOVIE-GUIDE.md`](SCALEFORM-MOVIE-GUIDE.md).
+
+SWTOR's own movie of the map no longer runs in OpenHero. The HUD still enters its map state, which hides the other windows, and its own map window stays closed.
 
 ### Parts
 
@@ -214,6 +252,34 @@ The map can be dragged with the left button above 100%. The first move after the
 
 Escape in the close view returns to the galaxy, with a sound. Escape in the galaxy view closes the map at any zoom. A click on the back button makes no extra sound of its own.
 
+### The art
+
+- The transition between the two views, the lights and the scan lines are clips of the map's movies. They play by themselves.
+- The close view opens with an animation of 13 frames. Its last frame shows the place's picture at 70% of its 1024 by 1024 pixels, around the middle of the window.
+- All places use the same movie for the close view.
+- On a 4:3 screen a dark band shows above the map. It comes from the game's own rule for the size of the background.
+
 ### Combat
 
 While the player is in combat, a red picture over the map fades in for 750 ms and out for 750 ms, again and again.
+
+### Comparison with the live game
+
+The window was drawn at 3840 by 2160 and compared with pictures of the live game. 255 is the largest possible difference of a colour.
+
+| Area | Average difference |
+| --- | --- |
+| Planet in the close view | 0.64 |
+| Exit button, mostly text | 6.00 |
+| Fleet with its name, mostly text | 7.12 |
+
+The live game draws planets slightly bluer and brighter than their picture files. The cause is unknown.
+
+### Differences from the live game
+
+- The dark edge around the names on the map is missing.
+- Small letters can be a part of a pixel away from their place in the live game.
+- The position of the mouse is less exact above 1080p than in the live game.
+- The map closes when a conversation starts or the area changes.
+- The last visited area is not kept after the program ends. If the current area is not on the map, the distance is then measured from the position (0, 0).
+- A landing zone whose condition depends on an item or an effect does not change while the map is open.
