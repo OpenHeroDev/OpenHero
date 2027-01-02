@@ -27,8 +27,9 @@ use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
 use super::outfitter::Outfits;
+use super::retail_ui::{PointerState, RetailControl};
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
-use super::{Feed, Overlay, game_windows, ui_theme};
+use super::{Feed, Overlay, game_windows};
 use crate::menu_focus::{MenuAct, MenuHand, ScrollBy, TargetId, WindowTraits};
 use crate::portrait::VirtualRoomState;
 use data::{Styles, StylesKey};
@@ -248,9 +249,18 @@ pub(super) enum Action {
 #[derive(Component, Clone, Copy)]
 struct Wheel(List, usize);
 
-/// The border a node has while the mouse is elsewhere.
+/// A control that shows that the mouse is over it. With an action it also
+/// lights up for every other part that has this action, as a radio button does
+/// for the text beside it.
+#[derive(Component, Clone, Copy, Default)]
+struct Lit(Option<Action>);
+
+/// A text whose colour goes by whether its control is lit.
 #[derive(Component, Clone, Copy)]
-struct Edge(Color);
+struct Tones {
+    up: Color,
+    over: Color,
+}
 
 #[derive(Component)]
 pub(crate) struct SheetRoot;
@@ -283,6 +293,11 @@ pub(crate) struct SheetState {
     turning: Option<Vec2>,
     tracking: Option<List>,
     held: Option<(Action, Instant)>,
+    /// The part the left button went down on, until it comes up.
+    down: Option<Action>,
+    /// The part that is lit, for a window that is drawn again under the mouse.
+    /// It is not in the fingerprint, as it changes the nodes in place.
+    hot: Option<(Action, PointerState)>,
     /// Where the button went down on an icon.
     pressed: Option<(Drag, Vec2)>,
     drag: Option<Drag>,
@@ -330,6 +345,8 @@ impl SheetState {
         self.turning = None;
         self.tracking = None;
         self.held = None;
+        self.down = None;
+        self.hot = None;
         self.pressed = None;
         if self.drag.take().is_some() {
             send(o, "cmdDragIconClear", vec![]);
@@ -394,7 +411,8 @@ pub(crate) struct Nodes<'w, 's> {
             &'static Wheel,
         ),
     >,
-    edges: Query<'w, 's, (Entity, &'static Edge, &'static mut BorderColor)>,
+    lit: Query<'w, 's, (Entity, &'static Lit, &'static mut RetailControl)>,
+    tones: Query<'w, 's, (&'static ChildOf, &'static Tones, &'static mut TextColor)>,
 }
 
 /// What the player's hands do this frame.
@@ -676,13 +694,34 @@ pub(super) fn update(
         Some(Action::Bag(slot)) => Some(slot),
         _ => None,
     };
-    for (entity, edge, mut border) in &mut nodes.edges {
-        let lit = hovered.is_some_and(|h| h.0 == entity) && state.drag.is_none();
-        border.set_if_neq(BorderColor::all(if lit {
-            ui_theme::BORDER_HOVER
+    if left_pressed {
+        state.down = hot;
+    } else if !left_down {
+        state.down = None;
+    }
+    // Nothing lights up while an icon is dragged.
+    let lit = hovered.filter(|h| h.1 != Action::Block && state.drag.is_none());
+    state.hot = lit.map(|(_, action, _)| {
+        let pointer = if state.down == Some(action) {
+            PointerState::Down
         } else {
-            edge.0
-        }));
+            PointerState::Over
+        };
+        (action, pointer)
+    });
+    for (entity, shares, mut control) in &mut nodes.lit {
+        let here = lit.is_some_and(|h| h.0 == entity || shares.0 == Some(h.1));
+        let pointer = match state.hot {
+            Some((_, pointer)) if here => pointer,
+            _ => PointerState::Up,
+        };
+        if control.pointer != Some(pointer) {
+            control.pointer = Some(pointer);
+        }
+    }
+    for (owner, tones, mut colour) in &mut nodes.tones {
+        let over = lit.is_some_and(|h| h.0 == owner.parent());
+        colour.set_if_neq(TextColor(if over { tones.over } else { tones.up }));
     }
 
     if left_pressed {

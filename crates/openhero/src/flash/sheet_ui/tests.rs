@@ -232,8 +232,8 @@ struct Part {
     list: Option<MenuList>,
 }
 
-/// Draws the window `state` describes and gives every part's place in it.
-fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<Part> {
+/// Draws the window `state` describes under a new node.
+fn draw_window(state: &mut SheetState, companion_active: bool) -> (World, Entity) {
     use flash_hud::panels::{CharacterSheetInfo, CurrencyEntry};
     let mut inventory = PlayerInventory::default();
     for slot in 0..inventory.equipped.len() {
@@ -311,6 +311,12 @@ fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<Part> {
         .entity(root)
         .with_children(|parent| view.draw(parent));
     world.flush();
+    (world, root)
+}
+
+/// Draws the window `state` describes and gives every part's place in it.
+fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<Part> {
+    let (world, root) = draw_window(state, companion_active);
     let px = |v: Val| match v {
         Val::Px(n) => n,
         other => panic!("a part is placed by {other:?}"),
@@ -451,6 +457,92 @@ fn every_page_draws_inside_the_window() {
         }
     }
     assert_eq!(pages, 60);
+}
+
+/// The window finds out itself what the mouse is over and plays the sounds. A
+/// control with a `Button` would play a second rollover sound.
+#[test]
+fn every_control_leaves_the_mouse_and_the_sounds_to_the_window() {
+    for (name, mut state) in pages() {
+        state.sort_menu = true;
+        let (mut world, _) = draw_window(&mut state, state_has_companion(&name));
+        let mut controls = world.query::<(&RetailControl, Has<Button>)>();
+        let mut seen = 0;
+        for (control, button) in controls.iter(&world) {
+            assert!(control.pointer.is_some() && !button, "{name}");
+            assert_eq!(control.sound, Default::default(), "{name}");
+            seen += 1;
+        }
+        assert!(seen > 10, "{name}: {seen} controls");
+    }
+}
+
+/// A click draws the window again. What the mouse is over begins lit.
+#[test]
+fn a_part_under_the_mouse_stays_lit_when_the_window_is_drawn_again() {
+    let hot = Action::Side(Side::Currency);
+    let mut state = SheetState {
+        which: Which::Inventory,
+        hot: Some((hot, PointerState::Down)),
+        ..Default::default()
+    };
+    let (mut world, _) = draw_window(&mut state, false);
+    let mut controls = world.query::<(&Action, &RetailControl)>();
+    for (action, control) in controls.iter(&world) {
+        let want = if *action == hot {
+            PointerState::Down
+        } else {
+            PointerState::Up
+        };
+        assert_eq!(control.pointer, Some(want), "{action:?}");
+    }
+    // The mouse over nothing in particular must not light up what only blocks
+    // it, such as the slots of the currencies.
+    state.hot = Some((Action::Block, PointerState::Over));
+    state.side = Side::Currency;
+    let (mut world, _) = draw_window(&mut state, false);
+    let mut controls = world.query::<&RetailControl>();
+    for control in controls.iter(&world) {
+        assert_eq!(control.pointer, Some(PointerState::Up));
+    }
+}
+
+/// The open Sort By list stays over the bag and its rows do not overlap.
+#[test]
+fn the_rows_of_the_sort_list_stand_one_under_the_other() {
+    let mut state = SheetState {
+        which: Which::Inventory,
+        sort_menu: true,
+        ..Default::default()
+    };
+    let rows: Vec<Rect> = drawn(&mut state, false)
+        .iter()
+        .filter(|p| matches!(p.action, Some(Action::Sort(_))))
+        .map(|p| p.rect)
+        .collect();
+    assert_eq!(rows.len(), 7);
+    for pair in rows.windows(2) {
+        assert!((pair[1].min.y - pair[0].max.y).abs() < 0.01);
+    }
+    assert!(rows[6].max.y < layout::BODY.y);
+}
+
+#[test]
+fn a_quality_has_the_colour_of_the_shared_controls() {
+    use super::super::retail_ui::{Quality, quality_colour};
+    for (number, quality) in [
+        (0, Quality::Standard),
+        (1, Quality::Cheap),
+        (2, Quality::Standard),
+        (3, Quality::Premium),
+        (4, Quality::Prototype),
+        (5, Quality::Artifact),
+        (6, Quality::Moddable),
+        (7, Quality::Legendary),
+    ] {
+        assert_eq!(Quality::from_number(number), quality);
+        assert_eq!(data::quality_colour(number), quality_colour(quality));
+    }
 }
 
 // --- The menu focus ---------------------------------------------------------

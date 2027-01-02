@@ -95,6 +95,9 @@ pub(super) const ABILITY_ROWS: usize = 10;
 pub(super) const CURRENCY_ROWS: usize = 9;
 pub(super) const DETAIL_ROWS: usize = 14;
 
+/// The height of a row of the Sort By list, as in SWTOR's dropdowns.
+pub(super) const SORT_ROW: f32 = 30.0;
+
 /// The left top corner of bag cell `at`, counted from 0.
 pub(super) fn bag_cell(at: usize) -> Vec2 {
     BAG_ORIGIN + PITCH * Vec2::new((at % BAG_COLUMNS) as f32, (at / BAG_COLUMNS) as f32)

@@ -1,6 +1,6 @@
-//! Draws the character sheet and the inventory window with the shared theme.
-//! Every place is in design units ([`super::layout`]); only small icons are
-//! SWTOR's own art.
+//! Draws the character sheet and the inventory window with SWTOR's own
+//! controls ([`super::super::retail_ui`]). Every place is in design units
+//! ([`super::layout`]).
 
 use bevy::prelude::*;
 use bevy::text::LetterSpacing;
@@ -13,22 +13,51 @@ use super::super::alignment::Standing;
 use super::super::inventory_ui::PlayerInventory;
 use super::super::kit::{Left, Middle, Paint, Parent, Right, Tip};
 use super::super::outfitter::{OUTFIT_TO_GEAR, Outfits};
-use super::super::ui_theme::{self, ButtonKind};
+use super::super::retail_ui::{
+    CANNOT_PAY, HEADING, MONEY, Part, PointerState, Quality, RetailControl, RetailFollows,
+    RetailLabel, RetailPart, RetailPiece, Style, TEXT_BRIGHT, TITLE_BLUE, VALUE, widgets,
+};
+use super::super::ui_theme;
 use super::data::{self, Detail};
 use super::focus;
 use super::layout as at;
-use super::{Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel};
+use super::{Action, Floating, List, Lit, SheetRoot, SheetState, Side, Tab, Tones, Typing, Wheel};
 use crate::charselect::{LoadoutState, MAX_LOADOUT_SLOTS, OPEN_LOADOUT_SLOTS};
 use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, MenuList, MenuTarget, TargetId};
 use crate::portrait::VirtualRoomState;
 use crate::taxi::credits_text;
 
+/// The text of SWTOR's panels, which is white, and the same for what matters
+/// less and for what only hints.
+const WHITE: Color = Color::WHITE;
+const SOFT: Color = Color::srgba(1.0, 1.0, 1.0, 0.8);
+const MUTED: Color = Color::srgba(1.0, 1.0, 1.0, 0.5);
+/// The two sides of the Force as the alignment ring writes them.
+const LIGHT_SIDE: Color = Color::srgb(0.0, 0.518, 1.0);
+const DARK_SIDE: Color = Color::srgb(0.925, 0.110, 0.141);
+/// An empty mark of the alignment ring, and the thin arcs beside the numbers.
+/// The shared controls have no art for these.
 const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
-const SLOT_EDGE: Color = Color::srgba(0.12, 0.38, 0.50, 0.55);
 const FAINT: Color = Color::srgba(0.42, 0.62, 0.74, 0.30);
-const GREEN: Color = Color::srgb(0.28, 0.92, 0.36);
+/// The text of a main tab, under the pointer too, and of one that is off.
+const TAB_TEXT: Color = TITLE_BLUE;
+const TAB_TEXT_OVER: Color = Color::srgb(0.682, 0.945, 0.988);
+const TAB_TEXT_OFF: Color = Color::srgba(0.129, 0.741, 0.875, 0.3);
 const DIM: f32 = 0.45;
+
+/// What lies around the icon of a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Rim {
+    #[default]
+    Plain,
+    /// The colour of an item's quality.
+    Of(Quality),
+    /// Red, around what the character cannot use.
+    Barred,
+    /// The gold glow of an ability that is in use.
+    Chosen,
+}
 
 /// Everything one drawing of the window shows.
 pub(super) struct View<'a> {
@@ -79,7 +108,6 @@ pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
             Node {
                 position_type: PositionType::Absolute,
                 overflow: Overflow::clip(),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                 ..default()
             },
             // No fill: the frame's blue shows between the tabs and the cards.
@@ -232,6 +260,46 @@ impl View<'_> {
 
     // --- Pieces -------------------------------------------------------------
 
+    /// The scale and the fonts for SWTOR's controls.
+    fn style(&self) -> Style {
+        Style::from(&self.paint)
+    }
+
+    /// The same for a control that is `zoom` times as large as its art.
+    fn zoomed(&self, zoom: f32) -> Style {
+        Style {
+            scale: self.scale * zoom,
+            ..self.style()
+        }
+    }
+
+    /// The state of a control. The window finds out itself what the mouse is
+    /// over. A control that is drawn again under the mouse begins lit, so that
+    /// it does not flicker.
+    fn control(&self, action: Action, selected: bool, disabled: bool) -> RetailControl {
+        let pointer = match self.state.hot {
+            Some((hot, pointer)) if hot == action && action != Action::Block => pointer,
+            _ => PointerState::Up,
+        };
+        RetailControl {
+            selected,
+            disabled,
+            pointer: Some(pointer),
+            ..default()
+        }
+    }
+
+    /// The sheen that a small picture without a frame gets under the mouse. It
+    /// goes on the node that takes the click.
+    fn sheen(&self, action: Action, side: f32) -> impl Bundle + use<> {
+        let zoom = side / Part::SlotHover.natural_size().x;
+        (
+            RetailPart::new(Part::SlotHover, self.scale * zoom),
+            self.control(action, false, false),
+            Lit::default(),
+        )
+    }
+
     /// A heading in spaced capitals over its rule.
     fn heading(&self, to: &mut Parent, x: f32, y: f32, text: &str) {
         to.spawn(Node {
@@ -242,10 +310,10 @@ impl View<'_> {
         .with_children(|b| {
             b.spawn((
                 Text::new(text),
-                ui_theme::text_font(self.font.as_ref(), 15.0 * self.scale),
-                TextColor(ui_theme::TEXT_PRIMARY),
+                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
+                TextColor(WHITE),
                 TextLayout::no_wrap(),
-                LetterSpacing::Px(1.4 * self.scale),
+                LetterSpacing::Px(2.0 * self.scale),
             ));
         });
         self.rule(to, x, y + 20.0, 212.0);
@@ -269,140 +337,102 @@ impl View<'_> {
         }
     }
 
-    /// A small square button with a picture, its middle at `x`, `y`.
+    /// A small square button with one of SWTOR's glyphs, its middle at `x`, `y`.
     fn icon_button(
         &self,
         to: &mut Parent,
         (x, y, side): (f32, f32, f32),
-        sprite: &str,
-        label: &str,
+        glyph: &'static str,
         action: Action,
         on: bool,
     ) {
         let missing = matches!(action, Action::Missing(_));
-        let edge = if on {
-            ui_theme::BORDER_ACCENT
-        } else if missing {
-            ui_theme::BORDER_SUBTLE
-        } else {
-            ui_theme::BORDER_PANEL
-        };
-        let mut made = to.spawn((
-            action,
-            Edge(edge),
-            Node {
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: ui_theme::radius(4.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..self.place(x - side * 0.5, y - side * 0.5, side, side)
-            },
-            BackgroundColor(if on { ui_theme::PILL_ACTIVE_BG } else { WELL }),
-            BorderColor::all(edge),
-        ));
+        let style = self.zoomed(side / Part::ButtonIcon.natural_size().x);
+        let node = self.place(x - side * 0.5, y - side * 0.5, side, side);
+        let state = self.control(action, on, missing);
+        let mut made = widgets::icon_button(to, &style, node, glyph, state);
+        made.insert((action, Lit::default()));
         if let Some(target) = self.icon_target(action) {
             made.insert(target);
         }
-        made.with_children(|b| {
-            if !label.is_empty() {
-                b.spawn((
-                    Text::new(label),
-                    ui_theme::text_font(self.bold.as_ref(), side * 0.55 * self.scale),
-                    TextColor(ui_theme::TEXT_HEADER_CYAN.with_alpha(if missing {
-                        DIM
-                    } else {
-                        1.0
-                    })),
-                ));
-            }
-        });
-        if !sprite.is_empty() {
-            // The eye is wider than high.
-            let (w, h) = match sprite {
-                "eye" => (side * 0.8, side * 0.5),
-                _ => (side * 0.72, side * 0.72),
-            };
-            self.sprite(to, sprite, (x, y, w, h), if missing { DIM } else { 1.0 });
+        if missing {
+            // A glyph has no state of its own, and the button is black inside,
+            // so a dark cover dims the glyph alone.
+            let inset = style.px(4.0);
+            made.with_child((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: inset,
+                    right: inset,
+                    top: inset,
+                    bottom: inset,
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK.with_alpha(1.0 - DIM)),
+            ));
         }
     }
 
+    /// A button with a text. `selected` is for one of several choices.
     fn button(
         &self,
         to: &mut Parent,
         (x, y, w, h): (f32, f32, f32, f32),
         label: &str,
         action: Action,
-        kind: ButtonKind,
-        on: bool,
+        part: Part,
+        (on, selected): (bool, bool),
     ) {
-        let (bg, border, tone) = ui_theme::button_colors(kind, on);
-        let mut made = to.spawn((
-            if on { action } else { Action::Block },
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(4.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..self.place(x, y, w, h)
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-        ));
+        let node = self.place(x, y, w, h);
+        let state = self.control(action, selected, !on);
+        let mut made = widgets::button(to, &self.style(), node, part, label, state);
         if on {
-            made.insert((Edge(border), ui_theme::button_gradient(kind)));
+            made.insert((action, Lit::default()));
             if let Some(target) = self.button_target(action) {
                 made.insert(target);
             }
+        } else {
+            made.insert(Action::Block);
         }
-        made.with_children(|b| {
-            b.spawn((
-                Text::new(label),
-                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
-                TextColor(tone),
-                TextLayout::no_wrap(),
-                LetterSpacing::Px(0.8 * self.scale),
-            ));
-        });
     }
 
-    /// A box with a border; what lies under it does not get the mouse.
-    fn panel(&self, to: &mut Parent, (x, y, w, h): (f32, f32, f32, f32), action: Action) {
-        to.spawn((
-            action,
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                ..self.place(x, y, w, h)
-            },
-            BackgroundColor(ui_theme::CARD_BG),
-            ui_theme::card_gradient(),
-            BorderColor::all(ui_theme::BORDER_PANEL),
-        ));
+    /// A framed box. What lies under it does not get the mouse.
+    fn panel(
+        &self,
+        to: &mut Parent,
+        (x, y, w, h): (f32, f32, f32, f32),
+        part: Part,
+        action: Action,
+    ) {
+        let node = self.place(x, y, w, h);
+        widgets::panel(to, &self.style(), node, part, default()).insert(action);
     }
 
-    /// A slot with its picture. `ring` is the border's colour, `count` the
-    /// number in the corner.
+    /// A slot with its picture. `count` is the number in the corner.
+    #[allow(clippy::too_many_arguments)]
     fn slot(
         &self,
         to: &mut Parent,
         (x, y): (f32, f32),
         icon: &str,
-        ring: Color,
+        rim: Rim,
         alpha: f32,
         count: Option<u32>,
         action: Action,
     ) -> Entity {
-        let mut made = to.spawn((
-            action,
-            Edge(ring),
-            Node {
-                border: UiRect::all(self.px(1.6)),
-                border_radius: ui_theme::radius(2.0),
-                ..self.place(x, y, at::SLOT, at::SLOT)
+        let kind = widgets::Slot {
+            quick: false,
+            // The pictures of empty equipment slots have names of their own.
+            filled: !icon.is_empty() && !icon.starts_with("slot_"),
+            quality: match rim {
+                Rim::Of(quality) => Some(quality),
+                _ => None,
             },
-            BackgroundColor(WELL),
-            BorderColor::all(ring),
-        ));
+        };
+        let node = self.place(x, y, at::SLOT, at::SLOT);
+        let state = self.control(action, rim == Rim::Chosen, false);
+        let mut made = widgets::slot(to, &self.style(), node, kind, state);
+        made.insert((action, Lit::default()));
         if let Some(target) = self.slot_target(action) {
             made.insert(target);
         }
@@ -417,11 +447,27 @@ impl View<'_> {
                     },
                 ));
             }
+            if rim == Rim::Barred {
+                // SWTOR's rims have no red one.
+                s.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
+                        border: UiRect::all(self.px(1.6)),
+                        ..default()
+                    },
+                    BorderColor::all(CANNOT_PAY),
+                    ZIndex(1),
+                ));
+            }
             if let Some(count) = count {
                 s.spawn((
                     Text::new(count.to_string()),
                     ui_theme::text_font(self.font.as_ref(), 13.0 * self.scale),
-                    TextColor(ui_theme::TEXT_PRIMARY),
+                    TextColor(TEXT_BRIGHT),
                     TextShadow {
                         offset: Vec2::ONE,
                         color: Color::BLACK,
@@ -432,6 +478,8 @@ impl View<'_> {
                         bottom: self.px(1.0),
                         ..default()
                     },
+                    // Over the rim and the sheen.
+                    ZIndex(4),
                 ));
             }
         });
@@ -441,12 +489,12 @@ impl View<'_> {
     fn item_slot(&self, to: &mut Parent, place: (f32, f32), item: &ItemEntry, action: Action) {
         let count = (item.is_consumable || item.stack_count > 1).then_some(item.stack_count.max(1));
         // Red around what the character cannot equip.
-        let ring = if self.inventory.unmet(item).is_empty() {
-            data::quality_colour(item.quality)
+        let rim = if self.inventory.unmet(item).is_empty() {
+            Rim::Of(Quality::from_number(item.quality))
         } else {
-            ui_theme::TEXT_DANGER
+            Rim::Barred
         };
-        self.slot(to, place, &item.icon, ring, 1.0, count, action);
+        self.slot(to, place, &item.icon, rim, 1.0, count, action);
     }
 
     /// The bar beside a list of `len` rows that shows `rows` of them, and the
@@ -480,28 +528,30 @@ impl View<'_> {
             Action::Track(list),
             // The D-pad and the right stick already scroll the list.
             MenuTarget::new(self.window(), TargetId::of("track", list.name())).ignored(),
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::MAX,
-                ..self.place(x, y, 12.0, h)
-            },
-            BackgroundColor(WELL),
-            BorderColor::all(ui_theme::BORDER_PANEL),
+            self.place(x, y, 12.0, h),
+            self.style().part(Part::ScrollTrackThin),
+            self.control(Action::Track(list), false, false),
+            Lit::default(),
+            BackgroundColor(ui_theme::INPUT_BG),
         ))
         .with_children(|t| {
             let size = rows as f32 / len as f32;
             let first = first as f32 / last as f32;
+            // The thumb follows the state of the track, which takes the mouse.
             t.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: self.px(2.0),
-                    width: self.px(6.0),
+                    left: self.px(2.5),
+                    width: self.px(7.0),
                     top: Val::Percent(first * (1.0 - size) * 100.0),
                     height: Val::Percent(size * 100.0),
-                    border_radius: BorderRadius::MAX,
                     ..default()
                 },
-                BackgroundColor(ui_theme::TEXT_HEADER_CYAN),
+                self.style().part(Part::ScrollThumbThin),
+                self.control(Action::Track(list), false, false),
+                RetailFollows,
+                RetailPiece::Knob,
+                BackgroundColor(ui_theme::BORDER_ACCENT),
             ));
         });
     }
@@ -511,25 +561,20 @@ impl View<'_> {
         self.state.first(list).min(len.saturating_sub(rows))
     }
 
+    /// A text box. An empty one that is not in use shows `hint`.
     fn input(
         &self,
         to: &mut Parent,
         (x, y, w): (f32, f32, f32),
-        text: &str,
+        (text, hint): (&str, &str),
         on: bool,
         action: Action,
     ) {
-        let (bg, border) = ui_theme::input_colors(on);
-        let mut made = to.spawn((
-            action,
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                ..self.place(x, y - 12.5, w, 25.0)
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-        ));
+        let hint = if on || !text.is_empty() { "" } else { hint };
+        let node = self.place(x, y - 12.5, w, 25.0);
+        let state = self.control(action, on, false);
+        let mut made = widgets::text_input(to, &self.style(), node, "", hint, state);
+        made.insert((action, Lit::default()));
         if let Some(target) = self.target(action) {
             made.insert(target);
         }
@@ -538,82 +583,42 @@ impl View<'_> {
         } else {
             text.to_string()
         };
-        self.write(
-            to,
-            (x + 8.0, y, w - 12.0),
-            Left,
-            shown,
-            13.0,
-            ui_theme::TEXT_PRIMARY,
-            false,
-        );
+        // Apart from the box, so that a long text is cut off and the glow of
+        // the box is not.
+        self.write(to, (x + 10.0, y, w - 16.0), Left, shown, 14.0, WHITE, false);
     }
 
     fn check(&self, to: &mut Parent, y: f32, lines: &[&str], on: bool, action: Action) {
         let missing = matches!(action, Action::Missing(_));
+        let size = Part::Checkbox.natural_size();
         let mut made = to.spawn((
             action,
-            Edge(ui_theme::BORDER_PANEL),
-            Node {
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: ui_theme::radius(3.0),
-                ..self.place(761.0, y - 10.0, 20.0, 20.0)
-            },
-            BackgroundColor(WELL),
-            BorderColor::all(ui_theme::BORDER_PANEL),
+            self.place(771.0 - size.x * 0.5, y - size.y * 0.5, size.x, size.y),
+            self.style().part(Part::Checkbox),
+            self.control(action, on, missing),
+            Lit::default(),
+            BackgroundColor(ui_theme::INPUT_BG),
         ));
         if let Some(target) = self.target(action) {
             made.insert(target);
         }
-        made.with_children(|c| {
-            if on {
-                c.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: self.px(3.5),
-                        top: self.px(3.5),
-                        width: self.px(10.0),
-                        height: self.px(10.0),
-                        border_radius: ui_theme::radius(2.0),
-                        ..default()
-                    },
-                    BackgroundColor(ui_theme::TEXT_HEADER_GOLD),
-                ));
-            }
-        });
-        let tone = ui_theme::TEXT_PRIMARY.with_alpha(if missing { DIM } else { 1.0 });
+        let tone = WHITE.with_alpha(if missing { DIM } else { 1.0 });
         for (i, line) in lines.iter().enumerate() {
             self.text(to, 789.0, y + 19.0 * i as f32, *line, 14.0, tone);
         }
     }
 
+    /// The circle before a choice. It lights up with the choice's text.
     fn radio(&self, to: &mut Parent, x: f32, y: f32, on: bool, action: Action) {
+        let size = Part::Radio.natural_size();
         to.spawn((
             action,
-            Edge(ui_theme::BORDER_ACCENT),
-            Node {
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: BorderRadius::MAX,
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..self.place(x - 10.5, y - 10.5, 21.0, 21.0)
-            },
-            BackgroundColor(WELL),
-            BorderColor::all(ui_theme::BORDER_ACCENT),
-        ))
-        .with_children(|r| {
-            if on {
-                r.spawn((
-                    Node {
-                        width: self.px(10.0),
-                        height: self.px(10.0),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BackgroundColor(ui_theme::TEXT_COUNT),
-                ));
-            }
-        });
+            self.place(x - size.x * 0.5, y - size.y * 0.5, size.x, size.y),
+            self.style().part(Part::Radio),
+            self.control(action, on, false),
+            Lit(Some(action)),
+            BackgroundColor(ui_theme::INPUT_BG),
+        ));
     }
 
     // --- The windows ----------------------------------------------------------
@@ -645,16 +650,8 @@ impl View<'_> {
     }
 
     fn card(&self, to: &mut Parent, (x, y): (f32, f32), w: f32) {
-        to.spawn((
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                ..self.place(x, y, w, at::BODY.y - y)
-            },
-            BackgroundColor(ui_theme::CARD_BG),
-            ui_theme::card_gradient(),
-            BorderColor::all(ui_theme::BORDER_PANEL),
-        ));
+        let node = self.place(x, y, w, at::BODY.y - y);
+        widgets::panel(to, &self.style(), node, Part::ContentFrame, default());
     }
 
     fn tab(
@@ -666,51 +663,55 @@ impl View<'_> {
         active: bool,
         big: bool,
     ) {
-        let (bg, border, tone) = ui_theme::pill_colors(active);
         let off = action == Action::Block;
+        let part = if big { Part::TabTop } else { Part::TabSub };
+        let zoom = h / part.natural_size().y;
         let mut made = to.spawn((
             action,
             Interaction::default(),
             bevy::ui::FocusPolicy::Block,
             Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: if big {
-                    BorderRadius::all(Val::Px(ui_theme::RADIUS_MD))
-                } else {
-                    BorderRadius::top(Val::Px(ui_theme::RADIUS_MD))
-                },
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..self.place(x, y, w, h)
             },
-            BackgroundColor(bg),
-            BorderColor::all(border),
+            RetailPart::new(part, self.scale * zoom),
+            self.control(action, active, off),
+            Lit::default(),
+            BackgroundColor(ui_theme::pill_colors(active).0),
         ));
-        if active {
-            made.insert(ui_theme::pill_active_gradient());
-        } else if !off {
-            made.insert(Edge(border));
-        }
         if let Some(target) = self.target(action) {
             made.insert(target);
         }
         made.with_children(|b| {
-            let (font, size) = if big {
-                (&self.bold, 18.0)
+            let (font, size, spacing) = if big {
+                (&self.bold, 18.0, 1.2)
             } else {
-                (&self.font, 14.5)
+                (&self.font, 14.0, 1.0)
             };
-            b.spawn((
+            let tone = match (big, off) {
+                (true, true) => TAB_TEXT_OFF,
+                (true, false) => TAB_TEXT,
+                // The chosen small tab is the darker one, so its text stays
+                // light.
+                (false, _) => SOFT,
+            };
+            let mut text = b.spawn((
                 Text::new(label),
                 ui_theme::text_font(font.as_ref().or(self.font.as_ref()), size * self.scale),
-                TextColor(if off {
-                    tone.with_alpha(DIM * 0.7)
-                } else {
-                    tone
-                }),
+                TextColor(tone),
                 TextLayout::no_wrap(),
-                LetterSpacing::Px(if big { 0.0 } else { self.scale }),
+                LetterSpacing::Px(spacing * self.scale),
             ));
+            if big && active {
+                // Black once the bright picture is there.
+                text.insert(RetailLabel);
+            } else if big && !off {
+                text.insert(Tones {
+                    up: TAB_TEXT,
+                    over: TAB_TEXT_OVER,
+                });
+            }
         });
     }
 
@@ -746,8 +747,7 @@ impl View<'_> {
             self.icon_button(
                 to,
                 (x, 27.0, 25.0),
-                "",
-                "T",
+                "title",
                 Action::Missing("Titles"),
                 false,
             );
@@ -756,25 +756,16 @@ impl View<'_> {
         self.icon_button(
             to,
             (x, 27.0, 25.0),
-            "loadout",
-            "",
+            "loadouts",
             Action::Tab(Tab::Loadouts),
             false,
         );
         let loadout = format!("LOADOUT: {}", self.loadouts.active_loadout);
-        self.text(to, x + 18.0, 27.0, loadout, 14.5, ui_theme::TEXT_PRIMARY);
+        self.text(to, x + 18.0, 27.0, loadout, 14.5, WHITE);
         self.line(to, 110.0, 44.0, 290.0);
         let name = self.name.to_uppercase();
-        self.write(
-            to,
-            (130.0, 69.0, 620.0),
-            Left,
-            name,
-            29.0,
-            ui_theme::TEXT_PRIMARY,
-            true,
-        );
-        self.text(to, 131.0, 97.0, line, 14.5, ui_theme::TEXT_COUNT);
+        self.write(to, (130.0, 69.0, 620.0), Left, name, 29.0, WHITE, true);
+        self.text(to, 131.0, 97.0, line, 14.5, SOFT);
         self.line(to, 110.0, 115.0, 290.0);
     }
 
@@ -814,19 +805,30 @@ impl View<'_> {
     }
 
     fn preview_buttons(&self, to: &mut Parent) {
-        self.panel(to, (350.0, 727.0, 331.0, 62.0), Action::Block);
+        self.panel(
+            to,
+            (350.0, 727.0, 331.0, 62.0),
+            Part::ContentFrame,
+            Action::Block,
+        );
         let drawn = self.room.is_some_and(|r| r.weapon_drawn);
-        for (x, side, sprite, label, action, on) in [
-            (381.0, 35.0, "", "P", Action::Missing("Portrait"), false),
-            (436.0, 25.0, "minus", "", Action::Zoom(-0.5), false),
-            (463.0, 25.0, "plus", "", Action::Zoom(0.5), false),
-            (500.0, 25.0, "turn.left", "", Action::Turn(-0.3), false),
-            (527.0, 25.0, "turn.right", "", Action::Turn(0.3), false),
-            (563.0, 25.0, "weapon", "", Action::Weapon, drawn),
-            (589.0, 25.0, "", ">", Action::Missing("Animation"), false),
-            (645.0, 35.0, "reset", "", Action::ResetView, false),
+        for (x, side, glyph, action, on) in [
+            (
+                381.0,
+                35.0,
+                "appearance",
+                Action::Missing("Portrait"),
+                false,
+            ),
+            (436.0, 25.0, "minus", Action::Zoom(-0.5), false),
+            (463.0, 25.0, "plus", Action::Zoom(0.5), false),
+            (500.0, 25.0, "spin_left", Action::Turn(-0.3), false),
+            (527.0, 25.0, "spin_right", Action::Turn(0.3), false),
+            (563.0, 25.0, "draw", Action::Weapon, drawn),
+            (589.0, 25.0, "play", Action::Missing("Animation"), false),
+            (645.0, 35.0, "reset", Action::ResetView, false),
         ] {
-            self.icon_button(to, (x, 760.0, side), sprite, label, action, on);
+            self.icon_button(to, (x, 760.0, side), glyph, action, on);
         }
     }
 
@@ -848,22 +850,14 @@ impl View<'_> {
                 self.number_target(i as u8),
                 self.place(x - 85.0, y - 14.0, 170.0, 50.0),
             ));
-            self.write(
-                to,
-                (x, y, 200.0),
-                Middle,
-                label,
-                14.5,
-                ui_theme::TEXT_COUNT,
-                false,
-            );
+            self.write(to, (x, y, 200.0), Middle, label, 14.5, SOFT, false);
             self.write(
                 to,
                 (x, y + 19.5, 200.0),
                 Middle,
                 values[i],
                 15.0,
-                ui_theme::TEXT_COUNT,
+                SOFT,
                 false,
             );
         }
@@ -882,8 +876,8 @@ impl View<'_> {
         ));
         let tier = standing.tier_id;
         for (mirror, colour, reached) in [
-            (-1.0, ui_theme::LIGHT_SIDE, tier.max(0)),
-            (1.0, ui_theme::DARK_SIDE, (-tier).max(0)),
+            (-1.0, LIGHT_SIDE, tier.max(0)),
+            (1.0, DARK_SIDE, (-tier).max(0)),
         ] {
             for (i, angle) in [160.0f32, 130.0, 100.0, 69.0, 43.0].into_iter().enumerate() {
                 let turn = (mirror * angle).to_radians();
@@ -907,7 +901,7 @@ impl View<'_> {
             Middle,
             rank,
             44.0,
-            ui_theme::TEXT_PRIMARY,
+            WHITE,
             true,
         );
         self.write(
@@ -916,7 +910,7 @@ impl View<'_> {
             Right,
             credits_text(*light),
             12.5,
-            ui_theme::LIGHT_SIDE,
+            LIGHT_SIDE,
             false,
         );
         self.write(
@@ -925,7 +919,7 @@ impl View<'_> {
             Left,
             credits_text(*dark),
             12.5,
-            ui_theme::DARK_SIDE,
+            DARK_SIDE,
             false,
         );
     }
@@ -938,7 +932,7 @@ impl View<'_> {
                     to,
                     (x, y),
                     empty_slot(slot),
-                    SLOT_EDGE,
+                    Rim::Plain,
                     0.8,
                     None,
                     Action::Gear(slot),
@@ -965,8 +959,8 @@ impl View<'_> {
             (69.0, 537.0, 157.0, 29.0),
             "DETAILS",
             Action::Details,
-            ButtonKind::Primary,
-            true,
+            Part::ButtonNotched,
+            (true, self.state.details),
         );
         self.alignment(to);
         self.gear_column(to);
@@ -978,19 +972,11 @@ impl View<'_> {
         self.icon_button(
             to,
             (148.0, 135.0, 25.0),
-            "",
-            "E",
+            "ico_era",
             Action::Missing("Era"),
             false,
         );
-        self.text(
-            to,
-            166.0,
-            135.0,
-            "ERA",
-            14.5,
-            ui_theme::TEXT_PRIMARY.with_alpha(DIM),
-        );
+        self.text(to, 166.0, 135.0, "ERA", 14.5, WHITE.with_alpha(DIM));
     }
 
     /// The weapons, the armour, the accessories and the item rating.
@@ -1023,24 +1009,16 @@ impl View<'_> {
             Middle,
             "ITEM RATING",
             14.5,
-            ui_theme::TEXT_PRIMARY,
+            WHITE,
             false,
         );
-        self.write(
-            to,
-            (x, 689.0, 200.0),
-            Middle,
-            rating,
-            26.0,
-            ui_theme::TEXT_HEADER_GOLD,
-            true,
-        );
+        self.write(to, (x, 689.0, 200.0), Middle, rating, 26.0, VALUE, true);
     }
 
     /// The button that hides the head slot.
     fn eye(&self, to: &mut Parent, y: f32) {
         let hidden = self.inventory.hide_helmet;
-        self.icon_button(to, (903.0, y, 27.0), "eye", "", Action::Helmet, hidden);
+        self.icon_button(to, (903.0, y, 27.0), "hideHead", Action::Helmet, hidden);
     }
 
     fn outfitter(&self, to: &mut Parent) {
@@ -1053,12 +1031,11 @@ impl View<'_> {
         self.icon_button(
             to,
             (773.0, 191.0, 25.0),
-            "weapon",
-            "",
+            "draw",
             Action::Missing("Weapon Mods"),
             false,
         );
-        let dim = ui_theme::TEXT_PRIMARY.with_alpha(DIM);
+        let dim = WHITE.with_alpha(DIM);
         self.text(to, 792.0, 191.0, "WEAPON MODS", 14.5, dim);
         self.heading(to, x, 235.0, "ARMOR");
         let look = self.outfits.shown_look();
@@ -1071,19 +1048,19 @@ impl View<'_> {
             match (stamp, worn) {
                 (Some(s), _) => {
                     let locked = look.as_ref().is_some_and(|l| l.locked[place]);
-                    let ring = if locked {
-                        ui_theme::BORDER_DANGER
+                    let rim = if locked {
+                        Rim::Barred
                     } else {
-                        data::quality_colour(s.quality)
+                        Rim::Of(Quality::from_number(s.quality))
                     };
-                    self.slot(to, (x, y), &s.icon, ring, 1.0, None, action);
+                    self.slot(to, (x, y), &s.icon, rim, 1.0, None, action);
                 }
                 // The gear shows through an empty slot of the outfit.
                 (None, Some(i)) => {
-                    self.slot(to, (x, y), &i.icon, SLOT_EDGE, DIM, None, action);
+                    self.slot(to, (x, y), &i.icon, Rim::Plain, DIM, None, action);
                 }
                 (None, None) => {
-                    self.slot(to, (x, y), empty_slot(gear), SLOT_EDGE, 0.8, None, action);
+                    self.slot(to, (x, y), empty_slot(gear), Rim::Plain, 0.8, None, action);
                 }
             }
         }
@@ -1092,21 +1069,13 @@ impl View<'_> {
             to,
             (773.0, 479.0, 25.0),
             "copy",
-            "",
             Action::Missing("Dyes"),
             false,
         );
         self.text(to, 792.0, 479.0, "DYES", 14.5, dim);
         let unify = self.inventory.unify_colors;
-        self.icon_button(to, (773.0, 519.0, 25.0), "unify", "", Action::Unify, unify);
-        self.text(
-            to,
-            792.0,
-            519.0,
-            "UNIFY COLORS",
-            14.5,
-            ui_theme::TEXT_PRIMARY,
-        );
+        self.icon_button(to, (773.0, 519.0, 25.0), "outfitter", Action::Unify, unify);
+        self.text(to, 792.0, 519.0, "UNIFY COLORS", 14.5, WHITE);
         self.line(to, 740.0, 557.0, 270.0);
         self.check(
             to,
@@ -1132,15 +1101,12 @@ impl View<'_> {
         if self.outfits.pending.is_some() {
             let locked = self.outfits.pending_locked();
             let (line, tone) = if locked {
-                (
-                    "A style shown is not collected".to_string(),
-                    ui_theme::TEXT_DANGER,
-                )
+                ("A style shown is not collected".to_string(), CANNOT_PAY)
             } else {
                 let tone = if self.cost > self.credits {
-                    ui_theme::TEXT_DANGER
+                    CANNOT_PAY
                 } else {
-                    GREEN
+                    MONEY
                 };
                 (
                     format!("OUTFIT BUILD COST  {}", credits_text(self.cost)),
@@ -1154,16 +1120,16 @@ impl View<'_> {
                 (349.0, 684.0, 160.0, 29.0),
                 "APPLY",
                 Action::Apply,
-                ButtonKind::Gold,
-                ready,
+                Part::ButtonGold,
+                (ready, false),
             );
             self.button(
                 to,
                 (521.0, 684.0, 160.0, 29.0),
                 "DISCARD",
                 Action::Discard,
-                ButtonKind::Secondary,
-                true,
+                Part::ButtonNotched,
+                (true, false),
             );
         }
         self.preview_buttons(to);
@@ -1189,39 +1155,39 @@ impl View<'_> {
             let active = outfits.active == id;
             let locked = id > outfits.unlocked;
             let typing = self.state.typing == Typing::Outfit(id);
-            let row = to.spawn((
-                if locked {
-                    Action::AddOutfit
-                } else {
-                    Action::Outfit(id)
-                },
-                Node {
-                    border: UiRect::bottom(Val::Px(1.0)),
-                    ..self.place(17.0, y - 15.0, 269.0, 30.0)
-                },
+            let action = if locked {
+                Action::AddOutfit
+            } else {
+                Action::Outfit(id)
+            };
+            let mut row = to.spawn((
+                action,
+                self.place(17.0, y - 15.0, 269.0, 30.0),
+                self.style().part(Part::ListRow),
                 BackgroundColor(if active {
                     ui_theme::ROW_SELECTED_BG
                 } else {
                     Color::NONE
                 }),
-                BorderColor::all(ui_theme::BORDER_SUBTLE),
             ));
+            if active {
+                // The art of a chosen row has an arrow where the star stands.
+                // The bar it shows under the pointer is the same without one.
+                row.insert(RetailControl {
+                    pointer: Some(PointerState::Over),
+                    ..default()
+                });
+            } else {
+                row.insert((self.control(action, false, false), Lit::default()));
+            }
             let row = row.id();
             // The text box covers the row's middle and stands for it.
             if !typing {
                 self.aim(to, row, Some(self.outfit_target(id, locked)));
             }
             if locked {
-                self.write(
-                    to,
-                    (35.0, y, 24.0),
-                    Middle,
-                    "+",
-                    17.0,
-                    ui_theme::TEXT_MUTED,
-                    false,
-                );
-                self.text(to, 52.0, y, "ADD OUTFIT", 14.0, ui_theme::TEXT_MUTED);
+                self.write(to, (35.0, y, 24.0), Middle, "+", 17.0, MUTED, false);
+                self.text(to, 52.0, y, "ADD OUTFIT", 14.0, MUTED);
                 continue;
             }
             let outfit = &outfits.list[place];
@@ -1231,13 +1197,14 @@ impl View<'_> {
                 self.button_in("outfit_star", id, "Favorite")
                     .in_list("outfit_stars"),
                 self.place(24.0, y - 11.0, 22.0, 22.0),
+                self.sheen(Action::OutfitStar(id), 22.0),
             ));
             self.sprite(to, star, (35.0, y, 18.0, 18.0), 1.0);
             if typing {
                 self.input(
                     to,
                     (50.0, y, 186.0),
-                    &self.state.text,
+                    (self.state.text.as_str(), ""),
                     true,
                     Action::OutfitName(id),
                 );
@@ -1246,17 +1213,14 @@ impl View<'_> {
                     "" => format!("OUTFIT {id}"),
                     name => name.to_uppercase(),
                 };
-                let tone = if active {
-                    ui_theme::TEXT_HEADER_GOLD
-                } else {
-                    ui_theme::TEXT_PRIMARY
-                };
+                let tone = if active { HEADING } else { WHITE };
                 self.write(to, (52.0, y, 186.0), Left, name, 14.0, tone, false);
             }
             if active {
                 let pencil = to.spawn((
                     Action::OutfitName(id),
                     self.place(241.0, y - 11.0, 20.0, 22.0),
+                    self.sheen(Action::OutfitName(id), 20.0),
                 ));
                 let pencil = pencil.id();
                 if !typing {
@@ -1267,6 +1231,7 @@ impl View<'_> {
                     Action::OutfitCopy(id),
                     self.button_in("outfit_copy", id, "Copy look here"),
                     self.place(263.0, y - 11.0, 21.0, 22.0),
+                    self.sheen(Action::OutfitCopy(id), 21.0),
                 ));
                 self.sprite(to, "copy", (274.0, y, 15.0, 15.0), 1.0);
             }
@@ -1287,7 +1252,7 @@ impl View<'_> {
         self.heading(to, at::GEAR_MIDDLE, 361.5, "DISCIPLINES");
         self.preview_buttons(to);
         let Some(styles) = self.state.styles() else {
-            self.text(to, 755.0, 135.0, "Reading...", 14.0, ui_theme::TEXT_MUTED);
+            self.text(to, 755.0, 135.0, "Reading...", 14.0, MUTED);
             return;
         };
         let sheet = &styles.sheet;
@@ -1305,19 +1270,12 @@ impl View<'_> {
                 self.place(775.0, y - 17.0, 230.0, 34.0),
             ));
             let name = style.name.to_uppercase();
-            self.text(to, 785.0, y, name, 15.5, ui_theme::TEXT_PRIMARY);
+            self.text(to, 785.0, y, name, 15.5, WHITE);
             y += 46.0;
         }
         // A second style can be picked while there is none.
         if !sheet.offered.is_empty() {
-            self.text(
-                to,
-                747.0,
-                y,
-                "+  CHOOSE A SECOND STYLE",
-                13.5,
-                ui_theme::TEXT_HEADER_GOLD,
-            );
+            self.text(to, 747.0, y, "+  CHOOSE A SECOND STYLE", 13.5, HEADING);
             for (i, style) in sheet.offered.iter().take(6).enumerate() {
                 let (column, row) = ((i % 2) as f32, (i / 2) as f32);
                 self.button(
@@ -1325,37 +1283,21 @@ impl View<'_> {
                     (742.0 + 138.0 * column, y + 18.0 + 33.0 * row, 132.0, 28.0),
                     &style.name.to_uppercase(),
                     Action::Style(style.id),
-                    ButtonKind::Secondary,
-                    true,
+                    Part::ButtonNotched,
+                    (true, false),
                 );
             }
         }
-        self.panel(to, (724.0, 412.0, 62.0, 62.0), Action::Block);
+        self.panel(
+            to,
+            (724.0, 412.0, 62.0, 62.0),
+            Part::SubWindow,
+            Action::Block,
+        );
         self.sprite(to, "loadout", (755.0, 443.0, 42.0, 42.0), 0.9);
-        self.text(
-            to,
-            796.0,
-            423.0,
-            "FIELD RESPECIALIZATION",
-            13.0,
-            ui_theme::TEXT_HEADER_GOLD,
-        );
-        self.text(
-            to,
-            796.0,
-            441.0,
-            "Freely switch Disciplines",
-            12.5,
-            ui_theme::TEXT_PRIMARY,
-        );
-        self.text(
-            to,
-            796.0,
-            458.0,
-            "anywhere in the world.",
-            12.5,
-            ui_theme::TEXT_PRIMARY,
-        );
+        self.text(to, 796.0, 423.0, "FIELD RESPECIALIZATION", 13.0, HEADING);
+        self.text(to, 796.0, 441.0, "Freely switch Disciplines", 12.5, WHITE);
+        self.text(to, 796.0, 458.0, "anywhere in the world.", 12.5, WHITE);
         for (i, d) in sheet.disciplines.iter().take(3).enumerate() {
             let y = 528.0 + 70.0 * i as f32;
             let alpha = if d.active { 1.0 } else { 0.5 };
@@ -1371,7 +1313,7 @@ impl View<'_> {
             ));
             self.radio(to, 755.0, y, d.active, action);
             self.sprite(to, role_sprite(d.role), (791.0, y, 36.0, 36.0), alpha);
-            let tone = ui_theme::TEXT_PRIMARY.with_alpha(alpha);
+            let tone = WHITE.with_alpha(alpha);
             self.text(to, 817.0, y - 16.0, d.name.to_uppercase(), 14.5, tone);
             for (n, line) in d.line.split(" + ").take(2).enumerate() {
                 self.text(to, 817.0, y + 16.0 * n as f32, line, 14.0, tone);
@@ -1421,10 +1363,10 @@ impl View<'_> {
             .styles()
             .and_then(|s| s.abilities.get(&id))
             .map_or("", |a| a.icon.as_str());
-        let ring = if picked && reached {
-            ui_theme::BORDER_GOLD
+        let rim = if picked && reached {
+            Rim::Chosen
         } else {
-            ui_theme::BORDER_PANEL
+            Rim::Plain
         };
         let alpha = match (reached, picked) {
             (false, _) => 0.35,
@@ -1432,7 +1374,7 @@ impl View<'_> {
             (true, true) => 1.0,
         };
         let place = (x, y - at::SLOT * 0.5);
-        let slot = self.slot(to, place, icon, ring, alpha, None, action);
+        let slot = self.slot(to, place, icon, rim, alpha, None, action);
         self.aim(to, slot, Some(target));
     }
 
@@ -1449,11 +1391,7 @@ impl View<'_> {
         for (n, row) in rows.iter().enumerate() {
             let y = middle(n);
             let reached = i64::from(self.level) >= row.level;
-            let tone = if reached {
-                ui_theme::TEXT_PRIMARY
-            } else {
-                ui_theme::TEXT_MUTED
-            };
+            let tone = if reached { WHITE } else { MUTED };
             self.write(
                 to,
                 (1067.0, y, 40.0),
@@ -1482,10 +1420,7 @@ impl View<'_> {
                     (from, below, x + 26.0 - from, 1.5),
                     (x + 26.0, y, 1.5, below - y + 1.5),
                 ] {
-                    to.spawn((
-                        self.place(left, top, w, h),
-                        BackgroundColor(ui_theme::BORDER_ACCENT),
-                    ));
+                    to.spawn((self.place(left, top, w, h), BackgroundColor(TITLE_BLUE)));
                 }
             }
             for (column, id) in places.columns.iter().enumerate() {
@@ -1533,7 +1468,7 @@ impl View<'_> {
             Middle,
             name,
             17.0,
-            ui_theme::TEXT_HEADER_CYAN,
+            TITLE_BLUE,
             false,
         );
     }
@@ -1558,20 +1493,17 @@ impl View<'_> {
         self.input(
             to,
             (1062.0, 74.0, 196.0),
-            &self.state.search,
+            (self.state.search.as_str(), "Search"),
             on,
             Action::Search,
         );
-        if self.state.search.is_empty() && !on {
-            self.text(to, 1070.0, 74.0, "Search", 13.0, ui_theme::TEXT_MUTED);
-        }
         self.write(
             to,
             (1520.0, 74.0, 220.0),
             Right,
             self.style,
             14.0,
-            ui_theme::TEXT_HEADER_CYAN,
+            TITLE_BLUE,
             false,
         );
         let found = self.found();
@@ -1590,20 +1522,20 @@ impl View<'_> {
             let y = 122.0 + 60.0 * n as f32;
             let a = &slot.ability;
             let action = Action::Ability(slot.id);
+            // The row's art begins 10 to the left of the icon and 6 over it.
+            // It has the line between the rows at its upper edge.
+            to.spawn((
+                self.place(1052.0, y - 6.0, 458.0, 58.0),
+                self.style().part(Part::ListRowWide),
+                self.control(action, false, false),
+                Lit(Some(action)),
+            ));
             to.spawn((
                 action,
                 self.ability_target(slot, n == 0),
                 self.place(1062.0, y, 450.0, at::SLOT),
             ));
-            self.slot(
-                to,
-                (1062.0, y),
-                &a.icon,
-                ui_theme::BORDER_PANEL,
-                1.0,
-                None,
-                action,
-            );
+            self.slot(to, (1062.0, y), &a.icon, Rim::Plain, 1.0, None, action);
             let name = a.name.to_uppercase();
             self.write(
                 to,
@@ -1611,11 +1543,11 @@ impl View<'_> {
                 Left,
                 name,
                 14.5,
-                ui_theme::TEXT_PRIMARY,
+                WHITE,
                 false,
             );
             let kind = if a.is_passive { "PASSIVE" } else { "ACTIVE" };
-            self.text(to, 1120.0, y + 31.0, kind, 13.0, ui_theme::TEXT_COUNT);
+            self.text(to, 1120.0, y + 31.0, kind, 13.0, SOFT);
             if a.level > 0 {
                 let level = a.level.to_string();
                 self.write(
@@ -1624,11 +1556,10 @@ impl View<'_> {
                     Right,
                     level,
                     19.0,
-                    ui_theme::TEXT_PRIMARY,
+                    WHITE,
                     false,
                 );
             }
-            self.line(to, 1120.0, y + 55.0, 390.0);
         }
     }
 
@@ -1642,15 +1573,7 @@ impl View<'_> {
         );
         self.heading(to, x, 190.0, "COMBAT STYLE");
         let mid = |to: &mut Parent, y, text: String| {
-            self.write(
-                to,
-                (x, y, 300.0),
-                Middle,
-                text,
-                16.0,
-                ui_theme::TEXT_PRIMARY,
-                false,
-            );
+            self.write(to, (x, y, 300.0), Middle, text, 16.0, WHITE, false);
         };
         mid(to, 240.0, self.style.to_uppercase());
         self.heading(to, x, 300.0, "DISCIPLINE");
@@ -1694,7 +1617,7 @@ impl View<'_> {
                     to,
                     place,
                     empty_slot(slot),
-                    SLOT_EDGE,
+                    Rim::Plain,
                     0.6,
                     None,
                     Action::Gear(slot),
@@ -1707,32 +1630,24 @@ impl View<'_> {
             let saved = self.loadouts.slots.iter().find(|s| s.slot == n);
             let active = self.loadouts.active_loadout == n;
             let open = n <= OPEN_LOADOUT_SLOTS || saved.is_some();
-            let edge = if active {
-                ui_theme::BORDER_GOLD
-            } else if self.state.loadout == n {
-                ui_theme::BORDER_ACCENT
-            } else {
-                ui_theme::BORDER_SUBTLE
-            };
             let typing = self.state.typing == Typing::Loadout(n);
+            let action = match (saved, open) {
+                (Some(_), _) => Action::Loadout(n),
+                (None, true) => Action::NewLoadout,
+                (None, false) => Action::Missing("More loadouts"),
+            };
+            let picked = self.state.loadout == n;
             let row = to.spawn((
-                match (saved, open) {
-                    (Some(_), _) => Action::Loadout(n),
-                    (None, true) => Action::NewLoadout,
-                    (None, false) => Action::Missing("More loadouts"),
-                },
-                Edge(edge),
-                Node {
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                    ..self.place(700.0, y - 25.0, 315.0, 50.0)
-                },
-                BackgroundColor(if self.state.loadout == n {
+                action,
+                self.place(700.0, y - 25.0, 315.0, 50.0),
+                self.style().part(Part::ListRowWide),
+                self.control(action, picked, !open),
+                Lit::default(),
+                BackgroundColor(if picked {
                     ui_theme::ROW_SELECTED_BG
                 } else {
                     ui_theme::ROW_BG
                 }),
-                BorderColor::all(edge),
             ));
             let row = row.id();
             if !typing {
@@ -1740,9 +1655,9 @@ impl View<'_> {
             }
             let Some(saved) = saved else {
                 let (text, tone) = if open {
-                    ("+  NEW LOADOUT", ui_theme::TEXT_COUNT)
+                    ("+  NEW LOADOUT", SOFT)
                 } else {
-                    ("LOCKED", ui_theme::TEXT_MUTED)
+                    ("LOCKED", MUTED)
                 };
                 self.text(to, 720.0, y, text, 14.0, tone);
                 continue;
@@ -1751,16 +1666,12 @@ impl View<'_> {
                 self.input(
                     to,
                     (712.0, y - 9.0, 230.0),
-                    &self.state.text,
+                    (self.state.text.as_str(), ""),
                     true,
                     Action::LoadoutName(n),
                 );
             } else {
-                let tone = if active {
-                    ui_theme::TEXT_HEADER_GOLD
-                } else {
-                    ui_theme::TEXT_PRIMARY
-                };
+                let tone = if active { HEADING } else { WHITE };
                 let name = saved.name.to_uppercase();
                 self.write(to, (718.0, y - 9.0, 230.0), Left, name, 14.5, tone, false);
             }
@@ -1770,18 +1681,11 @@ impl View<'_> {
                 .get(di)
                 .map(|d| format!("{} | {}", d.advanced_name, d.name).to_uppercase())
                 .unwrap_or_default();
-            self.write(
-                to,
-                (718.0, y + 11.0, 250.0),
-                Left,
-                kit,
-                12.0,
-                ui_theme::TEXT_COUNT,
-                false,
-            );
+            self.write(to, (718.0, y + 11.0, 250.0), Left, kit, 12.0, SOFT, false);
             let pencil = to.spawn((
                 Action::LoadoutName(n),
                 self.place(955.0, y - 12.0, 24.0, 24.0),
+                self.sheen(Action::LoadoutName(n), 24.0),
             ));
             let pencil = pencil.id();
             if !typing {
@@ -1793,6 +1697,7 @@ impl View<'_> {
                     Action::LoadoutCopy(n),
                     self.button_in("loadout_copy", n, "Copy active loadout here"),
                     self.place(983.0, y - 12.0, 24.0, 24.0),
+                    self.sheen(Action::LoadoutCopy(n), 24.0),
                 ));
                 self.sprite(to, "copy", (995.0, y, 16.0, 16.0), 1.0);
             }
@@ -1805,8 +1710,8 @@ impl View<'_> {
             (778.0, 712.0, 160.0, 30.0),
             "ACTIVATE",
             Action::Loadout(picked),
-            ButtonKind::Primary,
-            ready,
+            Part::ButtonNotched,
+            (ready, false),
         );
     }
 
@@ -1818,11 +1723,11 @@ impl View<'_> {
             Left,
             c.name.to_uppercase(),
             29.0,
-            ui_theme::TEXT_PRIMARY,
+            WHITE,
             true,
         );
         let line = format!("LEVEL {}  INFLUENCE {}", c.level, c.influence_level);
-        self.text(to, 41.0, 97.0, line, 14.5, ui_theme::TEXT_COUNT);
+        self.text(to, 41.0, 97.0, line, 14.5, SOFT);
         self.line(to, 20.0, 115.0, 380.0);
         self.numbers(to, [&c.damage_stat, &c.survivability_stat, &c.support_stat]);
         self.write(
@@ -1831,7 +1736,7 @@ impl View<'_> {
             Middle,
             "The companion has no preview yet.",
             14.0,
-            ui_theme::TEXT_MUTED,
+            MUTED,
             false,
         );
         let x = at::GEAR_MIDDLE;
@@ -1846,11 +1751,11 @@ impl View<'_> {
                 .iter()
                 .find(|(s, _)| *s == slot)
                 .map(|(_, i)| i);
-            let (icon, ring) = item.map_or((empty_slot(slot), SLOT_EDGE), |i| {
-                (i.icon.as_str(), data::quality_colour(i.quality))
+            let (icon, rim) = item.map_or((empty_slot(slot), Rim::Plain), |i| {
+                (i.icon.as_str(), Rim::Of(Quality::from_number(i.quality)))
             });
             let action = Action::Missing("Companion gear");
-            let part = self.slot(to, (x, y), icon, ring, 0.8, None, action);
+            let part = self.slot(to, (x, y), icon, rim, 0.8, None, action);
             let target = MenuTarget::new(self.window(), TargetId::of("companion_gear", slot))
                 .in_list(focus::gear_list(slot))
                 .no_click();
@@ -1859,11 +1764,6 @@ impl View<'_> {
         self.heading(to, x, 500.0, "ROLE");
         for (role, label, x) in [(2, "HEAL", 725.0), (3, "TANK", 807.0), (4, "DAMAGE", 889.0)] {
             let on = c.role == role;
-            let kind = if on {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Secondary
-            };
             self.sprite(
                 to,
                 role_sprite(i64::from(role)),
@@ -1875,8 +1775,8 @@ impl View<'_> {
                 (x, 591.0, 76.0, 29.0),
                 label,
                 Action::Role(role),
-                kind,
-                true,
+                Part::ButtonNotched,
+                (true, on),
             );
         }
     }
@@ -1905,14 +1805,11 @@ impl View<'_> {
             Side::Currency => self.currencies(to),
         }
         let pill = |to: &mut Parent, x: f32, text: String, tone| {
+            // The black box with a blue rim of SWTOR's text boxes.
             to.spawn((
-                Node {
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::MAX,
-                    ..self.place(x, 736.0, 231.0, 30.0)
-                },
-                BackgroundColor(WELL),
-                BorderColor::all(ui_theme::BORDER_PANEL),
+                self.place(x, 736.0, 231.0, 30.0),
+                self.style().part(Part::TextInput),
+                BackgroundColor(ui_theme::INPUT_BG),
             ));
             self.write(
                 to,
@@ -1927,9 +1824,9 @@ impl View<'_> {
         if side == Side::Bag {
             let i = self.inventory;
             let held = format!("{}/{}", i.bag_used(), i.bag_capacity);
-            pill(to, 1055.0, held, ui_theme::TEXT_PRIMARY);
+            pill(to, 1055.0, held, WHITE);
         }
-        pill(to, 1299.0, credits_text(self.credits), GREEN);
+        pill(to, 1299.0, credits_text(self.credits), MONEY);
         self.sprite(to, "credits", (1318.0, 751.0, 20.0, 20.0), 1.0);
     }
 
@@ -1963,15 +1860,7 @@ impl View<'_> {
                 match &bag.bag[place] {
                     Some(item) => self.item_slot(to, (p.x, p.y), item, action),
                     None => {
-                        self.slot(
-                            to,
-                            (p.x, p.y),
-                            "",
-                            SLOT_EDGE.with_alpha(0.4),
-                            1.0,
-                            None,
-                            action,
-                        );
+                        self.slot(to, (p.x, p.y), "", Rim::Plain, 1.0, None, action);
                     }
                 }
             },
@@ -1982,12 +1871,11 @@ impl View<'_> {
             self.icon_button(
                 to,
                 (1072.0, y, 25.0),
-                "",
-                "+",
+                "inventory_expand",
                 Action::Missing("Expand Inventory"),
                 false,
             );
-            let tone = ui_theme::TEXT_PRIMARY.with_alpha(DIM);
+            let tone = WHITE.with_alpha(DIM);
             self.text(to, 1093.0, y, "Expand Inventory Module", 14.5, tone);
         }
         for (sprite, label, x) in [
@@ -2011,35 +1899,13 @@ impl View<'_> {
     /// The Sort By box and, while it is open, its list over the bag.
     fn sort(&self, to: &mut Parent) {
         let open = self.state.sort_menu;
-        to.spawn((
+        let node = self.place(1361.0, 60.0, 164.0, 25.0);
+        let state = self.control(Action::SortMenu, open, false);
+        widgets::dropdown(to, &self.style(), node, "Sort By..", state).insert((
             Action::SortMenu,
             MenuTarget::new(self.window(), "sort_by").click("Sort"),
-            Edge(ui_theme::BORDER_PANEL),
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                ..self.place(1361.0, 60.0, 164.0, 25.0)
-            },
-            BackgroundColor(ui_theme::PILL_BG),
-            BorderColor::all(ui_theme::BORDER_PANEL),
+            Lit::default(),
         ));
-        self.text(
-            to,
-            1370.0,
-            72.0,
-            "Sort By..",
-            14.0,
-            ui_theme::TEXT_HEADER_CYAN,
-        );
-        self.write(
-            to,
-            (1512.0, 72.0, 20.0),
-            Middle,
-            "v",
-            13.0,
-            ui_theme::TEXT_HEADER_CYAN,
-            true,
-        );
         if !open {
             return;
         }
@@ -2052,37 +1918,18 @@ impl View<'_> {
             (5, "Quantity (high first)"),
             (6, "Quantity (low first)"),
         ];
-        let h = 27.0;
-        to.spawn((
-            Action::Block,
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                ..self.place(1361.0, 87.0, 164.0, h * choices.len() as f32 + 2.0)
-            },
-            BackgroundColor(ui_theme::INPUT_BG.with_alpha(1.0)),
-            BorderColor::all(ui_theme::BORDER_ACCENT),
-        ));
+        let h = at::SORT_ROW;
+        let node = self.place(1361.0, 87.0, 164.0, h * choices.len() as f32 + 2.0);
+        widgets::dropdown_list(to, &self.style(), node).insert(Action::Block);
         for (n, (order, label)) in choices.into_iter().enumerate() {
-            let y = 88.0 + h * n as f32;
-            to.spawn((
-                Action::Sort(order),
+            let node = self.place(1363.0, 88.0 + h * n as f32, 160.0, h);
+            let action = Action::Sort(order);
+            let state = self.control(action, false, false);
+            widgets::dropdown_row(to, &self.style(), node, label, state).insert((
+                action,
                 focus::sort_target(order),
-                Edge(ui_theme::BORDER_SUBTLE),
-                Node {
-                    border: UiRect::bottom(Val::Px(1.0)),
-                    ..self.place(1363.0, y, 160.0, h)
-                },
-                BorderColor::all(ui_theme::BORDER_SUBTLE),
+                Lit::default(),
             ));
-            self.text(
-                to,
-                1370.0,
-                y + h * 0.5,
-                label,
-                13.0,
-                ui_theme::TEXT_HEADER_CYAN,
-            );
         }
     }
 
@@ -2090,15 +1937,7 @@ impl View<'_> {
         let items = self.mission_items;
         if items.is_empty() {
             let line = "There are no mission items.";
-            self.write(
-                to,
-                (1295.0, 140.0, 420.0),
-                Middle,
-                line,
-                14.0,
-                ui_theme::TEXT_MUTED,
-                false,
-            );
+            self.write(to, (1295.0, 140.0, 420.0), Middle, line, 14.0, MUTED, false);
         }
         self.grid(to, List::Missions, items.len(), |to, place, p| {
             let item = &items[place];
@@ -2116,7 +1955,7 @@ impl View<'_> {
                 Middle,
                 "You have no currencies besides credits.",
                 14.0,
-                ui_theme::TEXT_MUTED,
+                MUTED,
                 false,
             );
         }
@@ -2134,7 +1973,7 @@ impl View<'_> {
                 to,
                 (1062.0, y),
                 &c.icon,
-                SLOT_EDGE,
+                Rim::Of(Quality::from_number(c.quality)),
                 1.0,
                 None,
                 Action::Block,
@@ -2145,7 +1984,7 @@ impl View<'_> {
                 Left,
                 c.name.as_str(),
                 14.5,
-                ui_theme::TEXT_PRIMARY,
+                WHITE,
                 false,
             );
             let count = |now: u32, most: u32| match most {
@@ -2163,18 +2002,11 @@ impl View<'_> {
                 Right,
                 held,
                 14.5,
-                ui_theme::TEXT_PRIMARY,
+                WHITE,
                 false,
             );
             if c.max_weekly > 0 {
-                self.text(
-                    to,
-                    1122.0,
-                    y + 33.0,
-                    "Weekly Progress",
-                    12.5,
-                    ui_theme::TEXT_MUTED,
-                );
+                self.text(to, 1122.0, y + 33.0, "Weekly Progress", 12.5, MUTED);
                 let week = count(c.current_weekly, c.max_weekly);
                 self.write(
                     to,
@@ -2182,7 +2014,7 @@ impl View<'_> {
                     Right,
                     week,
                     12.5,
-                    ui_theme::TEXT_MUTED,
+                    MUTED,
                     false,
                 );
             }
@@ -2200,6 +2032,7 @@ impl View<'_> {
         self.panel(
             to,
             (x, y, w, 30.0 * at::DETAIL_ROWS as f32 + 52.0),
+            Part::SubWindow,
             Action::Block,
         );
         self.write(
@@ -2208,13 +2041,12 @@ impl View<'_> {
             Middle,
             "DETAILS",
             15.0,
-            ui_theme::TEXT_PRIMARY,
+            WHITE,
             false,
         );
         self.icon_button(
             to,
             (x + w - 18.0, y + 19.0, 22.0),
-            "",
             "x",
             Action::Details,
             false,
@@ -2231,21 +2063,13 @@ impl View<'_> {
             ));
             match row {
                 Detail::Heading(name) => {
-                    self.text(to, x + 14.0, y, *name, 14.5, ui_theme::TEXT_HEADER_GOLD);
+                    self.text(to, x + 14.0, y, *name, 14.5, HEADING);
                     self.line(to, x + 10.0, y + 13.0, w - 40.0);
                 }
                 Detail::Row(name, value) => {
-                    self.text(to, x + 22.0, y, *name, 14.0, ui_theme::TEXT_COUNT);
+                    self.text(to, x + 22.0, y, *name, 14.0, SOFT);
                     let at = (x + w - 30.0, y, 130.0);
-                    self.write(
-                        to,
-                        at,
-                        Right,
-                        value.as_str(),
-                        14.0,
-                        ui_theme::TEXT_PRIMARY,
-                        false,
-                    );
+                    self.write(to, at, Right, value.as_str(), 14.0, WHITE, false);
                 }
             }
         }
@@ -2258,8 +2082,7 @@ impl View<'_> {
         let mut tip = self.tip_text(action)?;
         if self.pad {
             let lines = self.pad_lines(action).into_iter();
-            tip.lines
-                .extend(lines.map(|line| (line, ui_theme::TEXT_HEADER_CYAN)));
+            tip.lines.extend(lines.map(|line| (line, TITLE_BLUE)));
         }
         Some(tip)
     }
