@@ -426,10 +426,10 @@ mod tests {
     }
 
     #[test]
-    fn preferences_frame_spec_is_docked_panel() {
+    fn preferences_have_swtors_older_frame() {
         let spec = rust_frame_spec(PREFERENCES_ID, None).unwrap();
         assert_eq!(spec.id, PREFERENCES_ID);
-        assert_eq!(spec.chrome, RustFrameChrome::DockedPanel);
+        assert_eq!(spec.chrome, RustFrameChrome::Standard);
     }
 
     #[test]
