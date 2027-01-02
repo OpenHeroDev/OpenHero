@@ -1,23 +1,19 @@
-//! Pure-Rust Bevy UI window frame backer for OpenHero's docked panels.
+//! The frames of OpenHero's own windows.
 //!
-//! Replaces the Ruffle `window_small` (`DockedPanel`) and `window`
-//! (`ModernWindow`) Flash shells with native Bevy UI nodes using the exact
-//! embedded `DefineBitsLossless2` bitmaps, `scale9Grid` insets, typography,
-//! close-button states, header dragging, and UI sounds from SWTOR's
-//! `bwaui_lib_containers.gfx`, `bwaui_lib_buttons.gfx`, and
-//! `bwaui_lib_icons.gfx`.
+//! A frame is a tree of Bevy nodes in the look of SWTOR's window frames. Its
+//! art comes from [`super::retail_ui`]. This module keeps which frames are
+//! open, their order and their places, and it handles dragging, the title and
+//! the close button. What is inside a frame belongs to the window.
 
 use std::collections::HashMap;
 
-use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::sprite::{BorderRect, SliceScaleMode, TextureSlicer};
 use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 
 use super::GameUiFontBold;
+use super::retail_ui::{Part, PointerState, RetailControl, RetailPart};
 use super::size_bar::SizeRange;
 use crate::menu_focus::{
     Layer, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTarget, MenuTargets,
@@ -25,32 +21,82 @@ use crate::menu_focus::{
 };
 
 // ---------------------------------------------------------------------------
-// Archive paths and embedded SWF bitmap IDs
-// ---------------------------------------------------------------------------
-
-const CONTAINERS_GFX: &str = "/resources/gfx/gfx_production/bwaui_lib_containers.gfx";
-const BUTTONS_GFX: &str = "/resources/gfx/gfx_production/bwaui_lib_buttons.gfx";
-const ICONS_GFX: &str = "/resources/gfx/gfx_production/bwaui_lib_icons.gfx";
-
-const BITMAP_WINDOW_BG: u16 = 19; // 634x727
-const BITMAP_HEADER_STRIP: u16 = 186; // 161x50
-const BITMAP_BTN_FRAME: u16 = 28; // 29x29
-const BITMAP_BTN_HIGHLIGHT: u16 = 18; // 20x22
-const BITMAP_BTN_ICON_X: u16 = 89; // 26x26
-
-const MAX_INFLATED_BYTES: usize = 32 << 20;
-
-// ---------------------------------------------------------------------------
 // Public(crate) API contract
 // ---------------------------------------------------------------------------
 
-/// Visual chrome variant matching SWTOR's `bwaui_lib_containers` symbols.
+/// Which of SWTOR's window frames a window has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RustFrameChrome {
-    /// SWTOR `window_small` with `contentBackground = 0`.
+    /// The newer frame with a black title in a bright bar (`window_small`).
     DockedPanel,
-    /// SWTOR `window` with dark `backgroundHeader` tab strip.
+    /// The newer frame with a strip for tabs (`window`).
     ModernWindow,
+    /// The small frame of questions and of the Escape menu
+    /// (`common_dialog_window`).
+    Dialog,
+    /// The older large frame (`StandardWindowFrame`).
+    Standard,
+}
+
+/// Where a frame has its title, its close button and the bar that moves it, in
+/// logical pixels.
+struct FrameLook {
+    part: Part,
+    /// The left upper corner of the title, and the size of its letters.
+    title: Vec2,
+    title_size: f32,
+    /// The height of the bar at the top that moves the window.
+    drag: f32,
+    close: Part,
+    /// How far the close button's hit area is from the right and the upper
+    /// edge.
+    close_at: Vec2,
+}
+
+/// The side of the hit area of every close button.
+const CLOSE_SIDE: f32 = 36.0;
+
+/// The strip for tabs: its left and upper edge, how much narrower it is than
+/// the window, and its height.
+const STRIP: [f32; 4] = [13.3, 32.0, 40.71, 50.0];
+
+impl RustFrameChrome {
+    fn look(self) -> FrameLook {
+        match self {
+            Self::DockedPanel => FrameLook {
+                part: Part::FrameSmall,
+                title: Vec2::new(21.9, 29.0),
+                title_size: 22.0,
+                drag: 62.0,
+                close: Part::FrameClose,
+                close_at: Vec2::new(13.0, 5.0),
+            },
+            Self::ModernWindow => FrameLook {
+                part: Part::FrameLarge,
+                title: Vec2::new(28.0, 38.0),
+                title_size: 18.0,
+                drag: 74.0,
+                close: Part::FrameClose,
+                close_at: Vec2::new(13.0, 4.5),
+            },
+            Self::Dialog => FrameLook {
+                part: Part::FrameDialog,
+                title: Vec2::new(12.0, 13.0),
+                title_size: 16.0,
+                drag: 34.0,
+                close: Part::FrameCloseOld,
+                close_at: Vec2::new(3.0, 2.5),
+            },
+            Self::Standard => FrameLook {
+                part: Part::FrameStandard,
+                title: Vec2::new(18.0, 25.0),
+                title_size: 20.0,
+                drag: 54.0,
+                close: Part::FrameCloseOld,
+                close_at: Vec2::new(0.0, 7.0),
+            },
+        }
+    }
 }
 
 /// Initial placement anchor for a [`RustFrameSpec`].
@@ -453,115 +499,6 @@ fn clamp_to_stage(x: f32, y: f32, w: f32, h: f32, stage: Vec2) -> [f32; 2] {
 // Cached SWTOR frame art
 // ---------------------------------------------------------------------------
 
-/// Cached GPU textures extracted from SWTOR's `.gfx` library movies.
-#[derive(Resource, Default)]
-pub(crate) struct RustWindowArt {
-    attempted: bool,
-    window_bg: Option<Handle<Image>>,
-    header_strip: Option<Handle<Image>>,
-    btn_frame: Option<Handle<Image>>,
-    btn_highlight: Option<Handle<Image>>,
-    btn_icon_x: Option<Handle<Image>>,
-}
-
-impl RustWindowArt {
-    fn ensure_loaded(
-        &mut self,
-        shared: Option<&viewer::SharedInstall>,
-        images: &mut Assets<Image>,
-    ) {
-        if self.attempted {
-            return;
-        }
-        self.attempted = true;
-
-        let owned;
-        let install: &tor_vfs::Install = if let Some(s) = shared {
-            &s.0
-        } else {
-            let Some(root) = tor_vfs::Install::find() else {
-                return;
-            };
-            let Ok(opened) = tor_vfs::Install::open(&root) else {
-                return;
-            };
-            owned = opened;
-            &owned
-        };
-
-        if let Ok(bmps) = extract_gfx_regions_from_install(
-            install,
-            CONTAINERS_GFX,
-            &[BITMAP_WINDOW_BG, BITMAP_HEADER_STRIP],
-        ) {
-            if let Some((w, h, rgba)) = bmps.get(&BITMAP_WINDOW_BG) {
-                let (cw, ch, crgba) = compact_window_bg_9slice(*w, *h, rgba);
-                self.window_bg = Some(add_srgb_image(images, cw, ch, crgba));
-            }
-            if let Some((w, h, rgba)) = bmps.get(&BITMAP_HEADER_STRIP) {
-                self.header_strip = Some(add_srgb_image(images, *w, *h, rgba.clone()));
-            }
-        }
-
-        if let Ok(bmps) = extract_gfx_regions_from_install(
-            install,
-            BUTTONS_GFX,
-            &[BITMAP_BTN_FRAME, BITMAP_BTN_HIGHLIGHT],
-        ) {
-            if let Some((w, h, rgba)) = bmps.get(&BITMAP_BTN_FRAME) {
-                self.btn_frame = Some(add_srgb_image(images, *w, *h, rgba.clone()));
-            }
-            if let Some((w, h, rgba)) = bmps.get(&BITMAP_BTN_HIGHLIGHT) {
-                self.btn_highlight = Some(add_srgb_image(images, *w, *h, rgba.clone()));
-            }
-        }
-
-        if let Ok(bmps) =
-            extract_gfx_regions_from_install(install, ICONS_GFX, &[BITMAP_BTN_ICON_X])
-            && let Some((w, h, rgba)) = bmps.get(&BITMAP_BTN_ICON_X)
-        {
-            self.btn_icon_x = Some(add_srgb_image(images, *w, *h, rgba.clone()));
-        }
-    }
-}
-
-/// Compacts Bitmap 19 (`634x727`) by removing its redundant uniform center
-/// band so Bevy's `TextureSlicer` never shrinks the four corners on smaller
-/// windows (e.g. Escape menu), keeping `min_coef == inv_ui` at all sizes.
-fn compact_window_bg_9slice(w: u32, h: u32, rgba: &[u8]) -> (u32, u32, Vec<u8>) {
-    if w != 634 || h != 727 || rgba.len() != (634 * 727 * 4) {
-        return (w, h, rgba.to_vec());
-    }
-    const X_RANGES: [(u32, u32); 3] = [(0, 44), (260, 276), (454, 634)];
-    const Y_RANGES: [(u32, u32); 4] = [(0, 314), (314, 330), (560, 605), (655, 727)];
-    let cw: u32 = X_RANGES.iter().map(|(a, b)| b - a).sum(); // 240
-    let ch: u32 = Y_RANGES.iter().map(|(a, b)| b - a).sum(); // 447
-    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
-    for (y0, y1) in Y_RANGES {
-        for y in y0..y1 {
-            let row = (y * w * 4) as usize;
-            for (x0, x1) in X_RANGES {
-                out.extend_from_slice(&rgba[row + (x0 * 4) as usize..row + (x1 * 4) as usize]);
-            }
-        }
-    }
-    (cw, ch, out)
-}
-
-fn add_srgb_image(images: &mut Assets<Image>, width: u32, height: u32, rgba: Vec<u8>) -> Handle<Image> {
-    images.add(Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    ))
-}
-
 // ---------------------------------------------------------------------------
 // Bevy UI entity components & sync system
 // ---------------------------------------------------------------------------
@@ -592,14 +529,9 @@ pub(crate) struct RustFrameCloseButton {
     prev: Interaction,
 }
 
+/// The picture in the middle of the close button's hit area.
 #[derive(Component)]
 pub(crate) struct RustFrameCloseVisual;
-
-#[derive(Component)]
-pub(crate) struct RustFrameCloseIcon;
-
-#[derive(Component)]
-pub(crate) struct RustFrameCloseHighlight;
 
 #[derive(SystemParam)]
 pub(crate) struct CloseLayerQueries<'w, 's> {
@@ -623,7 +555,11 @@ pub(crate) struct CloseLayerQueries<'w, 's> {
     visuals: Query<
         'w,
         's,
-        (&'static mut Node, &'static mut ImageNode),
+        (
+            &'static mut Node,
+            &'static mut RetailPart,
+            &'static mut RetailControl,
+        ),
         (
             With<RustFrameCloseVisual>,
             Without<RustFrameRoot>,
@@ -631,40 +567,22 @@ pub(crate) struct CloseLayerQueries<'w, 's> {
             Without<RustFrameDragZone>,
             Without<RustFrameCloseButton>,
             Without<RustFrameTitleGroup>,
-            Without<RustFrameCloseIcon>,
-            Without<RustFrameCloseHighlight>,
         ),
     >,
-    icons: Query<
-        'w,
-        's,
-        &'static mut Node,
-        (
-            With<RustFrameCloseIcon>,
-            Without<RustFrameRoot>,
-            Without<RustFrameHeaderStrip>,
-            Without<RustFrameDragZone>,
-            Without<RustFrameCloseButton>,
-            Without<RustFrameTitleGroup>,
-            Without<RustFrameCloseVisual>,
-            Without<RustFrameCloseHighlight>,
-        ),
-    >,
-    highlights: Query<
-        'w,
-        's,
-        (&'static mut Node, &'static mut ImageNode),
-        (
-            With<RustFrameCloseHighlight>,
-            Without<RustFrameRoot>,
-            Without<RustFrameHeaderStrip>,
-            Without<RustFrameDragZone>,
-            Without<RustFrameCloseButton>,
-            Without<RustFrameTitleGroup>,
-            Without<RustFrameCloseVisual>,
-            Without<RustFrameCloseIcon>,
-        ),
-    >,
+}
+
+/// The node of the close button's picture, in the middle of its hit area.
+fn close_visual_node(part: Part, inv_ui: f32) -> Node {
+    let size = part.natural_size();
+    let edge = (Vec2::splat(CLOSE_SIDE) - size) * 0.5;
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(edge.x * inv_ui),
+        top: Val::Px(edge.y * inv_ui),
+        width: Val::Px(size.x * inv_ui),
+        height: Val::Px(size.y * inv_ui),
+        ..default()
+    }
 }
 
 /// Plays the standard SWTOR hover sound once when any Bevy `Button` enters `Hovered`.
@@ -810,10 +728,7 @@ pub(crate) fn scrolled_into_view(now: f32, by: f32, node: &ComputedNode) -> f32 
 pub(crate) fn sync_rust_window_frames(
     mut commands: Commands,
     mut frames: ResMut<RustWindowFrames>,
-    mut art: ResMut<RustWindowArt>,
     overlay: Option<Res<super::Overlay>>,
-    shared: Option<Res<viewer::SharedInstall>>,
-    mut images: ResMut<Assets<Image>>,
     font: Option<Res<GameUiFontBold>>,
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -825,20 +740,20 @@ pub(crate) fn sync_rust_window_frames(
         &mut GlobalZIndex,
         &mut Visibility,
         &Interaction,
-        Option<&mut ImageNode>,
+        &mut RetailPart,
     )>,
     mut header_strips: Query<
-        (&ChildOf, &mut Node, Option<&mut ImageNode>),
-        (With<RustFrameHeaderStrip>, Without<RustFrameRoot>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>, Without<RustFrameCloseIcon>, Without<RustFrameCloseHighlight>),
+        (&ChildOf, &mut Node, &mut RetailPart),
+        (With<RustFrameHeaderStrip>, Without<RustFrameRoot>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>),
     >,
     mut drag_zones: Query<
         (&ChildOf, &RustFrameDragZone, &mut Node, &Interaction),
-        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>, Without<RustFrameCloseIcon>, Without<RustFrameCloseHighlight>),
+        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameCloseButton>, Without<RustFrameTitleGroup>, Without<RustFrameCloseVisual>),
     >,
     mut close: CloseLayerQueries,
     mut title_groups: Query<
         (Entity, &ChildOf, &mut RustFrameTitleGroup, &mut Node),
-        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameCloseVisual>, Without<RustFrameCloseIcon>, Without<RustFrameCloseHighlight>),
+        (Without<RustFrameRoot>, Without<RustFrameHeaderStrip>, Without<RustFrameDragZone>, Without<RustFrameCloseButton>, Without<RustFrameCloseVisual>),
     >,
 ) {
     let inv_ui = 1.0 / ui_scale.0.max(0.1);
@@ -959,37 +874,20 @@ pub(crate) fn sync_rust_window_frames(
         }
         btn.prev = *interaction;
 
-        let (scale, tint, hl_alpha) = match *interaction {
-            Interaction::Pressed => (0.75, Color::srgb(0.50, 0.50, 0.50), 0.29),
-            Interaction::Hovered => (1.032, Color::srgb(1.0, 1.0, 1.0), 0.676),
-            Interaction::None => (1.0, Color::WHITE, 0.0),
-        };
+        let pointer = Some(match *interaction {
+            Interaction::Pressed => PointerState::Down,
+            Interaction::Hovered => PointerState::Over,
+            Interaction::None => PointerState::Up,
+        });
         for child in children.iter() {
-            if let Ok((mut vnode, mut vimg)) = close.visuals.get_mut(child) {
-                let side = 26.7 * scale * inv_ui;
-                let off = (36.0 * inv_ui - side) * 0.5;
-                vnode.left = Val::Px(off);
-                vnode.top = Val::Px(off);
-                vnode.width = Val::Px(side);
-                vnode.height = Val::Px(side);
-                vimg.color = tint;
-            }
-            if let Ok(mut inode) = close.icons.get_mut(child) {
-                let icon_side = 24.0 * inv_ui;
-                let icon_off = (36.0 * inv_ui - icon_side) * 0.5;
-                inode.left = Val::Px(icon_off);
-                inode.top = Val::Px(icon_off);
-                inode.width = Val::Px(icon_side);
-                inode.height = Val::Px(icon_side);
-            }
-            if let Ok((mut hnode, mut himg)) = close.highlights.get_mut(child) {
-                let hw = 18.4 * inv_ui;
-                let hh = 20.3 * inv_ui;
-                hnode.left = Val::Px((36.0 * inv_ui - hw) * 0.5);
-                hnode.top = Val::Px((36.0 * inv_ui - hh) * 0.5);
-                hnode.width = Val::Px(hw);
-                hnode.height = Val::Px(hh);
-                himg.color = Color::srgba(1.0, 1.0, 1.0, hl_alpha);
+            if let Ok((mut node, mut part, mut control)) = close.visuals.get_mut(child) {
+                if part.scale != inv_ui {
+                    part.scale = inv_ui;
+                    *node = close_visual_node(part.part, inv_ui);
+                }
+                if control.pointer != pointer {
+                    control.pointer = pointer;
+                }
             }
         }
     }
@@ -1003,13 +901,9 @@ pub(crate) fn sync_rust_window_frames(
         return;
     }
 
-    if frames.any_open() {
-        art.ensure_loaded(shared.as_deref(), &mut images);
-    }
-
     // Despawn closed frames and track which open frames already have entities.
     let mut existing: HashMap<String, Entity> = HashMap::new();
-    for (entity, root, mut node, mut z, mut vis, _, img) in &mut roots {
+    for (entity, root, mut node, mut z, mut vis, _, mut part) in &mut roots {
         if !frames.is_open(&root.id) {
             commands.entity(entity).despawn();
             continue;
@@ -1031,26 +925,23 @@ pub(crate) fn sync_rust_window_frames(
             let target_z = frames.content_z_index(&root.id) - 1;
             z.set_if_neq(GlobalZIndex(target_z));
         }
-        if let Some(mut img_node) = img
-            && let NodeImageMode::Sliced(ref mut slicer) = img_node.image_mode
-        {
-            slicer.max_corner_scale = inv_ui;
+        if part.scale != inv_ui {
+            part.scale = inv_ui;
         }
     }
 
     // Update child layout on existing frames.
-    for (parent, mut node, img) in &mut header_strips {
+    for (parent, mut node, mut part) in &mut header_strips {
         if let Ok((_, root, _, _, _, _, _)) = roots.get(parent.parent())
             && let Some(entry) = frames.entries.get(&root.id)
         {
-            node.left = Val::Px(9.65 * inv_ui);
-            node.top = Val::Px(26.0 * inv_ui);
-            node.width = Val::Px((entry.spec.width - 40.71).max(0.0) * inv_ui);
-            node.height = Val::Px(50.0 * inv_ui);
-            if let Some(mut img_node) = img
-                && let NodeImageMode::Sliced(ref mut slicer) = img_node.image_mode
-            {
-                slicer.max_corner_scale = inv_ui;
+            let [left, top, narrower, height] = STRIP;
+            node.left = Val::Px(left * inv_ui);
+            node.top = Val::Px(top * inv_ui);
+            node.width = Val::Px((entry.spec.width - narrower).max(0.0) * inv_ui);
+            node.height = Val::Px(height * inv_ui);
+            if part.scale != inv_ui {
+                part.scale = inv_ui;
             }
         }
     }
@@ -1058,33 +949,30 @@ pub(crate) fn sync_rust_window_frames(
         if let Ok((_, root, _, _, _, _, _)) = roots.get(parent.parent())
             && let Some(entry) = frames.entries.get(&root.id)
         {
-            let drag_h = match root.chrome {
-                RustFrameChrome::DockedPanel => 62.0,
-                RustFrameChrome::ModernWindow => 74.0,
-            };
+            let drag_h = root.chrome.look().drag;
             node.width = Val::Px((entry.spec.width - 52.0).max(0.0) * inv_ui);
             node.height = Val::Px(drag_h * inv_ui);
         }
     }
     for (_, parent, btn, mut node, _, _) in &mut close.btns {
-        if frames.entries.get(&btn.id).is_some() && roots.get(parent.parent()).is_ok() {
+        if let Ok((_, root, _, _, _, _, _)) = roots.get(parent.parent())
+            && frames.entries.contains_key(&btn.id)
+        {
+            let at = root.chrome.look().close_at;
             node.left = Val::Auto;
-            node.right = Val::Px(13.0 * inv_ui);
-            node.top = Val::Px(3.0 * inv_ui);
-            node.width = Val::Px(36.0 * inv_ui);
-            node.height = Val::Px(36.0 * inv_ui);
+            node.right = Val::Px(at.x * inv_ui);
+            node.top = Val::Px(at.y * inv_ui);
+            node.width = Val::Px(CLOSE_SIDE * inv_ui);
+            node.height = Val::Px(CLOSE_SIDE * inv_ui);
         }
     }
     for (tg_entity, parent, mut tg, mut tnode) in &mut title_groups {
         if let Ok((_, root, _, _, _, _, _)) = roots.get(parent.parent())
             && let Some(entry) = frames.entries.get(&root.id)
         {
-            let (tx, ty) = match root.chrome {
-                RustFrameChrome::DockedPanel => (19.0, 29.0),
-                RustFrameChrome::ModernWindow => (28.0, 38.0),
-            };
-            tnode.left = Val::Px(tx * inv_ui);
-            tnode.top = Val::Px(ty * inv_ui);
+            let at = root.chrome.look().title;
+            tnode.left = Val::Px(at.x * inv_ui);
+            tnode.top = Val::Px(at.y * inv_ui);
             let upper = entry.spec.title.to_uppercase();
             if tg.last_title != upper || (tg.last_inv_ui - inv_ui).abs() > 1e-4 {
                 tg.last_title = upper.clone();
@@ -1126,7 +1014,6 @@ pub(crate) fn sync_rust_window_frames(
             [x, y],
             z,
             vis,
-            &art,
             font_handle.clone(),
             inv_ui,
         );
@@ -1156,7 +1043,7 @@ pub(crate) fn follow_size(
         if let Ok((root, _)) = roots.get(parent.parent())
             && let Some([left, _, right, _]) = frames.outer_rect(&root.id)
         {
-            let width = px((right - left - 40.71).max(0.0));
+            let width = px((right - left - STRIP[2]).max(0.0));
             if node.width != width {
                 node.width = width;
             }
@@ -1170,13 +1057,13 @@ fn spawn_frame(
     pos: [f32; 2],
     z_index: i32,
     visibility: Visibility,
-    art: &RustWindowArt,
     font_handle: Option<Handle<Font>>,
     inv_ui: f32,
 ) {
     let w = spec.width;
     let h = spec.height;
     let upper_title = spec.title.to_uppercase();
+    let look = spec.chrome.look();
 
     let mut root_cmd = commands.spawn((
         RustFrameRoot {
@@ -1197,66 +1084,32 @@ fn spawn_frame(
         Interaction::default(),
     ));
 
-    if let Some(bg_img) = &art.window_bg {
-        let border = BorderRect {
-            min_inset: Vec2::new(44.0, 314.0),
-            max_inset: Vec2::new(180.0, 117.0),
-        };
-        root_cmd.insert(ImageNode {
-            image: bg_img.clone(),
-            image_mode: NodeImageMode::Sliced(TextureSlicer {
-                border,
-                center_scale_mode: SliceScaleMode::Stretch,
-                sides_scale_mode: SliceScaleMode::Stretch,
-                max_corner_scale: inv_ui,
-            }),
-            ..default()
-        });
-    } else {
-        root_cmd.insert((
-            BackgroundColor(Color::srgba(0.0, 0.157, 0.290, 0.96)),
-            BorderColor::all(Color::srgba(0.388, 0.906, 0.969, 0.92)),
-        ));
-    }
+    // The colour shows only while there is no art.
+    root_cmd.insert((
+        RetailPart::new(look.part, inv_ui),
+        BackgroundColor(Color::srgba(0.0, 0.157, 0.290, 0.96)),
+    ));
 
     root_cmd.with_children(|parent| {
         // ModernWindow dark tab-strip header bar
         if spec.chrome == RustFrameChrome::ModernWindow {
-            let mut hdr = parent.spawn((
+            let [left, top, narrower, height] = STRIP;
+            parent.spawn((
                 RustFrameHeaderStrip,
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(9.65 * inv_ui),
-                    top: Val::Px(26.0 * inv_ui),
-                    width: Val::Px((w - 40.71).max(0.0) * inv_ui),
-                    height: Val::Px(50.0 * inv_ui),
+                    left: Val::Px(left * inv_ui),
+                    top: Val::Px(top * inv_ui),
+                    width: Val::Px((w - narrower).max(0.0) * inv_ui),
+                    height: Val::Px(height * inv_ui),
                     ..default()
                 },
+                RetailPart::new(Part::FrameTabStrip, inv_ui),
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.78)),
             ));
-            if let Some(strip) = &art.header_strip {
-                hdr.insert(ImageNode {
-                    image: strip.clone(),
-                    image_mode: NodeImageMode::Sliced(TextureSlicer {
-                        border: BorderRect {
-                            min_inset: Vec2::new(34.0, 35.0),
-                            max_inset: Vec2::new(67.0, 11.0),
-                        },
-                        center_scale_mode: SliceScaleMode::Stretch,
-                        sides_scale_mode: SliceScaleMode::Stretch,
-                        max_corner_scale: inv_ui,
-                    }),
-                    ..default()
-                });
-            } else {
-                hdr.insert(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.78)));
-            }
         }
 
         // Title container
-        let (tx, ty) = match spec.chrome {
-            RustFrameChrome::DockedPanel => (19.0, 29.0),
-            RustFrameChrome::ModernWindow => (28.0, 38.0),
-        };
         parent
             .spawn((
                 RustFrameTitleGroup {
@@ -1265,8 +1118,8 @@ fn spawn_frame(
                 },
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(tx * inv_ui),
-                    top: Val::Px(ty * inv_ui),
+                    left: Val::Px(look.title.x * inv_ui),
+                    top: Val::Px(look.title.y * inv_ui),
                     ..default()
                 },
             ))
@@ -1277,10 +1130,6 @@ fn spawn_frame(
             });
 
         // Header drag hit zone
-        let drag_h = match spec.chrome {
-            RustFrameChrome::DockedPanel => 62.0,
-            RustFrameChrome::ModernWindow => 74.0,
-        };
         parent.spawn((
             RustFrameDragZone {
                 id: spec.id.clone(),
@@ -1290,13 +1139,13 @@ fn spawn_frame(
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
                 width: Val::Px((w - 52.0).max(0.0) * inv_ui),
-                height: Val::Px(drag_h * inv_ui),
+                height: Val::Px(look.drag * inv_ui),
                 ..default()
             },
             Interaction::default(),
         ));
 
-        // Close button (`btn_small` scaled 0.922 -> 36x36)
+        // Close button
         parent
             .spawn((
                 RustFrameCloseButton {
@@ -1306,82 +1155,26 @@ fn spawn_frame(
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Auto,
-                    right: Val::Px(13.0 * inv_ui),
-                    top: Val::Px(3.0 * inv_ui),
-                    width: Val::Px(36.0 * inv_ui),
-                    height: Val::Px(36.0 * inv_ui),
+                    right: Val::Px(look.close_at.x * inv_ui),
+                    top: Val::Px(look.close_at.y * inv_ui),
+                    width: Val::Px(CLOSE_SIDE * inv_ui),
+                    height: Val::Px(CLOSE_SIDE * inv_ui),
                     ..default()
                 },
                 FocusPolicy::Block,
                 Interaction::default(),
                 close_target(&spec.id),
             ))
-            .with_children(|bp| {
-                let frame_off = (36.0 - 26.7) * 0.5 * inv_ui;
-                if let Some(frame_img) = &art.btn_frame {
-                    bp.spawn((
-                        RustFrameCloseVisual,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(frame_off),
-                            top: Val::Px(frame_off),
-                            width: Val::Px(26.7 * inv_ui),
-                            height: Val::Px(26.7 * inv_ui),
-                            ..default()
-                        },
-                        ImageNode::new(frame_img.clone()),
-                    ));
-                } else {
-                    bp.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(frame_off),
-                            top: Val::Px(frame_off),
-                            width: Val::Px(26.7 * inv_ui),
-                            height: Val::Px(26.7 * inv_ui),
-                            border: UiRect::all(Val::Px(1.0 * inv_ui)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.05, 0.22, 0.35, 0.92)),
-                        BorderColor::all(Color::srgba(0.39, 0.91, 0.97, 0.85)),
-                    ));
-                }
-
-                let icon_off = (36.0 - 24.0) * 0.5 * inv_ui;
-                if let Some(icon_img) = &art.btn_icon_x {
-                    bp.spawn((
-                        RustFrameCloseIcon,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(icon_off),
-                            top: Val::Px(icon_off),
-                            width: Val::Px(24.0 * inv_ui),
-                            height: Val::Px(24.0 * inv_ui),
-                            ..default()
-                        },
-                        ImageNode::new(icon_img.clone()),
-                    ));
-                }
-
-                if let Some(hl_img) = &art.btn_highlight {
-                    bp.spawn((
-                        RustFrameCloseHighlight,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px((36.0 - 18.4) * 0.5 * inv_ui),
-                            top: Val::Px((36.0 - 20.3) * 0.5 * inv_ui),
-                            width: Val::Px(18.4 * inv_ui),
-                            height: Val::Px(20.3 * inv_ui),
-                            ..default()
-                        },
-                        ImageNode {
-                            image: hl_img.clone(),
-                            color: Color::srgba(1.0, 1.0, 1.0, 0.0),
-                            ..default()
-                        },
-                    ));
-                }
-            });
+            .with_child((
+                RustFrameCloseVisual,
+                close_visual_node(look.close, inv_ui),
+                RetailPart::new(look.close, inv_ui),
+                RetailControl {
+                    pointer: Some(PointerState::Up),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.05, 0.22, 0.35, 0.92)),
+            ));
     });
 }
 
@@ -1401,8 +1194,9 @@ fn spawn_title_children(
         ..default()
     };
 
+    let size = chrome.look().title_size;
     match chrome {
-        RustFrameChrome::DockedPanel => {
+        RustFrameChrome::DockedPanel | RustFrameChrome::Dialog | RustFrameChrome::Standard => {
             // Subtle outer cyan edge glow matching SWTOR's crisp bold black title
             const GLOW_OFFSETS: &[(f32, f32, f32)] = &[
                 (-1.0, 0.0, 0.16),
@@ -1413,7 +1207,7 @@ fn spawn_title_children(
             for &(ox, oy, alpha) in GLOW_OFFSETS {
                 parent.spawn((
                     Text::new(upper_title),
-                    make_font(22.0),
+                    make_font(size),
                     TextColor(Color::srgba(0.212, 0.706, 0.867, alpha)),
                     Node {
                         position_type: PositionType::Absolute,
@@ -1425,439 +1219,18 @@ fn spawn_title_children(
             }
             parent.spawn((
                 Text::new(upper_title),
-                make_font(22.0),
+                make_font(size),
                 TextColor(Color::BLACK),
             ));
         }
         RustFrameChrome::ModernWindow => {
             parent.spawn((
                 Text::new(upper_title),
-                make_font(18.0),
+                make_font(size),
                 TextColor(Color::srgb(0.910, 0.847, 0.627)), // #E8D8A0
             ));
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Direct .gfx / DDS & SWF DefineBitsLossless2 extractor (no Ruffle runtime)
-// ---------------------------------------------------------------------------
-
-/// Extracts the requested character bitmaps from a Scaleform `.gfx` movie in
-/// `install` by resolving tag 1008 (`DefineSubImage`) + tag 1009
-/// (`DefineExternalImage2`) `.dds` atlases via `fmt_swtor::gfx` and
-/// `fmt_swtor::dds`, falling back to embedded `DefineBitsLossless2` (tag 36).
-pub(crate) fn extract_gfx_regions_from_install(
-    install: &tor_vfs::Install,
-    gfx_path: &str,
-    wanted_ids: &[u16],
-) -> Result<HashMap<u16, (u32, u32, Vec<u8>)>, String> {
-    let bytes = install
-        .read(gfx_path)
-        .ok_or_else(|| format!("missing archive entry {gfx_path}"))?
-        .map_err(|e| format!("failed reading {gfx_path}: {e}"))?;
-
-    let mut out = HashMap::new();
-    if let Ok(movie) = fmt_swtor::gfx::read(&bytes) {
-        let mut decoded_atlases: HashMap<String, fmt_swtor::dds::Decoded> = HashMap::new();
-        for region in &movie.regions {
-            if !wanted_ids.contains(&region.character) {
-                continue;
-            }
-            let Some(img) = movie.image_of_region(region) else {
-                continue;
-            };
-            if !decoded_atlases.contains_key(&img.file) {
-                let dds_path = format!("/resources/gfx/gfx_production/{}", img.file);
-                if let Some(Ok(dds_bytes)) = install.read(&dds_path)
-                    && let Ok(decoded) = fmt_swtor::dds::read(&dds_bytes)
-                {
-                    decoded_atlases.insert(img.file.clone(), decoded);
-                }
-            }
-            let Some(atlas) = decoded_atlases.get(&img.file) else {
-                continue;
-            };
-            let rect = region.source.rounded();
-            let cw = rect.width.max(0.0) as u32;
-            let ch = rect.height.max(0.0) as u32;
-            if cw == 0 || ch == 0 {
-                continue;
-            }
-            let x0 = rect.x.max(0.0) as u32;
-            let y0 = rect.y.max(0.0) as u32;
-            let rgba = crop_rgba(atlas, x0, y0, cw, ch);
-            out.insert(region.character, (cw, ch, rgba));
-        }
-    }
-
-    if out.len() < wanted_ids.len()
-        && let Ok(embedded) = extract_lossless2_bitmaps(&bytes, wanted_ids)
-    {
-        for (id, bmp) in embedded {
-            out.entry(id).or_insert(bmp);
-        }
-    }
-
-    Ok(out)
-}
-
-fn crop_rgba(atlas: &fmt_swtor::dds::Decoded, x0: u32, y0: u32, cw: u32, ch: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (cw as usize) * (ch as usize) * 4];
-    for row in 0..ch {
-        let sy = y0 + row;
-        if sy >= atlas.height {
-            break;
-        }
-        let dst_row = (row as usize) * (cw as usize) * 4;
-        let src_row = (sy as usize) * (atlas.width as usize) * 4;
-        let avail_w = atlas.width.saturating_sub(x0).min(cw) as usize;
-        if avail_w > 0 {
-            let src_start = src_row + (x0 as usize) * 4;
-            out[dst_row..dst_row + avail_w * 4]
-                .copy_from_slice(&atlas.rgba[src_start..src_start + avail_w * 4]);
-        }
-    }
-    out
-}
-
-/// Extracts the requested `DefineBitsLossless2` (tag 36, format 5) bitmaps
-/// from a `.gfx` (`CFX`/`GFX`) or `.swf` (`CWS`/`FWS`) byte slice as straight
-/// RGBA8 pixels.
-pub(crate) fn extract_lossless2_bitmaps(
-    movie_bytes: &[u8],
-    wanted_ids: &[u16],
-) -> Result<HashMap<u16, (u32, u32, Vec<u8>)>, String> {
-    let magic = movie_bytes.get(..3).ok_or("movie is empty")?;
-    let rest = movie_bytes.get(8..).ok_or("movie header is short")?;
-    let body = match magic {
-        b"CFX" | b"CWS" => inflate_zlib(rest, MAX_INFLATED_BYTES)?,
-        b"GFX" | b"FWS" => rest.to_vec(),
-        _ => return Err("unsupported SWF/GFX magic".into()),
-    };
-
-    let first = *body.first().ok_or("movie body is empty")?;
-    let nbits = usize::from(first >> 3);
-    let header_end = (5 + 4 * nbits).div_ceil(8) + 4;
-    if body.len() < header_end {
-        return Err("SWF stage header truncated".into());
-    }
-
-    let mut out = HashMap::new();
-    let mut at = header_end;
-    while at + 2 <= body.len() {
-        let hdr = u16::from_le_bytes([body[at], body[at + 1]]);
-        at += 2;
-        let code = hdr >> 6;
-        let mut len = usize::from(hdr & 0x3F);
-        if len == 0x3F {
-            let lbytes = body.get(at..at + 4).ok_or("long tag header truncated")?;
-            len = u32::from_le_bytes([lbytes[0], lbytes[1], lbytes[2], lbytes[3]]) as usize;
-            at += 4;
-        }
-        let payload = body.get(at..at + len).ok_or("tag payload truncated")?;
-        at += len;
-        if code == 0 {
-            break;
-        }
-        if code == 36 && payload.len() >= 7 {
-            let cid = u16::from_le_bytes([payload[0], payload[1]]);
-            if wanted_ids.contains(&cid) && payload[2] == 5 {
-                let w = u32::from(u16::from_le_bytes([payload[3], payload[4]]));
-                let h = u32::from(u16::from_le_bytes([payload[5], payload[6]]));
-                let expected = (w as usize) * (h as usize) * 4;
-                let argb = inflate_zlib(&payload[7..], expected + 64)?;
-                if argb.len() >= expected {
-                    let rgba = unpremultiply_argb_to_rgba(&argb[..expected]);
-                    out.insert(cid, (w, h, rgba));
-                    if out.len() == wanted_ids.len() {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Converts SWF premultiplied `[A, R, G, B]` pixels to straight `[R, G, B, A]`.
-pub(crate) fn unpremultiply_argb_to_rgba(argb: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(argb.len());
-    for px in argb.chunks_exact(4) {
-        let a = px[0];
-        if a == 0 {
-            rgba.extend_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            rgba.extend_from_slice(&[px[1], px[2], px[3], 255]);
-        } else {
-            let au = u16::from(a);
-            let half = au / 2;
-            let r = ((u16::from(px[1]) * 255 + half) / au).min(255) as u8;
-            let g = ((u16::from(px[2]) * 255 + half) / au).min(255) as u8;
-            let b = ((u16::from(px[3]) * 255 + half) / au).min(255) as u8;
-            rgba.extend_from_slice(&[r, g, b, a]);
-        }
-    }
-    rgba
-}
-
-// ---------------------------------------------------------------------------
-// Minimal self-contained RFC 1950 + RFC 1951 (zlib / DEFLATE) inflater
-// ---------------------------------------------------------------------------
-
-struct BitStream<'a> {
-    data: &'a [u8],
-    byte_pos: usize,
-    bit_buf: u32,
-    bit_cnt: u8,
-}
-
-impl<'a> BitStream<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            byte_pos: 0,
-            bit_buf: 0,
-            bit_cnt: 0,
-        }
-    }
-
-    fn ensure(&mut self, n: u8) -> Result<(), String> {
-        while self.bit_cnt < n {
-            let b = *self.data.get(self.byte_pos).ok_or("unexpected EOF in deflate")?;
-            self.byte_pos += 1;
-            self.bit_buf |= u32::from(b) << self.bit_cnt;
-            self.bit_cnt += 8;
-        }
-        Ok(())
-    }
-
-    fn read_bits(&mut self, n: u8) -> Result<u32, String> {
-        if n == 0 {
-            return Ok(0);
-        }
-        self.ensure(n)?;
-        let val = self.bit_buf & ((1u32 << n) - 1);
-        self.bit_buf >>= n;
-        self.bit_cnt -= n;
-        Ok(val)
-    }
-
-    fn align_byte(&mut self) {
-        let drop = self.bit_cnt % 8;
-        self.bit_buf >>= drop;
-        self.bit_cnt -= drop;
-    }
-
-    fn read_aligned_u16(&mut self) -> Result<u16, String> {
-        self.align_byte();
-        let lo = self.read_bits(8)? as u16;
-        let hi = self.read_bits(8)? as u16;
-        Ok(lo | (hi << 8))
-    }
-}
-
-struct HuffTree {
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-}
-
-impl HuffTree {
-    fn from_lengths(lengths: &[u8]) -> Result<Self, String> {
-        let mut counts = [0u16; 16];
-        for &l in lengths {
-            if l > 15 {
-                return Err("huffman code length > 15".into());
-            }
-            if l > 0 {
-                counts[usize::from(l)] += 1;
-            }
-        }
-        let mut offsets = [0u16; 16];
-        let mut total = 0u16;
-        for bits in 1..=15 {
-            offsets[bits] = total;
-            total += counts[bits];
-        }
-        let mut symbols = vec![0u16; usize::from(total)];
-        for (sym, &len) in lengths.iter().enumerate() {
-            if len > 0 {
-                let idx = usize::from(offsets[usize::from(len)]);
-                offsets[usize::from(len)] += 1;
-                symbols[idx] = sym as u16;
-            }
-        }
-        Ok(Self { counts, symbols })
-    }
-
-    fn decode(&self, bs: &mut BitStream<'_>) -> Result<u16, String> {
-        let mut code = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-        for len in 1..=15 {
-            code |= bs.read_bits(1)? as i32;
-            let count = i32::from(self.counts[len]);
-            if code - count < first {
-                return Ok(self.symbols[(index + (code - first)) as usize]);
-            }
-            index += count;
-            first += count;
-            first <<= 1;
-            code <<= 1;
-        }
-        Err("invalid huffman code".into())
-    }
-}
-
-fn fixed_trees() -> Result<(HuffTree, HuffTree), String> {
-    let mut lit_lens = [0u8; 288];
-    lit_lens[..=143].fill(8);
-    lit_lens[144..=255].fill(9);
-    lit_lens[256..=279].fill(7);
-    lit_lens[280..=287].fill(8);
-    let dist_lens = [5u8; 32];
-    Ok((
-        HuffTree::from_lengths(&lit_lens)?,
-        HuffTree::from_lengths(&dist_lens)?,
-    ))
-}
-
-fn dynamic_trees(bs: &mut BitStream<'_>) -> Result<(HuffTree, HuffTree), String> {
-    const CL_ORDER: [usize; 19] = [
-        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-    ];
-    let hlit = bs.read_bits(5)? as usize + 257;
-    let hdist = bs.read_bits(5)? as usize + 1;
-    let hclen = bs.read_bits(4)? as usize + 4;
-
-    let mut cl_lens = [0u8; 19];
-    for i in 0..hclen {
-        cl_lens[CL_ORDER[i]] = bs.read_bits(3)? as u8;
-    }
-    let cl_tree = HuffTree::from_lengths(&cl_lens)?;
-
-    let total = hlit + hdist;
-    let mut lens = Vec::with_capacity(total);
-    while lens.len() < total {
-        let sym = cl_tree.decode(bs)?;
-        match sym {
-            0..=15 => lens.push(sym as u8),
-            16 => {
-                let prev = *lens.last().ok_or("bad repeat code 16")?;
-                let rep = bs.read_bits(2)? as usize + 3;
-                lens.resize((lens.len() + rep).min(total), prev);
-            }
-            17 => {
-                let rep = bs.read_bits(3)? as usize + 3;
-                lens.resize((lens.len() + rep).min(total), 0);
-            }
-            18 => {
-                let rep = bs.read_bits(7)? as usize + 11;
-                lens.resize((lens.len() + rep).min(total), 0);
-            }
-            _ => return Err("bad code length symbol".into()),
-        }
-    }
-    Ok((
-        HuffTree::from_lengths(&lens[..hlit])?,
-        HuffTree::from_lengths(&lens[hlit..])?,
-    ))
-}
-
-fn inflate_zlib(zlib: &[u8], limit: usize) -> Result<Vec<u8>, String> {
-    if zlib.len() < 6 {
-        return Err("zlib stream too short".into());
-    }
-    let cmf = zlib[0];
-    let flg = zlib[1];
-    if (cmf & 0x0F) != 8 || ((u16::from(cmf) * 256 + u16::from(flg)) % 31) != 0 {
-        return Err("invalid zlib header".into());
-    }
-    let start = if (flg & 0x20) != 0 { 6 } else { 2 };
-    let mut bs = BitStream::new(zlib.get(start..).ok_or("zlib stream truncated")?);
-    let mut out = Vec::new();
-
-    const LEN_BASE: [u16; 29] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227, 258,
-    ];
-    const LEN_EXTRA: [u8; 29] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    ];
-    const DIST_BASE: [u16; 30] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    ];
-    const DIST_EXTRA: [u8; 30] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-        13, 13,
-    ];
-
-    loop {
-        let bfinal = bs.read_bits(1)?;
-        let btype = bs.read_bits(2)?;
-        match btype {
-            0 => {
-                let len = usize::from(bs.read_aligned_u16()?);
-                let nlen = usize::from(bs.read_aligned_u16()?);
-                if len ^ 0xFFFF != nlen {
-                    return Err("invalid stored block length".into());
-                }
-                if out.len() + len > limit {
-                    return Err("inflated output exceeds limit".into());
-                }
-                for _ in 0..len {
-                    out.push(bs.read_bits(8)? as u8);
-                }
-            }
-            1 | 2 => {
-                let (lit_tree, dist_tree) = if btype == 1 {
-                    fixed_trees()?
-                } else {
-                    dynamic_trees(&mut bs)?
-                };
-                loop {
-                    let sym = lit_tree.decode(&mut bs)?;
-                    if sym < 256 {
-                        if out.len() >= limit {
-                            return Err("inflated output exceeds limit".into());
-                        }
-                        out.push(sym as u8);
-                    } else if sym == 256 {
-                        break;
-                    } else {
-                        let lidx = usize::from(sym - 257);
-                        if lidx >= LEN_BASE.len() {
-                            return Err("invalid length symbol".into());
-                        }
-                        let len =
-                            usize::from(LEN_BASE[lidx]) + bs.read_bits(LEN_EXTRA[lidx])? as usize;
-                        let didx = usize::from(dist_tree.decode(&mut bs)?);
-                        if didx >= DIST_BASE.len() {
-                            return Err("invalid distance symbol".into());
-                        }
-                        let dist =
-                            usize::from(DIST_BASE[didx]) + bs.read_bits(DIST_EXTRA[didx])? as usize;
-                        if dist == 0 || dist > out.len() {
-                            return Err("invalid back-reference distance".into());
-                        }
-                        if out.len() + len > limit {
-                            return Err("inflated output exceeds limit".into());
-                        }
-                        for _ in 0..len {
-                            let b = out[out.len() - dist];
-                            out.push(b);
-                        }
-                    }
-                }
-            }
-            _ => return Err("reserved deflate block type".into()),
-        }
-        if bfinal != 0 {
-            break;
-        }
-    }
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -2061,9 +1434,8 @@ pub(crate) mod pad_tests {
             ..crate::flash::preferences_ui::frame_spec(None)
         };
         let parts = laid_out(UVec2::new(1280, 720), |commands| {
-            let art = RustWindowArt::default();
             let seen = Visibility::Inherited;
-            spawn_frame(commands, &spec, [100.0, 50.0], 1, seen, &art, None, 1.0);
+            spawn_frame(commands, &spec, [100.0, 50.0], 1, seen, None, 1.0);
         });
         let parts = parts_of(&parts, &spec.id);
         assert_eq!(parts.len(), 1);
@@ -2075,70 +1447,6 @@ pub(crate) mod pad_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn adler32(data: &[u8]) -> u32 {
-        let mut s1 = 1u32;
-        let mut s2 = 0u32;
-        for &b in data {
-            s1 = (s1 + u32::from(b)) % 65521;
-            s2 = (s2 + s1) % 65521;
-        }
-        (s2 << 16) | s1
-    }
-
-    fn zlib_stored(raw: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x78, 0x01, 0x01];
-        let len = raw.len() as u16;
-        let nlen = !len;
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&nlen.to_le_bytes());
-        out.extend_from_slice(raw);
-        out.extend_from_slice(&adler32(raw).to_be_bytes());
-        out
-    }
-
-    #[test]
-    fn unpremultiply_handles_zero_half_and_full_alpha() {
-        let argb = [
-            0, 12, 34, 56, // transparent -> [0, 0, 0, 0]
-            128, 64, 32, 16, // half alpha -> ~[128, 64, 32, 128]
-            255, 10, 20, 30, // opaque -> [10, 20, 30, 255]
-        ];
-        let rgba = unpremultiply_argb_to_rgba(&argb);
-        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
-        assert_eq!(rgba[7], 128);
-        assert!((127..=128).contains(&rgba[4]));
-        assert_eq!(&rgba[8..12], &[10, 20, 30, 255]);
-    }
-
-    #[test]
-    fn extract_lossless2_decodes_uncompressed_swf_bitmap() {
-        // 1x1 premultiplied ARGB (a=255, r=10, g=20, b=30)
-        let z = zlib_stored(&[255, 10, 20, 30]);
-        let mut tag_payload = Vec::new();
-        tag_payload.extend_from_slice(&19u16.to_le_bytes());
-        tag_payload.push(5); // fmt = ARGB32
-        tag_payload.extend_from_slice(&1u16.to_le_bytes());
-        tag_payload.extend_from_slice(&1u16.to_le_bytes());
-        tag_payload.extend_from_slice(&z);
-
-        let mut swf = Vec::new();
-        swf.extend_from_slice(b"FWS");
-        swf.push(11);
-        swf.extend_from_slice(&0u32.to_le_bytes());
-        // Minimal stage rect (nbits=0 -> 1 byte) + fps(2) + frames(2)
-        swf.extend_from_slice(&[0x00, 0x00, 0x18, 0x01, 0x00]);
-        // Tag 36 (long header)
-        let hdr = (36u16 << 6) | 0x3F;
-        swf.extend_from_slice(&hdr.to_le_bytes());
-        swf.extend_from_slice(&(tag_payload.len() as u32).to_le_bytes());
-        swf.extend_from_slice(&tag_payload);
-        // End tag
-        swf.extend_from_slice(&0u16.to_le_bytes());
-
-        let bmps = extract_lossless2_bitmaps(&swf, &[19]).expect("decode");
-        assert_eq!(bmps.get(&19), Some(&(1, 1, vec![10, 20, 30, 255])));
-    }
 
     #[test]
     fn anchor_clamping_and_content_frac() {
@@ -2202,70 +1510,19 @@ mod tests {
     }
 
     #[test]
-    fn live_tor_archives_decode_all_five_frame_bitmaps() {
-        let root = std::path::Path::new(
-            "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
-        );
-        if !root.exists() {
-            return;
+    fn every_frame_keeps_its_bar_clear_of_the_inside() {
+        use crate::flash::docks::insets;
+        use crate::flash::game_windows::{ESCAPE_ID, VENDOR_ID};
+        for (chrome, id) in [
+            (RustFrameChrome::DockedPanel, "openhero_wardrobe"),
+            (RustFrameChrome::Dialog, ESCAPE_ID),
+            (RustFrameChrome::Standard, VENDOR_ID),
+        ] {
+            let look = chrome.look();
+            let top = insets(id)[1];
+            assert!(look.drag <= top, "{chrome:?}: the inside lies under the bar");
+            assert!(look.title.y + look.title_size <= top + 4.0, "{chrome:?}");
         }
-        let install = tor_vfs::Install::open(root).expect("open SWTOR install");
-
-        let containers = extract_gfx_regions_from_install(
-            &install,
-            CONTAINERS_GFX,
-            &[BITMAP_WINDOW_BG, BITMAP_HEADER_STRIP],
-        )
-        .expect("decode containers bitmaps");
-        let (w19, h19, rgba19) = containers.get(&BITMAP_WINDOW_BG).expect("bitmap 19");
-        assert_eq!((*w19, *h19), (634, 727));
-        assert!(rgba19.chunks_exact(4).any(|p| p[3] > 0));
-        let (w186, h186, rgba186) = containers.get(&BITMAP_HEADER_STRIP).expect("bitmap 186");
-        assert_eq!((*w186, *h186), (161, 50));
-        assert!(rgba186.chunks_exact(4).any(|p| p[3] > 0));
-
-        let buttons = extract_gfx_regions_from_install(
-            &install,
-            BUTTONS_GFX,
-            &[BITMAP_BTN_FRAME, BITMAP_BTN_HIGHLIGHT],
-        )
-        .expect("decode buttons bitmaps");
-        let (w28, h28, rgba28) = buttons.get(&BITMAP_BTN_FRAME).expect("bitmap 28");
-        assert_eq!((*w28, *h28), (29, 29));
-        assert!(rgba28.chunks_exact(4).any(|p| p[3] > 0));
-        let (w18, h18, rgba18) = buttons.get(&BITMAP_BTN_HIGHLIGHT).expect("bitmap 18");
-        assert_eq!((*w18, *h18), (20, 22));
-        assert!(rgba18.chunks_exact(4).any(|p| p[3] > 0));
-
-        let icons = extract_gfx_regions_from_install(&install, ICONS_GFX, &[BITMAP_BTN_ICON_X])
-            .expect("decode icons bitmaps");
-        let (w89, h89, rgba89) = icons.get(&BITMAP_BTN_ICON_X).expect("bitmap 89");
-        assert_eq!((*w89, *h89), (26, 26));
-        assert!(rgba89.chunks_exact(4).any(|p| p[3] > 0));
-    }
-
-    #[test]
-    fn compact_window_bg_9slice_preserves_corners_and_compacts_center() {
-        let (w, h) = (634u32, 727u32);
-        let mut src = vec![0u8; (w * h * 4) as usize];
-        // Tag top-left (0, 0), top-right (633, 0), bottom-left (0, 726), bottom-right (633, 726).
-        src[0..4].copy_from_slice(&[1, 2, 3, 255]);
-        let tr = ((633) * 4) as usize;
-        src[tr..tr + 4].copy_from_slice(&[4, 5, 6, 255]);
-        let bl = (726 * w * 4) as usize;
-        src[bl..bl + 4].copy_from_slice(&[7, 8, 9, 255]);
-        let br = ((726 * w + 633) * 4) as usize;
-        src[br..br + 4].copy_from_slice(&[10, 11, 12, 255]);
-
-        let (cw, ch, dst) = compact_window_bg_9slice(w, h, &src);
-        assert_eq!((cw, ch), (240, 447));
-        assert_eq!(&dst[0..4], &[1, 2, 3, 255]);
-        let d_tr = (239 * 4) as usize;
-        assert_eq!(&dst[d_tr..d_tr + 4], &[4, 5, 6, 255]);
-        let d_bl = (446 * 240 * 4) as usize;
-        assert_eq!(&dst[d_bl..d_bl + 4], &[7, 8, 9, 255]);
-        let d_br = ((446 * 240 + 239) * 4) as usize;
-        assert_eq!(&dst[d_br..d_br + 4], &[10, 11, 12, 255]);
     }
 
     #[test]

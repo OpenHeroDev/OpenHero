@@ -1149,7 +1149,6 @@ impl Plugin for StandaloneFramePlugin {
             .init_resource::<render::GameUiFontBold>()
             .init_resource::<FontLibrarySwf>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .add_systems(Startup, render::load_game_ui_font)
             .add_systems(Update, window_frame::sync_rust_window_frames);
     }
@@ -1248,7 +1247,6 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<custom_menus::CustomMenusState>()
             .init_resource::<size_bar::SizeBars>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
             .init_resource::<unit_frames::layout::FrameLayout>()

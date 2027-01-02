@@ -527,7 +527,10 @@ const WINDOW: Art = Art {
     path: "background",
     area: [0.0, 0.0, 634.0, 727.0],
     body: [0.0, 0.0, 634.0, 727.0],
-    insets: [44.0, 314.0, 466.0, 167.0],
+    // The right inset is chosen. The clip's own grid keeps 466 pixels there, but
+    // most of them are an even band that can stretch. With the grid's number a
+    // window narrower than 510 pixels would have pressed corners.
+    insets: [44.0, 314.0, 180.0, 167.0],
     states: States::Still("dongle_none"),
     group: Group::Frames,
     ..BASE
