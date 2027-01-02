@@ -172,6 +172,21 @@ impl Quality {
         Self::Moddable,
     ];
 
+    /// The quality that the game's number stands for. The sixth one is that of
+    /// items whose parts can be changed. An item without a quality counts as an
+    /// ordinary one.
+    pub(crate) fn from_number(number: u32) -> Self {
+        match number {
+            1 => Self::Cheap,
+            3 => Self::Premium,
+            4 => Self::Prototype,
+            5 => Self::Artifact,
+            6 => Self::Moddable,
+            7.. => Self::Legendary,
+            _ => Self::Standard,
+        }
+    }
+
     /// The name that the movies use.
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -1236,6 +1251,12 @@ pub(crate) const DISABLED_ROW: Color = rgb(0x224D6F);
 const TEXT_BUTTON: Color = rgb(0xB5E3F0);
 /// The text of dropdowns, and the same while one is pressed or disabled.
 const TEXT_DROPDOWN: Color = rgb(0xAEF1FC);
+/// On the bright picture of a large button that is selected.
+const TEXT_BUTTON_LIT: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
+const TEXT_TAB_SUB: Color = Color::srgba(1.0, 1.0, 1.0, 0.8);
+const TEXT_TAB_SUB_DISABLED: Color = Color::srgba(0.6, 0.6, 0.6, 0.8);
+const TEXT_TAB_OVER: Color = rgb(0x6DD1FF);
+const TEXT_TAB_DISABLED: Color = Color::srgba(0.129, 0.741, 0.875, 0.3);
 const TEXT_DROPDOWN_DOWN: Color = rgb(0x2D5263);
 
 /// The sizes of texts, in design pixels.
@@ -1281,18 +1302,32 @@ pub(crate) fn label_colour(part: Option<Part>, face: Face, dressed: bool) -> Col
                 TEXT_DROPDOWN
             }
         }
+        // The selected small tab is nearly black, so its letters stay light.
+        Some(Part::TabSub) if face.disabled => TEXT_TAB_SUB_DISABLED,
+        Some(Part::TabSub) => TEXT_TAB_SUB,
+        Some(Part::TabTop | Part::TabVendor | Part::TabBottom | Part::ButtonGreen) if dark => {
+            Color::BLACK
+        }
+        Some(Part::ButtonNotchedBig) if dark => TEXT_BUTTON_LIT,
+        Some(Part::TabTop | Part::TabVendor) => {
+            if face.disabled {
+                TEXT_TAB_DISABLED
+            } else if face.pointer == PointerState::Over {
+                if part == Some(Part::TabTop) {
+                    TEXT_DROPDOWN
+                } else {
+                    TEXT_TAB_OVER
+                }
+            } else {
+                TITLE_BLUE
+            }
+        }
         _ if face.disabled => DISABLED,
-        Some(
-            Part::TabTop | Part::TabSub | Part::TabVendor | Part::TabBottom | Part::ButtonGreen,
-        ) if dark => Color::BLACK,
         Some(
             Part::ButtonNotched
             | Part::ButtonNotchedBig
             | Part::ButtonGold
-            | Part::ButtonGreen
-            | Part::TabTop
-            | Part::TabSub
-            | Part::TabVendor,
+            | Part::ButtonGreen,
         ) => TEXT_BUTTON,
         _ => TEXT,
     }
