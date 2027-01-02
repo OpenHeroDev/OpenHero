@@ -395,6 +395,14 @@ Faces, shields, melee swings, interface presets and landing sounds were added la
 - **Landing sounds of bodies and of parts cut off them** always use SWTOR's sound of a body on stone, because OpenHero does not know what a floor is made of. The speed of 1.2 metres per second from which a fall is heard, the pause of 0.3 seconds between sounds and the loudness of small parts were chosen. Weapons that fall out of a hand make no new sound.
 - **Interface presets for each combat style** share the sizes of windows and the setup of the menu bar. Changes to a layout that were never saved are lost when the style changes to another preset.
 
+- **One Shot per Click** was not seen in the game yet.
+  - Each shot plays the part of the burst's animation around one of its shots. An animation can have fewer shots than the attack has hits. It then starts again with its first shot.
+  - An animation that has no note for a shot plays as a whole each time.
+  - With two pistols, the shot of the other hand has no bolt if the animation gives it a note of its own.
+  - At a very low frame rate the next shot can begin before the last one has left, and that bolt is missing.
+  - The kick of the camera and the spread of the crosshair come with every shot, so they are stronger than in a burst.
+  - The time of the animation before a shot (0.08 seconds), the time after it (0.35 seconds) and the fades were chosen.
+
 ### Requests made after the second test
 
 - The corrected glow of the lightsaber smear was not seen in the game. The marks on bodies and walls that blend with the picture, the target ring and the mission markers still write their opacity as the amount of bloom.

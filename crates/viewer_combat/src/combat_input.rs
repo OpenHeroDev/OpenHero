@@ -3308,11 +3308,17 @@ fn guarding(g: &Game, f: &Frame) -> bool {
     action_camera(g) && g.world.rules.block && !ranged_basic(g) && f.held.contains(&Action::Block)
 }
 
-/// The basic attack, when each press of the attack button lands one of its
-/// swings and holding the button lands them all.
+/// The basic attack, when each press of the attack button makes one of its
+/// swings or fires one of its shots, and holding the button makes them all.
+/// Melee and ranged characters have an option each.
 fn one_swing_per_press(g: &Game) -> Option<play::AbilityId> {
-    (action_camera(g) && g.menu.gameplay.action_one_swing_per_press && !ranged_basic(g))
-        .then_some(g.basic)
+    let play = &g.menu.gameplay;
+    let on = if ranged_basic(g) {
+        play.action_one_shot_per_press
+    } else {
+        play.action_one_swing_per_press
+    };
+    (action_camera(g) && on).then_some(g.basic)
 }
 
 /// The basic attack and the way the movement keys or the stick send its next
@@ -4455,7 +4461,11 @@ fn player_shots(w: &World, before: Option<swtor_prep::combat::Activating>) -> Ve
         .events
         .iter()
         .filter_map(|e| match e {
-            Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+            Event::Used { by, ability, .. } | Event::Shot { by, ability, .. }
+                if *by == PLAYER =>
+            {
+                Some(*ability)
+            }
             _ => None,
         })
         // A cast or a channel that only began has not gone off yet.
@@ -5495,7 +5505,9 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
         return;
     };
     let used = g.world.events.iter().rev().find_map(|e| match e {
-        Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+        Event::Used { by, ability, .. } | Event::Shot { by, ability, .. } if *by == PLAYER => {
+            Some(*ability)
+        }
         _ => None,
     });
     let Some(def) = used.and_then(|a| g.world.ability(a)) else {
@@ -7027,9 +7039,10 @@ pub fn step(
     }
     // A button press this tick goes first; the held attack waits for the next GCD.
     let pressed_use = intents.iter().any(|(_, i)| matches!(i, Intent::Use { .. }));
-    // An attack that has swings left lands the next one for a press, or all of
-    // them while the button is held.
-    let one_swing = one_swing_per_press(g);
+    // An attack that has swings or shots left makes the next one for a press, or
+    // all of them while the button is held. An attack from the quickbar, the
+    // rotation or Autoplay is made whole, because nobody clicks for the rest.
+    let one_swing = one_swing_per_press(g).filter(|_| !pressed_use);
     if let Some(u) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         u.one_swing_at_a_time = one_swing;
     }
@@ -7037,16 +7050,21 @@ pub fn step(
     // starts the attack of this tick.
     let mut swing_asked = Asked::Press;
     let mut from_hold = false;
+    // Each shot goes where the player aims now. A shot that cannot be fired there
+    // goes on waiting, and so does the click that asked for it.
+    let next_shot = ranged_basic(g).then(|| swing_aim(g, basic));
     if !g.world.has_waiting_swings(PLAYER) {
         g.repeat.drop_swings();
     } else if g.world.next_swing_ready(PLAYER)
         && !pressed_use
         && !defeated
         && !g.ability_wheel.open
+        && next_shot.is_none_or(|aim| g.world.can_fire_next_shot(PLAYER, aim))
         && let Some(asked) = g.repeat.take_swing()
     {
         swing_asked = asked;
-        intents.push((PLAYER, Intent::NextSwing));
+        let next = next_shot.map_or(Intent::NextSwing, |aim| Intent::NextShot { aim });
+        intents.push((PLAYER, next));
     }
     if pressed_use || defeated || one_swing.is_none() {
         g.repeat.forget_click();
@@ -7101,7 +7119,10 @@ pub fn step(
     let attacks = intents.iter().any(|(_, i)| {
         matches!(
             i,
-            Intent::Use { .. } | Intent::LightAttack { .. } | Intent::HeavyAttack { .. }
+            Intent::Use { .. }
+                | Intent::LightAttack { .. }
+                | Intent::HeavyAttack { .. }
+                | Intent::NextShot { .. }
         )
     });
     // An attack along the crosshair turns the character that way too.
@@ -7119,6 +7140,9 @@ pub fn step(
             aim: Aim::Facing(way),
             ..
         } if attacks_freely(g, ability) => Some((ability, way)),
+        Intent::NextShot {
+            aim: Aim::Facing(way),
+        } if attacks_freely(g, basic) => Some((basic, way)),
         _ => None,
     });
     if along.is_some() {
@@ -7141,6 +7165,9 @@ pub fn step(
                 ability,
                 aim: aim @ Aim::Target(_),
             } => faced_by(g, ability, aim),
+            Intent::NextShot {
+                aim: aim @ Aim::Target(_),
+            } => faced_by(g, basic, aim),
             Intent::Use {
                 ability,
                 aim: Aim::None,
@@ -7268,7 +7295,13 @@ pub fn step(
                 ability,
                 ..
             } => {
-                let waits = one_swing.is_some_and(|basic| basic == ability && !charged);
+                let split = one_swing.is_some_and(|basic| basic == ability && !charged);
+                // A gun plays one shot of its clip at a time. An attack that the
+                // simulation did not split plays its clip whole.
+                let shoots = ranged_attack(&g.world, ability);
+                let shot = split && shoots && g.world.has_waiting_swings(PLAYER);
+                driven::play_player_shot(shot.then_some((ability, 0)));
+                let waits = split && !ranged_basic(g);
                 let blows = g
                     .world
                     .ability(ability)
@@ -7282,6 +7315,11 @@ pub fn step(
                 by: PLAYER,
                 ability,
             } => driven::allow_player_swing(ability, swing_asked),
+            Event::Shot {
+                by: PLAYER,
+                ability,
+                number,
+            } => driven::play_player_shot(Some((ability, number))),
             _ => {}
         }
     }
@@ -7623,7 +7661,7 @@ pub fn step(
     // player had before is not touched by it.
     let along = along.map(|(ability, ahead)| (ability, struck_along(&g.world, ability, ahead)));
     let attacked = |e: &Event| match *e {
-        Event::Used { by, ability, .. } if by == PLAYER => {
+        Event::Used { by, ability, .. } | Event::Shot { by, ability, .. } if by == PLAYER => {
             g.world.ability(ability).is_some_and(|d| harms(&g.world, d))
         }
         _ => false,
@@ -7887,6 +7925,21 @@ pub fn step(
                     struck
                 } else {
                     g.world.unit(by).and_then(|u| u.target)
+                };
+                Some((by, target, ability, false, None))
+            }
+            // Each later shot of a split attack starts the attack's scripts
+            // again, as a use does.
+            Event::Shot { by, ability, .. } => {
+                let aimed_at = intents.iter().find_map(|(who, i)| match *i {
+                    Intent::NextShot {
+                        aim: Aim::Target(t),
+                    } if *who == by => Some(t),
+                    _ => None,
+                });
+                let target = match along.filter(|(a, _)| by == PLAYER && *a == ability) {
+                    Some((_, struck)) => struck,
+                    None => aimed_at.or_else(|| g.world.unit(by).and_then(|u| u.target)),
                 };
                 Some((by, target, ability, false, None))
             }
@@ -8323,6 +8376,11 @@ pub fn step(
             Event::Swing { by, ability } => {
                 format!("#{} next swing of {}", by.0, name_of(ability))
             }
+            Event::Shot {
+                by,
+                ability,
+                number,
+            } => format!("#{} shot {} of {}", by.0, number + 1, name_of(ability)),
             Event::HeavyImpact {
                 by,
                 on,
@@ -11000,14 +11058,38 @@ mod action_control_tests {
             assert!(asks(&mut g, &click).is_empty());
             assert_eq!(g.repeat.is_held(), one_by_one);
         }
+    }
+
+    #[test]
+    fn a_click_fires_one_shot_only_with_its_own_option() {
         let mut g = game(GUN);
-        g.basic = GUN;
-        g.menu.gameplay.action_one_swing_per_press = true;
-        assert_eq!(
-            one_swing_per_press(&g),
-            None,
-            "a ranged attack is one burst"
-        );
+        assert!(g.menu.gameplay.action_one_swing_per_press);
+        assert_eq!(one_swing_per_press(&g), None, "that option is for melee");
+        g.menu.gameplay.action_one_shot_per_press = true;
+        assert_eq!(one_swing_per_press(&g), Some(GUN));
+        let gun = g.world.abilities.iter_mut().find(|d| d.id == GUN).unwrap();
+        gun.follow_ups = vec![100, 100];
+        me(&mut g).one_swing_at_a_time = Some(GUN);
+        let aim = Aim::Target(FOE);
+        g.world
+            .step(&[(PLAYER, Intent::LightAttack { ability: GUN, aim })]);
+        assert!(g.world.has_waiting_swings(PLAYER));
+        assert_eq!(player_shots(&g.world, None), [GUN]);
+        // The next click asks for a shot and does not charge.
+        let click = frame(&[Action::Attack], &[], &[Action::Attack]);
+        assert!(asks(&mut g, &click).is_empty());
+        assert!(g.repeat.is_held() && !g.attack_charge.is_pressed());
+        while !g.world.can_fire_next_shot(PLAYER, aim) {
+            assert!(g.world.has_waiting_swings(PLAYER));
+            g.world.step(&[]);
+        }
+        g.world.step(&[(PLAYER, Intent::NextShot { aim })]);
+        assert_eq!(player_shots(&g.world, None), [GUN], "each shot kicks");
+        // A melee attack still follows the melee option.
+        g.basic = BLADE;
+        assert_eq!(one_swing_per_press(&g), Some(BLADE));
+        g.rig.mode = Mode::Classic;
+        assert_eq!(one_swing_per_press(&g), None);
     }
 
     #[test]

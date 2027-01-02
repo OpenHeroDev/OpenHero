@@ -306,6 +306,12 @@ impl BoltHits {
                 let charged = held.is_some_and(|since| now >= since + CHARGED);
                 self.basics.push_back((now, charged));
             }
+            // A charged attack fires all its shots at once, so one that is asked
+            // for by itself was not charged.
+            if matches!(*e, Event::Shot { by, ability, .. } if by == viewer::PLAYER && ability == basic)
+            {
+                self.basics.push_back((now, false));
+            }
         }
     }
 
@@ -856,6 +862,16 @@ mod tests {
         // A light attack follows, and then a charge that was let go early.
         bolts.note_charge(&[used(me)], 3_100, SHOT, None);
         assert!(bolts.charged(2_600) && !bolts.charged(3_200));
+        // A shot that was asked for by itself is never a charged one.
+        let mut split = BoltHits::default();
+        split.note_charge(&[], 1_000, SHOT, Some(1_000));
+        let shot = Event::Shot {
+            by: me,
+            ability: SHOT,
+            number: 1,
+        };
+        split.note_charge(&[shot], 2_150, SHOT, None);
+        assert!(!split.charged(2_150));
         bolts.note_charge(&[], 3_500, SHOT, Some(3_500));
         bolts.note_charge(&[used(me)], 3_900, SHOT, None);
         assert!(!bolts.charged(3_900));

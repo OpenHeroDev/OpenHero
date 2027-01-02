@@ -118,12 +118,16 @@ pub enum Row {
     ActionDirectionalSwings,
     /// Whether one press of Attack makes one swing of a melee attack.
     ActionOneSwingPerPress,
+    /// Whether one press of Attack fires one shot of a ranged attack.
+    ActionOneShotPerPress,
     /// Whether a melee swing hurts every enemy it touches.
     ActionBladeSweep,
     /// Action bar layout (`Full SWTOR Bars` or `ESO Dual 5+1 Bars`).
     ActionBarStyle,
     /// Action Mode center reticle opacity (`10%` to `100%`).
     ActionReticleOpacity,
+    /// Whether the action camera shows the crosshair out of combat too.
+    ActionCrosshairAlways,
     /// Whether the action camera shows the Interact key over what it would use.
     ActionInteractPrompt,
     /// Whether the Interact key also takes cover in the action camera.
@@ -198,10 +202,12 @@ pub const ROWS: &[Row] = &[
     Row::QuickCastGround,
     Row::ActionDoubleTapDodge,
     Row::ActionOneSwingPerPress,
+    Row::ActionOneShotPerPress,
     Row::ActionDirectionalSwings,
     Row::ActionBladeSweep,
     Row::ActionBarStyle,
     Row::ActionReticleOpacity,
+    Row::ActionCrosshairAlways,
     Row::ActionInteractPrompt,
     Row::ActionInteractCovers,
     Row::ActionMinimalHud,
@@ -1459,6 +1465,9 @@ pub struct Gameplay {
     /// When true, one press of Attack makes one swing of a melee character's
     /// basic attack, and holding Attack makes all of them.
     pub action_one_swing_per_press: bool,
+    /// When true, one press of Attack fires one shot of a ranged character's
+    /// basic attack, and holding Attack keeps firing.
+    pub action_one_shot_per_press: bool,
     /// When true, the movement keys held as a melee swing starts choose which
     /// way it goes.
     pub action_directional_swings: bool,
@@ -1469,6 +1478,8 @@ pub struct Gameplay {
     pub action_bar_style: ActionBarStyle,
     /// Action Mode center reticle opacity (`0.1` to `1.0`).
     pub action_reticle_opacity: f32,
+    /// When true, the action camera shows the crosshair out of combat too.
+    pub action_crosshair_always: bool,
     /// When true, the action camera shows the Interact key over what it would use.
     pub action_interact_prompt: bool,
     /// When true, the Interact key also takes cover in the action camera.
@@ -1568,11 +1579,13 @@ impl Default for Gameplay {
             flytext: true,
             flytext_scale: 1.0,
             action_double_tap_dodge: true,
-            action_one_swing_per_press: false,
+            action_one_swing_per_press: true,
+            action_one_shot_per_press: false,
             action_directional_swings: false,
             action_blade_sweep: false,
             action_bar_style: ActionBarStyle::FullSwtor,
             action_reticle_opacity: 0.9,
+            action_crosshair_always: false,
             action_interact_prompt: true,
             action_interact_covers: false,
             action_minimal_hud: false,
@@ -1998,7 +2011,7 @@ impl Gameplay {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_one_swing_per_press {}\naction_directional_swings {}\naction_blade_sweep {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_one_swing_per_press {}\naction_one_shot_per_press {}\naction_directional_swings {}\naction_blade_sweep {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_crosshair_always {}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -2031,10 +2044,12 @@ impl Gameplay {
             self.quick_cast_ground.key(),
             u8::from(self.action_double_tap_dodge),
             u8::from(self.action_one_swing_per_press),
+            u8::from(self.action_one_shot_per_press),
             u8::from(self.action_directional_swings),
             u8::from(self.action_blade_sweep),
             self.action_bar_style.key(),
             self.action_reticle_opacity.clamp(0.1, 1.0),
+            u8::from(self.action_crosshair_always),
             u8::from(self.action_interact_prompt),
             u8::from(self.action_minimal_hud),
             u8::from(self.action_top_compass),
@@ -2257,6 +2272,12 @@ impl Gameplay {
                 }
                 "action_one_swing_per_press" => {
                     out.action_one_swing_per_press = value == "1" || value == "true";
+                }
+                "action_one_shot_per_press" => {
+                    out.action_one_shot_per_press = value == "1" || value == "true";
+                }
+                "action_crosshair_always" => {
+                    out.action_crosshair_always = value == "1" || value == "true";
                 }
                 // An option of older versions. It made Light and heavy attacks do
                 // nothing.
@@ -3186,6 +3207,26 @@ impl Menu {
                         }
                         .into();
                     }
+                    Row::ActionOneShotPerPress => {
+                        self.gameplay.action_one_shot_per_press =
+                            !self.gameplay.action_one_shot_per_press;
+                        self.note = if self.gameplay.action_one_shot_per_press {
+                            "Each click fires one shot. Hold the button to keep firing."
+                        } else {
+                            "Each click fires every shot of a ranged attack."
+                        }
+                        .into();
+                    }
+                    Row::ActionCrosshairAlways => {
+                        self.gameplay.action_crosshair_always =
+                            !self.gameplay.action_crosshair_always;
+                        self.note = if self.gameplay.action_crosshair_always {
+                            "The crosshair also shows outside of combat."
+                        } else {
+                            "The crosshair shows only in combat."
+                        }
+                        .into();
+                    }
                     Row::ActionBarStyle => {
                         self.gameplay.action_bar_style = self.gameplay.action_bar_style.toggle();
                         self.note = format!(
@@ -3293,6 +3334,8 @@ impl Menu {
                 | Row::QuickCastGround
                 | Row::ActionDoubleTapDodge
                 | Row::ActionOneSwingPerPress
+                | Row::ActionOneShotPerPress
+                | Row::ActionCrosshairAlways
                 | Row::ActionDirectionalSwings
                 | Row::ActionBladeSweep
                 | Row::ActionBarStyle
@@ -3584,6 +3627,14 @@ impl Menu {
             Row::ActionOneSwingPerPress => (
                 "One melee swing per click".into(),
                 on_off(self.gameplay.action_one_swing_per_press).into(),
+            ),
+            Row::ActionOneShotPerPress => (
+                "One shot per click".into(),
+                on_off(self.gameplay.action_one_shot_per_press).into(),
+            ),
+            Row::ActionCrosshairAlways => (
+                "Always show the crosshair".into(),
+                on_off(self.gameplay.action_crosshair_always).into(),
             ),
             Row::ActionBarStyle => (
                 "Action bar style".into(),
@@ -4560,11 +4611,13 @@ mod tests {
             flytext: false,
             flytext_scale: 1.35,
             action_double_tap_dodge: false,
-            action_one_swing_per_press: true,
+            action_one_swing_per_press: false,
+            action_one_shot_per_press: true,
             action_directional_swings: true,
             action_blade_sweep: true,
             action_bar_style: ActionBarStyle::EsoDual5Plus1,
             action_reticle_opacity: 0.6,
+            action_crosshair_always: true,
             action_interact_prompt: false,
             action_interact_covers: true,
             action_minimal_hud: true,
@@ -4602,6 +4655,36 @@ mod tests {
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::FullSwtor);
         m.nav(Nav::Select, &mut p);
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::EsoDual5Plus1);
+    }
+
+    #[test]
+    fn one_swing_per_click_starts_on_and_a_saved_choice_stays() {
+        let new = Gameplay::default();
+        assert!(new.action_one_swing_per_press);
+        assert!(!new.action_one_shot_per_press && !new.action_crosshair_always);
+        // A file that has the option off keeps it off.
+        let off = "action_one_swing_per_press 0\n";
+        assert!(!Gameplay::from_text(off).action_one_swing_per_press);
+        assert!(!Gameplay::load(Some(off), true).action_one_swing_per_press);
+        // A file from before the option gets the new default.
+        assert!(Gameplay::from_text("action_dodge 1\n").action_one_swing_per_press);
+
+        let mut p = profiles();
+        let mut m = Menu {
+            open: true,
+            ..Default::default()
+        };
+        for row in [
+            Row::ActionOneSwingPerPress,
+            Row::ActionOneShotPerPress,
+            Row::ActionCrosshairAlways,
+        ] {
+            m.cursor = ROWS.iter().position(|r| *r == row).unwrap();
+            m.nav(Nav::Select, &mut p);
+        }
+        assert!(!m.gameplay.action_one_swing_per_press);
+        assert!(m.gameplay.action_one_shot_per_press);
+        assert!(m.gameplay.action_crosshair_always);
     }
 
     /// The settings with the rules of `preset`.

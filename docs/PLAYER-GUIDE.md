@@ -150,7 +150,8 @@ for abilities 1 to 6 use the bar that is active, and the one-button rotation use
 slot 6 of that bar. The Bar Swap control changes to the other bar. It does nothing
 while slots 7 to 12 are empty.
 
-The crosshair shows only in combat. While you are stealthed, an eye takes its
+The crosshair shows only in combat. Turn on Always Show Crosshair in Preferences to
+see it outside of combat too. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
 marker on the ground shows the cover spot in the middle of your view. A small
 yellow key over the spot names your cover key, and pressing it takes that spot.
@@ -195,7 +196,11 @@ sprinting cost nothing, but you have to wait before you can do them again.
   staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
 - **One Melee Swing per Click:** a melee character's basic attack makes one swing
   for each click, and that swing deals its own share of the damage. Hold the button
-  to make all the swings. An early click counts for the next attack. It is off at
+  to make all the swings. An early click counts for the next attack. It is on at
+  first.
+- **One Shot per Click:** a ranged character's basic attack fires one shot for each
+  click, and that shot deals its own share of the damage. Hold the button to keep
+  firing. Each shot goes where your crosshair points at that moment. It is off at
   first.
 - **Directional Melee Swings:** the movement keys choose which way a lightsaber
   swings in the basic attack, as in Jedi Academy. The blade travels towards the keys
