@@ -50,6 +50,10 @@ const Z: i32 = 40;
 /// The panel's width, and the most height it needs, on a stage that is 1080
 /// pixels high with the HUD at 100%.
 const DESIGN: Vec2 = Vec2::new(940.0, 790.0);
+/// From the edge of a card to the strip with its name, and from there to what is
+/// in the strip.
+const CARD_SIDE: f32 = 4.0;
+const TITLE_SIDE: f32 = 8.0;
 
 /// How long character select has to be ready before the window opens, in
 /// seconds. The movie draws its list in that time.
@@ -629,12 +633,13 @@ impl Sheet {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 row_gap: self.px(10.0),
-                // The title stands in the bar of the frame.
+                // The title stands in the bar of the frame. Inside of the
+                // frame's rim, the margin is 10 on every side.
                 padding: UiRect {
                     left: self.px(20.0),
-                    top: self.px(48.0),
-                    right: self.px(20.0),
-                    bottom: self.px(24.0),
+                    top: self.px(49.0),
+                    right: self.px(19.0),
+                    bottom: self.px(22.5),
                 },
                 ..default()
             };
@@ -677,7 +682,9 @@ impl Sheet {
                 let part = Part::Style(style);
                 self.card(cards, part, |card| {
                     self.title(card, part, style.name());
-                    card.spawn(self.text(about_style(style), SIZE_ABOUT, TEXT));
+                    card.spawn(self.about()).with_children(|about| {
+                        about.spawn(self.text(about_style(style), SIZE_ABOUT, TEXT));
+                    });
                 });
             }
         });
@@ -722,7 +729,7 @@ impl Sheet {
             min_width: Val::Px(0.0),
             flex_direction: FlexDirection::Column,
             row_gap: self.px(6.0),
-            padding: UiRect::axes(self.px(10.0), self.px(8.0)),
+            padding: UiRect::axes(self.px(CARD_SIDE), self.px(8.0)),
             ..default()
         };
         let frame = retail::Part::ContentFrame;
@@ -740,7 +747,7 @@ impl Sheet {
         let node = Node {
             width: Val::Percent(100.0),
             height: self.px(30.0),
-            padding: UiRect::horizontal(self.px(8.0)),
+            padding: UiRect::horizontal(self.px(TITLE_SIDE)),
             column_gap: self.px(8.0),
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
@@ -788,15 +795,26 @@ impl Sheet {
         });
     }
 
+    /// What stands under a card's name. It begins where the radio button does.
+    fn about(&self) -> Node {
+        Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::horizontal(self.px(TITLE_SIDE)),
+            ..default()
+        }
+    }
+
     fn look(&self, cards: &mut ChildSpawnerCommands, choice: Choice, name: &str, about: &str) {
         let part = Part::Look(choice);
         self.card(cards, part, |card| {
             self.title(card, part, name);
-            card.spawn(self.text(about, SIZE_ABOUT, TEXT));
+            card.spawn(self.about()).with_children(|card| {
+                card.spawn(self.text(about, SIZE_ABOUT, TEXT));
+            });
             card.spawn(Node {
-                flex_direction: FlexDirection::Column,
                 row_gap: self.px(3.0),
-                ..default()
+                ..self.about()
             })
             .with_children(|list| {
                 for (effect, in_retail) in EFFECTS {

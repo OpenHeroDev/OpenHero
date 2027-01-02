@@ -774,10 +774,11 @@ pub(super) fn update(
         let Ok((mut node, mut shown, mut z)) = nodes.roots.get_mut(root) else {
             continue;
         };
-        let Some([left, top, right, bottom]) = place else {
+        let Some(place) = place else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
         };
+        let [left, top, right, bottom] = layout::inside(win, place, stage);
         let part = |n: f32| Val::Percent(n * 100.0);
         let want = Node {
             left: part(left),
@@ -791,7 +792,7 @@ pub(super) fn update(
         z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(win.id())));
         let inside = logical * Vec2::new(right - left, bottom - top);
         let scale = (inside / layout::design(win)).min_element().max(0.2);
-        scales.insert(win, scale);
+        scales.insert(win, super::window_frame::steady(scale));
     }
 
     // --- What the player does ---

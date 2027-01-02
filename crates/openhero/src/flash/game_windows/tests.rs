@@ -325,27 +325,67 @@ fn every_page_draws_inside_its_window() {
 }
 
 #[test]
-fn a_vendors_rows_lie_in_their_frame_and_apart_from_the_bar() {
+fn a_vendors_page_fills_the_frame_evenly() {
+    const PADDING: f32 = 8.0;
     let (x, y, w, h) = layout::VENDOR_FRAME;
     let frame = Rect::new(x, y, x + w, y + h);
+    let inner = frame.inflate(-PADDING);
+    let bar = layout::SCROLL_BAR.0.natural_size().x;
+    assert_eq!(layout::VENDOR_SCROLL + bar, inner.max.x);
     for back in [false, true] {
         let (slot, panel) = layout::vendor_row(back);
         let slot = Vec2::new(slot, slot + 50.0);
         let panel = Vec2::new(panel, panel + layout::VENDOR_PANEL.x);
         assert!(slot.y <= panel.x || panel.y <= slot.x, "{slot} {panel}");
-        for at in [slot, panel] {
-            assert!(frame.min.x <= at.x && at.y <= frame.max.x, "{at}");
-        }
+        // The row begins at the padding and ends that far before the bar.
+        assert_eq!(slot.x.min(panel.x), inner.min.x);
+        assert_eq!(slot.y.max(panel.y), layout::VENDOR_SCROLL - PADDING);
     }
-    let end = layout::VENDOR_TOP + layout::VENDOR_PITCH * layout::VENDOR_ROWS as f32;
-    assert!(frame.min.y <= layout::VENDOR_TOP && end <= frame.max.y);
-    assert!(frame.max.x <= layout::VENDOR_SCROLL);
-    assert!(layout::VENDOR_PANEL.y <= layout::VENDOR_PITCH);
-    // The pulldowns are between the tabs and the frame.
-    let (_, tab, _, tall) = layout::VENDOR_TAB;
-    let pulldowns = layout::SALE_PULLDOWNS.iter();
-    for (_, at, _) in pulldowns.chain(&layout::OTHER_PULLDOWNS) {
-        assert!(tab + tall <= *at && at + layout::PULLDOWN <= frame.min.y);
+    // The pulldowns fill the line over the rows.
+    for line in [&layout::SALE_PULLDOWNS[..], &layout::OTHER_PULLDOWNS[..]] {
+        let (first, last) = (line[0], line[line.len() - 1]);
+        assert_eq!((first.0, last.0 + last.2), (inner.min.x, inner.max.x));
+        assert!(line.iter().all(|place| place.1 == inner.min.y));
+    }
+    let top = layout::VENDOR_TOP + 3.0;
+    assert_eq!(top, inner.min.y + layout::PULLDOWN + PADDING);
+    let rows = layout::VENDOR_PITCH * (layout::VENDOR_ROWS - 1) as f32;
+    assert_eq!(top + rows + layout::VENDOR_PANEL.y, inner.max.y);
+}
+
+#[test]
+fn a_vendors_tabs_stand_on_the_frame_and_the_margins_are_equal() {
+    const MARGIN: f32 = 10.0;
+    let design = layout::design(Win::Vendor);
+    let (x, y, w, h) = layout::VENDOR_FRAME;
+    let (left, top, wide, tall) = layout::VENDOR_TAB;
+    assert_eq!(top + tall, y);
+    assert!(left >= x && left + 2.0 * layout::VENDOR_TAB_PITCH + wide <= x + w);
+    let (money, under, width, height) = layout::VENDOR_MONEY;
+    assert_eq!([x, top], [MARGIN; 2]);
+    assert_eq!([design.x - x - w, design.y - under - height], [MARGIN; 2]);
+    assert_eq!(money + width, x + w);
+    assert_eq!(layout::VENDOR_STRIP, y + h + MARGIN);
+}
+
+/// The room around the buttons is that of SWTOR's menu on every screen. The
+/// art of the frame keeps its size while the buttons grow.
+#[test]
+fn the_escape_menu_keeps_its_margins_on_a_large_screen() {
+    for stage in [Vec2::new(1920.0, 1080.0), Vec2::new(3840.0, 2160.0)] {
+        let (size, range) = layout::frame_size(Win::Escape, stage, 1.0.into());
+        let [left, top, right, bottom] = crate::flash::docks::insets(ESCAPE_ID);
+        let place = [
+            left / stage.x,
+            top / stage.y,
+            (size.x - right) / stage.x,
+            (size.y - bottom) / stage.y,
+        ];
+        let [x0, y0, x1, y1] = layout::inside(Win::Escape, place, stage);
+        let inside = Vec2::new(x1 - x0, y1 - y0) * stage;
+        let scale = (inside / layout::design(Win::Escape)).min_element();
+        // The frame has whole pixels.
+        assert!((scale - range.pixels()).abs() < 0.01, "{stage}: {scale}");
     }
 }
 

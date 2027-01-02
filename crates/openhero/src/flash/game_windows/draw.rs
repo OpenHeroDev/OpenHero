@@ -70,6 +70,8 @@ pub(super) fn spawn_root(commands: &mut Commands, win: Win) -> Entity {
             Node {
                 position_type: PositionType::Absolute,
                 overflow: Overflow::clip(),
+                // The edge of a panel's art is a little outside of the panel.
+                overflow_clip_margin: OverflowClipMargin::border_box().with_margin(3.0),
                 ..default()
             },
             GlobalZIndex(20),
@@ -422,10 +424,9 @@ impl View<'_> {
         let node = self.place(x, y, track.natural_size().x, h);
         let back = BackgroundColor(ui_theme::INPUT_BG);
         if len <= rows {
-            // SWTOR's Abilities window shows the empty track as well.
-            if win == Win::Abilities {
-                to.spawn((node, style.part(track), back));
-            }
+            // SWTOR's Abilities window shows the empty track as well. Without it,
+            // the margin at the right would be wider than the one at the left.
+            to.spawn((node, style.part(track), back));
             return;
         }
         let size = rows as f32 / len as f32;
@@ -522,6 +523,10 @@ impl View<'_> {
     fn ability_window(&self, to: &mut Parent) {
         const WIN: Win = Win::Abilities;
         let style = self.retail();
+        // SWTOR has a dark panel over the whole inside.
+        let Vec2 { x, y } = at::design(WIN);
+        let (frame, plain) = (retail::Part::ContentFrame, retail::Look::Normal);
+        widgets::panel(to, &style, self.place(0.0, 0.0, x, y), frame, plain);
         let typing = self.state.typing;
         let search = Part(WIN, Act::Search);
         let (x, y, w, h) = at::SEARCH;
@@ -574,7 +579,7 @@ impl View<'_> {
             } else {
                 1.0
             };
-            let icon = (x + 5.0, y + 3.5);
+            let icon = (x + at::ABILITY_ICON.x, y + at::ABILITY_ICON.y);
             self.icon(to, icon, &a.icon, None, slot.is_in_use, light, part);
             let white = Color::WHITE;
             if let Some(wait) = wait {
@@ -647,23 +652,26 @@ impl View<'_> {
             let y = at::VENDOR_TOP + at::VENDOR_PITCH * n as f32;
             self.vendor_row(to, y, self.rows.get(first + n), n == 0);
         }
-        let bar = (at::VENDOR_SCROLL, y + 1.0, h - 2.0);
+        let tall = at::VENDOR_PITCH * (at::VENDOR_ROWS - 1) as f32 + at::VENDOR_PANEL.y;
+        let bar = (at::VENDOR_SCROLL, at::VENDOR_TOP + 3.0, tall);
         self.scroll(to, WIN, bar, len, at::VENDOR_ROWS);
 
         let (y, tall) = (at::VENDOR_STRIP, at::MENU_BUTTON.y);
+        let (wide, end) = (at::VENDOR_BUTTON, x + w);
         let repair = self.vendor.can_repair && self.inventory.total_repair_cost() > 0;
         let part = |on: bool, act| Part(WIN, if on { act } else { Act::Block });
         let all = part(repair, Act::RepairAll);
-        self.button(to, (11.0, y, 112.0, tall), "Repair All", all, repair);
+        self.button(to, (x, y, wide, tall), "Repair All", all, repair);
         let guild = Part(WIN, Act::Missing("Guild Repair Funds"));
         let state = self.control(guild, false, true);
-        let node = self.place(135.0, y, 200.0, tall);
+        let node = self.place(x + wide + 12.0, y, 200.0, tall);
         let mut funds = widgets::checkbox(to, &style, node, "Guild Repair Funds", state);
         funds.insert(guild);
         reach(&mut funds, targets::part(guild));
         let junk = has_junk(self.inventory);
         let sell = part(junk, Act::SellJunk);
-        self.button(to, (430.0, y, 112.0, tall), "Sell Junk", sell, junk);
+        let place = (end - wide, y, wide, tall);
+        self.button(to, place, "Sell Junk", sell, junk);
 
         // SWTOR's box for the player's money looks like a text box.
         let (x, y, w, h) = at::VENDOR_MONEY;

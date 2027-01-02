@@ -10,10 +10,11 @@ use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use viewer::chooser::{Picker, ROWS};
 
+use crate::flash::custom_menus::even_inside;
 use crate::flash::retail_ui::{
-    HEADING, Part, PointerState, RetailControl, Style, TEXT, VALUE, widgets,
+    HEADING, Look, Part, PointerState, RetailControl, Style, TEXT, VALUE, widgets,
 };
-use crate::flash::window_frame::{FrameMenus, RustWindowFrames};
+use crate::flash::window_frame::{FrameMenus, RustWindowFrames, steady};
 use crate::flash::{GameUiFont, Overlay, docks, ui_theme};
 use crate::menu_focus::{
     Axis, MenuAct, MenuHand, MenuList, MenuPress, MenuScroll, MenuTarget, ScrollBy, TargetId,
@@ -52,6 +53,9 @@ const FILTER_HEIGHT: f32 = 28.0;
 const HINT_HEIGHT: f32 = 32.0;
 const PADDING: f32 = 12.0;
 const GAP: f32 = 8.0;
+
+/// The edge of the panel's art is a little outside of the panel.
+const PANEL_EDGE: OverflowClipMargin = OverflowClipMargin::border_box().with_margin(3.0);
 
 /// The height of a row. The list always has room for all the rows that a
 /// [`Picker`] shows, because the row with the cursor can be the last of them.
@@ -360,7 +364,7 @@ fn list_fingerprint(
     rows.hash(&mut h);
     hint.hash(&mut h);
     has_font.hash(&mut h);
-    ((scale * 200.0).round() as i32).hash(&mut h);
+    scale.to_bits().hash(&mut h);
     h.finish()
 }
 
@@ -378,81 +382,115 @@ fn populate_pick_list(
     (window, shown): (&str, &Shown),
 ) {
     let style = Style::new(scale, font.cloned(), None);
+    commands
+        .entity(root)
+        .despawn_children()
+        .with_children(|parent| {
+            let node = Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: style.px(GAP),
+                padding: UiRect::all(style.px(PADDING)),
+                ..default()
+            };
+            widgets::panel(parent, &style, node, Part::ContentFrame, Look::Normal).with_children(
+                |panel| {
+                    fill_pick_list(
+                        panel,
+                        &style,
+                        (title, filter, count_label),
+                        rows,
+                        hint,
+                        (window, shown),
+                    );
+                },
+            );
+        });
+}
+
+/// What stands on the panel of a list.
+fn fill_pick_list(
+    parent: &mut ChildSpawnerCommands,
+    style: &Style,
+    (title, filter, count_label): (&str, &str, &str),
+    rows: &[String],
+    hint: &str,
+    (window, shown): (&str, &Shown),
+) {
     // The mouse has no effect on these lists, so nothing lights up under it.
     let state = |selected: bool| RetailControl {
         selected,
         pointer: Some(PointerState::Up),
         ..default()
     };
-    commands
-        .entity(root)
-        .despawn_children()
-        .with_children(|parent| {
-            let strip = |height: f32| Node {
-                width: Val::Percent(100.0),
-                height: style.px(height),
-                align_items: AlignItems::Center,
-                column_gap: style.px(GAP),
-                flex_shrink: 0.0,
-                ..default()
-            };
-            parent.spawn(strip(TITLE_HEIGHT)).with_children(|hdr| {
-                // A long filter makes the title long.
-                hdr.spawn(Node {
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_width: Val::Px(0.0),
-                    overflow: Overflow::clip(),
-                    ..default()
-                })
-                .with_children(|hdr| {
-                    widgets::heading(hdr, &style, Node::default(), title);
-                });
-                widgets::label(hdr, &style, Node::default(), count_label, VALUE);
-            });
-
-            parent.spawn(strip(FILTER_HEIGHT)).with_children(|bar| {
-                widgets::label(bar, &style, Node::default(), "FILTER:", TEXT);
-                let node = Node {
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_width: Val::Px(0.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                };
-                let on = state(!filter.is_empty());
-                let hint = "Type to filter...";
-                widgets::text_input(bar, &style, node, filter, hint, on).insert(
-                    MenuTarget::new(window, "filter")
-                        .click("Type")
-                        .text()
-                        .second("Clear filter"),
-                );
-            });
-
-            parent
-                .spawn(Node {
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    flex_basis: Val::Px(0.0),
-                    min_height: Val::Px(0.0),
-                    column_gap: style.px(6.0),
-                    ..default()
-                })
-                .with_children(|area| {
-                    pick_rows(area, &style, rows, (window, shown), &state);
-                    scroll_mark(area, &style, shown);
-                });
-
-            let line = Node {
-                width: Val::Percent(100.0),
-                height: style.px(1.0),
-                flex_shrink: 0.0,
-                ..default()
-            };
-            widgets::divider(parent, &style, line, Part::DividerFade);
-            widgets::small_label(parent, &style, strip(HINT_HEIGHT), hint, TEXT);
+    let strip = |height: f32| Node {
+        width: Val::Percent(100.0),
+        height: style.px(height),
+        align_items: AlignItems::Center,
+        column_gap: style.px(GAP),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    parent.spawn(strip(TITLE_HEIGHT)).with_children(|hdr| {
+        // A long filter makes the title long.
+        hdr.spawn(Node {
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            overflow: Overflow::clip(),
+            ..default()
+        })
+        .with_children(|hdr| {
+            widgets::heading(hdr, style, Node::default(), title);
         });
+        widgets::label(hdr, style, Node::default(), count_label, VALUE);
+    });
+
+    parent.spawn(strip(FILTER_HEIGHT)).with_children(|bar| {
+        widgets::label(bar, style, Node::default(), "FILTER:", TEXT);
+        let node = Node {
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            height: Val::Percent(100.0),
+            ..default()
+        };
+        let on = state(!filter.is_empty());
+        let hint = "Type to filter...";
+        widgets::text_input(bar, style, node, filter, hint, on).insert(
+            MenuTarget::new(window, "filter")
+                .click("Type")
+                .text()
+                .second("Clear filter"),
+        );
+    });
+
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_height: Val::Px(0.0),
+            column_gap: style.px(GAP),
+            ..default()
+        })
+        .with_children(|area| {
+            pick_rows(area, style, rows, (window, shown), &state);
+            scroll_mark(area, style, shown);
+        });
+
+    let line = Node {
+        width: Val::Percent(100.0),
+        height: style.px(1.0),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    widgets::divider(parent, style, line, Part::DividerFade);
+    // A hint of one line stands in the middle of the strip as well.
+    parent.spawn(strip(HINT_HEIGHT)).with_children(|strip| {
+        widgets::small_label(strip, style, Node::default(), hint, TEXT);
+    });
 }
 
 /// The rows of a list, each with the line over it that SWTOR's ability list
@@ -674,6 +712,7 @@ pub(crate) fn update_docks(
     {
         let scale =
             docks::panel_content_scale(TRAVEL_ID, TRAVEL_SHELL_SIZE, stage, ui_scale.0, frac);
+        let (scale, frac) = (steady(scale), even_inside(frac, stage));
         let root = match state.travel.root {
             Some(e) => e,
             None => {
@@ -683,8 +722,8 @@ pub(crate) fn update_docks(
                         GlobalZIndex(20),
                         Node {
                             position_type: PositionType::Absolute,
-                            flex_direction: FlexDirection::Column,
                             overflow: Overflow::clip(),
+                            overflow_clip_margin: PANEL_EDGE,
                             ..default()
                         },
                         Visibility::Hidden,
@@ -699,8 +738,6 @@ pub(crate) fn update_docks(
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
-            node.padding = UiRect::all(Val::Px(PADDING * scale));
-            node.row_gap = Val::Px(GAP * scale);
             z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(TRAVEL_ID)));
             *vis = Visibility::Inherited;
         }
@@ -748,6 +785,7 @@ pub(crate) fn update_docks(
     {
         let scale =
             docks::panel_content_scale(SPAWNER_ID, SPAWNER_SHELL_SIZE, stage, ui_scale.0, frac);
+        let (scale, frac) = (steady(scale), even_inside(frac, stage));
         let root = match state.spawner.root {
             Some(e) => e,
             None => {
@@ -757,8 +795,8 @@ pub(crate) fn update_docks(
                         GlobalZIndex(20),
                         Node {
                             position_type: PositionType::Absolute,
-                            flex_direction: FlexDirection::Column,
                             overflow: Overflow::clip(),
+                            overflow_clip_margin: PANEL_EDGE,
                             ..default()
                         },
                         Visibility::Hidden,
@@ -773,8 +811,6 @@ pub(crate) fn update_docks(
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
-            node.padding = UiRect::all(Val::Px(PADDING * scale));
-            node.row_gap = Val::Px(GAP * scale);
             z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(SPAWNER_ID)));
             *vis = Visibility::Inherited;
         }
@@ -917,9 +953,6 @@ mod tests {
             .spawn(Node {
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(PADDING)),
-                row_gap: Val::Px(GAP),
                 overflow: Overflow::clip(),
                 ..default()
             })

@@ -18,15 +18,16 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use swtor_world::wardrobe::{FIRST_WEAPON, Origin, Source, Style};
 
+use super::custom_menus::even_inside;
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
 use super::retail_ui::{
-    self, CANNOT_PAY, HEADING, MONEY, Part, PointerState, Quality, RetailControl, RetailFollows,
-    RetailLabel, RetailPart, SIZE_BODY, TEXT, TEXT_BRIGHT, VALUE, widgets,
+    self, CANNOT_PAY, HEADING, Look, MONEY, Part, PointerState, Quality, RetailControl,
+    RetailFollows, RetailLabel, RetailPart, SIZE_BODY, TEXT, TEXT_BRIGHT, VALUE, widgets,
 };
 use super::ui_theme;
 use super::wardrobe::{Collection, Styles};
-use super::window_frame::{FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use super::window_frame::{FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, steady};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
 use crate::menu_focus::{
     Axis, Dir, MenuAct, MenuHand, MenuTarget, Neighbour, TargetId, WindowTraits,
@@ -47,7 +48,7 @@ const HUES_PER_PAGE: usize = 66;
 const CONTROL_HEIGHT: f32 = 26.0 / 12.0;
 /// The side of a square button, the height of a hue's button, and about the
 /// side of a look's tile, in the units the window is laid out in.
-const ICON: f32 = 24.0;
+const ICON: f32 = 26.0;
 const HUE: f32 = 19.0;
 const TILE: f32 = 92.0;
 const LONGEST_TEXT: usize = 32;
@@ -234,6 +235,14 @@ pub(crate) struct MixText;
 pub(crate) struct Viewport;
 #[derive(Component)]
 pub(crate) struct StyleGrid;
+
+/// The row of tabs over the looks.
+#[derive(Component)]
+struct OriginTabs;
+
+/// The panel that these tabs stand on.
+#[derive(Component)]
+struct StylePanel;
 
 fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [u8; 3] {
     let channel = |n: f32| {
@@ -498,6 +507,7 @@ pub(super) fn update(
         hands.menus.clear();
         return;
     };
+    let place = even_inside(place, stage);
     if let Ok((mut node, mut vis, mut z)) = nodes.root_q.get_mut(root) {
         node.left = Val::Percent(place[0] * 100.0);
         node.top = Val::Percent(place[1] * 100.0);
@@ -812,7 +822,7 @@ pub(super) fn update(
     // --- Draw ---
     let height = window.height() / facts.ui_scale.0.max(0.1) * (place[3] - place[1]);
     let width = window.width() / facts.ui_scale.0.max(0.1) * (place[2] - place[0]);
-    let scale = scale_for(Vec2::new(width, height));
+    let scale = steady(scale_for(Vec2::new(width, height)));
     if let Some(room) = room.as_deref_mut()
         && !room.active
     {
@@ -1116,7 +1126,8 @@ impl View<'_> {
         }
     }
 
-    /// One of several choices of which one is on.
+    /// One of several lists of which one shows. The tab stands on the panel of
+    /// its list, because SWTOR's tabs have no lower edge.
     fn tab(&self, to: &mut Parent, label: &str, action: Action, active: bool) {
         let node = Node {
             min_width: self.px(48.0),
@@ -1162,7 +1173,13 @@ impl View<'_> {
             // The columns take what is left, not what their content asks.
             min_height: Val::Px(0.0),
             column_gap: self.px(8.0),
-            padding: UiRect::all(self.px(8.0)),
+            // The bar of the title leaves enough room over the columns.
+            padding: UiRect {
+                left: self.px(8.0),
+                right: self.px(8.0),
+                bottom: self.px(8.0),
+                ..default()
+            },
             ..default()
         })
         .with_children(|body| {
@@ -1425,16 +1442,6 @@ impl View<'_> {
                 Action::StylePage,
             );
         });
-        to.spawn(self.row(4.0)).with_children(|r| {
-            for (label, origin) in [
-                ("All", None),
-                ("Loot", Some(Origin::Loot)),
-                ("Cartel Market", Some(Origin::Cartel)),
-                ("NPC", Some(Origin::Npc)),
-            ] {
-                self.tab(r, label, Action::From(origin), s.origin == origin);
-            }
-        });
         let shown = self.outfits.shown_stamps().and_then(|l| l[s.slot].clone());
         let shown_key = shown.as_ref().and_then(|stamp| {
             let slot_styles = self.styles?.wardrobe.styles_of(&stamp.record);
@@ -1450,6 +1457,54 @@ impl View<'_> {
                 })
                 .map(|style| style.key.as_str())
         });
+        to.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_height: Val::ZERO,
+            ..default()
+        })
+        .with_children(|page| {
+            let tabs = Node {
+                // The corners of the panel stay free.
+                padding: UiRect::horizontal(self.px(6.0)),
+                ..self.row(4.0)
+            };
+            page.spawn((OriginTabs, tabs)).with_children(|r| {
+                for (label, origin) in [
+                    ("All", None),
+                    ("Loot", Some(Origin::Loot)),
+                    ("Cartel Market", Some(Origin::Cartel)),
+                    ("NPC", Some(Origin::Npc)),
+                ] {
+                    self.tab(r, label, Action::From(origin), s.origin == origin);
+                }
+            });
+            let node = Node {
+                flex_direction: FlexDirection::Column,
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::ZERO,
+                padding: UiRect::all(self.px(6.0)),
+                ..default()
+            };
+            widgets::panel(
+                page,
+                &self.style(SIZE_BODY),
+                node,
+                Part::ContentFrame,
+                Look::Normal,
+            )
+            .insert(StylePanel)
+            .with_children(|panel| self.tiles(panel, shown_key));
+        });
+    }
+
+    /// The looks of the page shown.
+    fn tiles(&self, to: &mut Parent, shown_key: Option<&str>) {
+        let s = self.state;
         to.spawn((
             StyleGrid,
             Node {
@@ -1596,7 +1651,15 @@ impl View<'_> {
         let hues = self.styles.map_or(&[][..], |s| &s.hues);
         to.spawn(self.row(6.0)).with_children(|r| {
             for (half, label) in ["Primary", "Secondary"].into_iter().enumerate() {
-                self.tab(r, label, Action::Half(half), s.half == half);
+                let state = RetailControl::selected(s.half == half);
+                self.button(
+                    r,
+                    label,
+                    Action::Half(half),
+                    Part::ButtonNotched,
+                    state,
+                    12.0,
+                );
             }
             self.button(
                 r,
@@ -1798,7 +1861,8 @@ impl View<'_> {
                     bottom: self.px(8.0),
                     ..default()
                 },
-                padding: UiRect::axes(self.px(14.0), self.px(5.0)),
+                // The text begins where that of the columns does.
+                padding: UiRect::axes(self.px(10.0), self.px(8.0)),
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
                 flex_shrink: 0.0,
@@ -2122,7 +2186,15 @@ mod tests {
             let stage = Vec2::new(wide as f32, tall as f32);
             let (frame, _) = docks::panel_frame_size(WARDROBE_ID, SHELL_SIZE, stage, 1.0.into());
             let [left, top, right, bottom] = docks::insets(WARDROBE_ID);
-            let size = (frame - Vec2::new(left + right, top + bottom)).as_uvec2();
+            let place = [left, top, frame.x - right, frame.y - bottom];
+            let place = [
+                place[0] / stage.x,
+                place[1] / stage.y,
+                place[2] / stage.x,
+                place[3] / stage.y,
+            ];
+            let [left, top, right, bottom] = even_inside(place, stage);
+            let size = (Vec2::new(right - left, bottom - top) * stage).as_uvec2();
             for shown in SHOWN {
                 let scale = scale_for(size.as_vec2());
                 let mut app = with_view(scale, shown, |view| drawn(size, |c| spawn(c, view)));
@@ -2145,6 +2217,21 @@ mod tests {
                     "{preview:?} in {size}"
                 );
                 all.push(("the character".into(), preview));
+                // The tabs stand on the upper edge of the panel of the looks.
+                let (node, at) = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<OriginTabs>>()
+                    .single(world)
+                    .unwrap();
+                let tabs = rect(node, at);
+                let (node, at) = world
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<StylePanel>>()
+                    .single(world)
+                    .unwrap();
+                let panel = rect(node, at);
+                assert!(
+                    (tabs.max.y - panel.min.y).abs() <= 1.0,
+                    "{tabs:?} over {panel:?} in {size}"
+                );
                 let window = Rect::from_corners(Vec2::ZERO, size.as_vec2()).inflate(1.0);
                 for (n, (name, first)) in all.iter().enumerate() {
                     let inside = window.contains(first.min) && window.contains(first.max);

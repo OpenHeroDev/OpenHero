@@ -57,12 +57,14 @@ pub(crate) const FLAG: &str = "--launcher";
 const FRAME: &str = "openhero_launcher";
 const SIZE: Vec2 = Vec2::new(760.0, 660.0);
 
-/// The frame's inner edges, as `docs/DOCKED-BEVY-PANELS.md` gives them.
+/// The frame's inner edges, as `docs/DOCKED-BEVY-PANELS.md` gives them, but 6
+/// less at the right and at the bottom. The same strip of blue is then at the
+/// left, at the right and at the bottom.
 const INSET: UiRect = UiRect {
     left: Val::Px(18.0),
     top: Val::Px(62.0),
-    right: Val::Px(26.0),
-    bottom: Val::Px(46.0),
+    right: Val::Px(20.0),
+    bottom: Val::Px(40.0),
 };
 
 /// How often the launcher looks for changes while it is in front. Bevy does not
@@ -77,6 +79,12 @@ const SCROLL_ROOM: f32 = 30.0;
 /// How much larger than SWTOR's other buttons Play is.
 const PLAY_SCALE: f32 = 1.5;
 const TAB_SIZE: Vec2 = Vec2::new(130.0, 32.0);
+/// The height of the row with the tabs and the buttons beside them. The tabs
+/// stand on the box under the row, and the buttons keep away from it.
+const TAB_ROW: f32 = 41.0;
+/// The gap between the edge of a box and what is in it, and between a list and
+/// its scroll bar.
+const PADDING: f32 = 8.0;
 /// The height of a checkbox or a radio button with its text.
 const CHOICE_HEIGHT: f32 = 24.0;
 /// The width of an addon's checkbox. It is the same for ON and OFF.
@@ -737,6 +745,10 @@ struct StatusText;
 #[derive(Component)]
 struct ListBar;
 
+/// The row with the tabs.
+#[derive(Component)]
+struct TabRow;
+
 /// The border that a control without art has while the mouse is not on it.
 #[derive(Component)]
 struct Border(Color);
@@ -928,6 +940,7 @@ impl Fonts {
         let node = Node {
             width: Val::Px(TAB_SIZE.x),
             height: Val::Px(TAB_SIZE.y),
+            align_self: AlignSelf::FlexEnd,
             ..plain_node()
         };
         let state = RetailControl::selected(shown);
@@ -1083,7 +1096,13 @@ fn spawn_page(
                 bottom: INSET.bottom,
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(10.0),
-                padding: UiRect::all(Val::Px(12.0)),
+                // The title bar already leaves most of the room at the top.
+                padding: UiRect {
+                    left: Val::Px(12.0),
+                    top: Val::Px(4.0),
+                    right: Val::Px(12.0),
+                    bottom: Val::Px(12.0),
+                },
                 ..default()
             },
             // `clear_page` takes this away once the frame has its art.
@@ -1128,7 +1147,7 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(8.0),
-        padding: UiRect::axes(Val::Px(12.0), Val::Px(10.0)),
+        padding: UiRect::all(Val::Px(12.0)),
         flex_shrink: 0.0,
         ..default()
     };
@@ -1216,29 +1235,31 @@ fn draw_tabs(
     fonts: &Fonts,
     scrolled: Scrolled,
 ) {
-    // The tabs stand close to the box that they belong to.
+    // The tabs stand on the box that they belong to, without a gap. SWTOR's
+    // tabs have no lower edge.
     page.spawn(Node {
         width: Val::Percent(100.0),
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
         min_height: Val::Px(0.0),
         flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(3.0),
         ..default()
     })
     .with_children(|below| {
         draw_tab_row(below, launcher, fonts);
-        if launcher.tab() == Tab::Addons
-            && let Some(error) = &launcher.addons_error
-        {
-            below.spawn(fonts.text(error.as_str(), SIZE_BODY, CANNOT_PAY));
-        }
         draw_list(below, launcher, fonts, scrolled);
     });
 }
 
 fn draw_tab_row(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
-    page.spawn(row(8.0)).with_children(|line| {
+    let node = Node {
+        height: Val::Px(TAB_ROW),
+        align_items: AlignItems::FlexStart,
+        // The corner of the box stays free.
+        padding: UiRect::left(Val::Px(6.0)),
+        ..row(8.0)
+    };
+    page.spawn((TabRow, node)).with_children(|line| {
         let shown = launcher.tab();
         let act = |press: Press| {
             let act = Act::new(press).to(Dir::Up, launcher.above_tabs());
@@ -1260,11 +1281,14 @@ fn draw_tab_row(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fo
         }
         if let Some(catalog) = &launcher.addons {
             let on = catalog.entries.iter().filter(|e| e.enabled).count();
-            line.spawn(fonts.text(
-                format!("{on} of {} are on", catalog.entries.len()),
-                SIZE_BODY,
-                TEXT,
-            ));
+            let text = format!("{on} of {} are on", catalog.entries.len());
+            line.spawn(Node {
+                height: Val::Px(Part::ButtonNotched.natural_size().y),
+                align_items: AlignItems::Center,
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_child(fonts.text(text, SIZE_BODY, TEXT));
         }
         line.spawn(spacer());
         fonts.button(
@@ -1290,8 +1314,8 @@ fn draw_list(
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
         min_height: Val::Px(0.0),
-        column_gap: Val::Px(6.0),
-        padding: UiRect::all(Val::Px(7.0)),
+        column_gap: Val::Px(PADDING),
+        padding: UiRect::all(Val::Px(PADDING)),
         ..default()
     };
     fonts.frame(page, frame).with_children(|frame| {
@@ -1312,19 +1336,17 @@ fn draw_list(
         frame
             .spawn(list)
             .with_children(|list| draw_rows(list, launcher, fonts));
+        let bar = scrolled.bar.unwrap_or(RetailScroll::FITS);
         let node = Node {
+            display: bar_display(bar),
             width: Val::Px(BAR_WIDTH),
             height: Val::Percent(100.0),
             border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
             flex_shrink: 0.0,
             ..default()
         };
-        let bar = scrolled.bar.unwrap_or(RetailScroll::FITS);
-        widgets::scroll_bar(frame, &fonts.style(1.0), node, true, bar).insert((
-            ListBar,
-            RelativeCursorPosition::default(),
-            bar_shows(bar),
-        ));
+        widgets::scroll_bar(frame, &fonts.style(1.0), node, true, bar)
+            .insert((ListBar, RelativeCursorPosition::default()));
     });
 }
 
@@ -1332,6 +1354,9 @@ fn draw_rows(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts
     if launcher.tab() == Tab::Changelog {
         draw_changes(list, launcher, fonts);
         return;
+    }
+    if let Some(error) = &launcher.addons_error {
+        list.spawn(fonts.text(error.as_str(), SIZE_BODY, CANNOT_PAY));
     }
     let Some(catalog) = &launcher.addons else {
         list.spawn(fonts.text(
@@ -1570,13 +1595,13 @@ fn clear_page(
     }
 }
 
-/// The scroll bar shows only while there is something to scroll. Its room
-/// stays, so that the lines of the list do not move.
-fn bar_shows(bar: RetailScroll) -> Visibility {
+/// The scroll bar is there only while there is something to scroll. Without it,
+/// the lines of the list are as far from the right edge as from the left.
+fn bar_display(bar: RetailScroll) -> Display {
     if bar.shown < 1.0 {
-        Visibility::Inherited
+        Display::Flex
     } else {
-        Visibility::Hidden
+        Display::None
     }
 }
 
@@ -1640,7 +1665,7 @@ fn drag_bar(
 /// Moves the scroll bar to where the list is.
 fn place_bar(
     lists: Query<(&ScrollPosition, &ComputedNode), With<TabList>>,
-    mut bars: Query<(&mut RetailScroll, &mut Visibility), With<ListBar>>,
+    mut bars: Query<(&mut RetailScroll, &mut Node), With<ListBar>>,
 ) {
     let Ok((at, node)) = lists.single() else {
         return;
@@ -1655,9 +1680,12 @@ fn place_bar(
         at.y,
         most_scroll(node),
     );
-    for (mut bar, mut shows) in &mut bars {
+    for (mut bar, mut place) in &mut bars {
         bar.set_if_neq(now);
-        shows.set_if_neq(bar_shows(now));
+        let display = bar_display(now);
+        if place.display != display {
+            place.display = display;
+        }
     }
 }
 
@@ -1869,11 +1897,18 @@ mod tests {
                 plain: None,
                 bold: None,
             };
+            let scrolled = Scrolled {
+                bar: Some(RetailScroll {
+                    at: 0.0,
+                    shown: 0.5,
+                }),
+                ..default()
+            };
             let mut app = drawn(SIZE.as_uvec2(), |commands| {
-                spawn_page(commands, &l, &fonts, Scrolled::default(), 0);
+                spawn_page(commands, &l, &fonts, scrolled, 0);
             });
             let world = app.world_mut();
-            let right = SIZE.x - 26.0;
+            let right = SIZE.x - 20.0;
             let mut controls = world.query_filtered::<(
                 &ComputedNode,
                 &bevy::ui::UiGlobalTransform,
@@ -1890,6 +1925,26 @@ mod tests {
             let list = lists.single(world).unwrap();
             assert!(list.size().y >= 200.0, "the list is {} high", list.size().y);
             assert!(list.content_size().y > list.size().y, "there is more");
+
+            // The tabs stand on the upper edge of the list's box.
+            let (row, node, at) = world
+                .query_filtered::<(Entity, &ComputedNode, &bevy::ui::UiGlobalTransform), With<TabRow>>()
+                .single(world)
+                .unwrap();
+            let under = at.translation.y + node.size().y * 0.5;
+            let first = world.get::<Children>(row).unwrap()[0];
+            let list = world
+                .query_filtered::<Entity, With<TabList>>()
+                .single(world)
+                .unwrap();
+            let frame = world.get::<ChildOf>(list).unwrap().parent();
+            let edge = |at: Entity, side: f32| {
+                let node = world.get::<ComputedNode>(at).unwrap();
+                let place = world.get::<bevy::ui::UiGlobalTransform>(at).unwrap();
+                place.translation.y + node.size().y * side
+            };
+            assert!((edge(first, 0.5) - under).abs() <= 1.0);
+            assert!((edge(frame, -0.5) - under).abs() <= 1.0);
         }
     }
 
@@ -1939,7 +1994,7 @@ mod tests {
         let held = bar.hold(0.9);
         assert!((held - 0.125).abs() < 0.001);
         let short = bar_of(50.0, 100.0, 0.0, 0.0);
-        assert!(bar_shows(short) == Visibility::Hidden);
+        assert_eq!(bar_display(short), Display::None);
         assert_eq!(short.dragged(0.5, 0.9), 0.0);
     }
 
