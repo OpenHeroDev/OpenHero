@@ -31,7 +31,11 @@ use bevy::window::PrimaryWindow;
 use input::options::{CombatStyle, LookPreset};
 
 use crate::Game;
-use crate::flash::ui_theme::{self, ButtonKind};
+use crate::flash::retail_ui::{
+    self as retail, HEADING, Look, PointerState, RetailControl, SIZE_HEADING, SIZE_TITLE, Style,
+    TEXT, TEXT_BRIGHT, widgets,
+};
+use crate::flash::ui_theme;
 use crate::flash::{GameUiFont, GameUiFontBold, Overlay};
 use crate::menu_focus::{
     Closer, Dir, Layer, MenuAct, MenuPress, MenuTarget, MenuWindows, Neighbour, OpenWindow,
@@ -364,10 +368,19 @@ fn take_keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut state: ResMut<LookWindo
     }
 }
 
-/// Marks a card or a button whose edge shows where the focus is and which
-/// answer is marked.
+/// Marks a piece of SWTOR's art that lights up while this part has the focus.
+/// The mouse, the keys and a gamepad all move the focus.
 #[derive(Component)]
-struct Edge(Part);
+struct Lit(Part);
+
+/// What a piece of this part shows.
+fn pointer_of(part: Part, at: Part) -> Option<PointerState> {
+    Some(if part == at {
+        PointerState::Over
+    } else {
+        PointerState::Up
+    })
+}
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Screen<'w, 's> {
@@ -410,7 +423,7 @@ fn run(
     screen: Screen,
     time: Res<Time<Real>>,
     parts: Query<(&Interaction, &Part), Changed<Interaction>>,
-    mut edges: Query<(&Edge, &mut BorderColor)>,
+    mut lights: Query<(&Lit, &mut RetailControl)>,
     mut presses: MessageReader<MenuPress>,
     mut menus: ResMut<MenuWindows>,
     mut state: ResMut<LookWindow>,
@@ -496,9 +509,7 @@ fn run(
             commands.entity(old).try_despawn();
         }
         let sheet = Sheet {
-            scale,
-            font,
-            bold: bold.or(font),
+            style: Style::new(scale, font.cloned(), bold.or(font).cloned()),
             existing: state.existing,
             marked: state.marked,
             at: state.at,
@@ -507,8 +518,11 @@ fn run(
         state.drawn = look;
         OPEN.store(true, Ordering::Relaxed);
     }
-    for (edge, mut colour) in &mut edges {
-        colour.set_if_neq(edge_colour(edge.0, state.at, state.marked));
+    for (lit, mut control) in &mut lights {
+        let pointer = pointer_of(lit.0, state.at);
+        if control.pointer != pointer {
+            control.pointer = pointer;
+        }
     }
 }
 
@@ -530,18 +544,7 @@ fn is_marked(part: Part, marked: Answer) -> bool {
     }
 }
 
-/// The part with the focus is bright, and a marked answer is gold.
-fn edge_colour(part: Part, at: Part, marked: Answer) -> BorderColor {
-    BorderColor::all(if part == at {
-        ui_theme::BORDER_HOVER
-    } else if is_marked(part, marked) {
-        ui_theme::BORDER_GOLD
-    } else {
-        ui_theme::BORDER_PANEL
-    })
-}
-
-const TITLE: &str = "Choose How You Want to Play";
+const TITLE: &str = "CHOOSE HOW YOU WANT TO PLAY";
 const EFFECTS_TITLE: &str = "Visual Effects";
 const COMBAT_TITLE: &str = "Combat Style";
 const LATER: &str = "You can change the combat style and each of the effects later on the Addons tab in Preferences.";
@@ -578,33 +581,29 @@ fn about_style(style: CombatStyle) -> &'static str {
     }
 }
 
+/// The size of the explanations. It is a little under SWTOR's 14, so that the
+/// whole window fits a small screen.
+const SIZE_ABOUT: f32 = 13.0;
+
 /// What the window is drawn from.
-struct Sheet<'a> {
-    scale: f32,
-    font: Option<&'a Handle<Font>>,
-    bold: Option<&'a Handle<Font>>,
+struct Sheet {
+    style: Style,
     existing: bool,
     marked: Answer,
     at: Part,
 }
 
-impl Sheet<'_> {
+impl Sheet {
     fn px(&self, v: f32) -> Val {
-        Val::Px(v * self.scale)
+        self.style.px(v)
     }
 
+    /// A text that goes on in the next line where it has to.
     fn text(&self, text: &str, size: f32, colour: Color) -> (Text, TextFont, TextColor) {
+        let Style { scale, font, .. } = &self.style;
         (
             Text::new(text),
-            ui_theme::text_font(self.font, size * self.scale),
-            TextColor(colour),
-        )
-    }
-
-    fn heading(&self, text: &str, size: f32, colour: Color) -> (Text, TextFont, TextColor) {
-        (
-            Text::new(text),
-            ui_theme::text_font(self.bold, size * self.scale),
+            ui_theme::text_font(font.as_ref(), size * scale),
             TextColor(colour),
         )
     }
@@ -625,55 +624,79 @@ impl Sheet<'_> {
             GlobalZIndex(Z),
         ));
         root.with_children(|root| {
-            root.spawn((
-                Node {
-                    width: self.px(DESIGN.x),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: self.px(10.0),
-                    padding: UiRect::all(self.px(18.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_LG),
-                    ..default()
+            let node = Node {
+                width: self.px(DESIGN.x),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: self.px(10.0),
+                // The title stands in the bar of the frame.
+                padding: UiRect {
+                    left: self.px(20.0),
+                    top: self.px(48.0),
+                    right: self.px(20.0),
+                    bottom: self.px(24.0),
                 },
-                BackgroundColor(ui_theme::PANEL_BG),
-                ui_theme::panel_gradient(),
-                BorderColor::all(ui_theme::BORDER_PANEL),
-                ui_theme::card_shadow(),
-            ))
-            .with_children(|panel| {
-                panel.spawn(self.heading(TITLE, 24.0, ui_theme::TEXT_HEADER_GOLD));
-                panel.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_ACCENT));
-                panel.spawn(self.heading(EFFECTS_TITLE, 17.0, ui_theme::TEXT_HEADER_CYAN));
-                panel.spawn(self.row()).with_children(|cards| {
-                    self.look(cards, Choice::Retail, "Retail", RETAIL);
-                    self.look(cards, Choice::Enhanced, "Enhanced", ENHANCED);
-                });
-                if self.existing {
-                    panel.spawn(self.row()).with_children(|row| {
-                        self.card(row, Part::Look(Choice::Keep), |card| {
-                            self.title(card, Part::Look(Choice::Keep), "Keep my current effects");
-                        });
-                    });
-                }
-                panel.spawn(self.heading(COMBAT_TITLE, 17.0, ui_theme::TEXT_HEADER_CYAN));
-                panel.spawn(self.row()).with_children(|cards| {
-                    for style in STYLES {
-                        let part = Part::Style(style);
-                        self.card(cards, part, |card| {
-                            self.title(card, part, style.name());
-                            card.spawn(self.text(about_style(style), 13.0, ui_theme::TEXT_PRIMARY));
-                        });
-                    }
-                });
-                self.confirm(panel);
-                panel.spawn((
-                    self.text(LATER, 13.0, ui_theme::TEXT_MUTED),
-                    TextLayout::justify(Justify::Center),
-                ));
-            });
+                ..default()
+            };
+            let frame = retail::Part::FrameDialog;
+            widgets::panel(root, &self.style, node, frame, Look::Normal)
+                .with_children(|panel| self.inside(panel));
         });
         root.id()
+    }
+
+    fn inside(&self, panel: &mut ChildSpawnerCommands) {
+        let title = Node {
+            position_type: PositionType::Absolute,
+            left: self.px(12.0),
+            top: self.px(13.0),
+            ..default()
+        };
+        // The bar of this frame is low, and so is its title.
+        let low = Style {
+            scale: self.style.scale * SIZE_HEADING / SIZE_TITLE,
+            ..self.style.clone()
+        };
+        widgets::title(panel, &low, title, TITLE);
+
+        self.section(panel, EFFECTS_TITLE);
+        panel.spawn(self.row()).with_children(|cards| {
+            self.look(cards, Choice::Retail, "Retail", RETAIL);
+            self.look(cards, Choice::Enhanced, "Enhanced", ENHANCED);
+        });
+        if self.existing {
+            panel.spawn(self.row()).with_children(|row| {
+                self.card(row, Part::Look(Choice::Keep), |card| {
+                    self.title(card, Part::Look(Choice::Keep), "Keep my current effects");
+                });
+            });
+        }
+        self.section(panel, COMBAT_TITLE);
+        panel.spawn(self.row()).with_children(|cards| {
+            for style in STYLES {
+                let part = Part::Style(style);
+                self.card(cards, part, |card| {
+                    self.title(card, part, style.name());
+                    card.spawn(self.text(about_style(style), SIZE_ABOUT, TEXT));
+                });
+            }
+        });
+        self.confirm(panel);
+        panel.spawn((
+            self.text(LATER, SIZE_ABOUT, TEXT),
+            TextLayout::justify(Justify::Center),
+        ));
+    }
+
+    /// The heading over a row of cards.
+    fn section(&self, panel: &mut ChildSpawnerCommands, text: &str) {
+        let node = Node {
+            width: Val::Percent(100.0),
+            height: self.px(28.0),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::header(panel, &self.style, node, text);
     }
 
     fn row(&self) -> Node {
@@ -693,45 +716,74 @@ impl Sheet<'_> {
         part: Part,
         inside: impl FnOnce(&mut ChildSpawnerCommands),
     ) {
-        let marked = is_marked(part, self.marked);
-        row.spawn((
-            Button,
-            part,
-            Edge(part),
-            part.target(self.existing),
-            Node {
-                flex_basis: Val::Px(0.0),
-                flex_grow: 1.0,
-                min_width: Val::Px(0.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: self.px(6.0),
-                padding: UiRect::axes(self.px(14.0), self.px(10.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                ..default()
-            },
-            BackgroundColor(if marked {
-                ui_theme::PILL_ACTIVE_BG
-            } else {
-                ui_theme::CARD_BG
-            }),
-            edge_colour(part, self.at, self.marked),
-        ))
-        .with_children(inside);
+        let node = Node {
+            flex_basis: Val::Px(0.0),
+            flex_grow: 1.0,
+            min_width: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: self.px(6.0),
+            padding: UiRect::axes(self.px(10.0), self.px(8.0)),
+            ..default()
+        };
+        let frame = retail::Part::ContentFrame;
+        let mut card = widgets::panel(row, &self.style, node, frame, Look::Normal);
+        card.insert((Button, part, part.target(self.existing)));
+        card.with_children(inside);
     }
 
-    /// A card's name, and whether it is the marked one.
+    /// A card's name, and whether it is the marked one. SWTOR's panel has one
+    /// picture for all states. So the radio button shows which answer is
+    /// marked, and the strip of the lists in Preferences shows the focus.
     fn title(&self, card: &mut ChildSpawnerCommands, part: Part, name: &str) {
-        card.spawn(Node {
+        let marked = is_marked(part, self.marked);
+        let pointer = pointer_of(part, self.at);
+        let node = Node {
             width: Val::Percent(100.0),
-            justify_content: JustifyContent::SpaceBetween,
+            height: self.px(30.0),
+            padding: UiRect::horizontal(self.px(8.0)),
+            column_gap: self.px(8.0),
             align_items: AlignItems::Center,
+            flex_shrink: 0.0,
             ..default()
-        })
-        .with_children(|line| {
-            line.spawn(self.heading(name, 16.0, ui_theme::TEXT_PRIMARY));
-            if is_marked(part, self.marked) {
-                line.spawn(self.heading("Selected", 13.0, ui_theme::TEXT_HEADER_GOLD));
+        };
+        let strip = retail::Part::ListRow;
+        let state = RetailControl {
+            pointer,
+            ..default()
+        };
+        let mut line = widgets::list_row(card, &self.style, node, strip, "", state);
+        line.insert((Lit(part), BackgroundColor(Color::NONE)));
+        line.with_children(|line| {
+            let radio = retail::Part::Radio;
+            let size = radio.natural_size();
+            line.spawn((
+                Lit(part),
+                Node {
+                    width: self.px(size.x),
+                    height: self.px(size.y),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                self.style.part(radio),
+                RetailControl {
+                    selected: marked,
+                    pointer,
+                    ..default()
+                },
+                BackgroundColor(if marked {
+                    ui_theme::BORDER_GOLD
+                } else {
+                    ui_theme::INPUT_BG
+                }),
+            ));
+            let colour = if marked { HEADING } else { TEXT_BRIGHT };
+            let node = Node {
+                flex_grow: 1.0,
+                ..default()
+            };
+            line.spawn((node, self.text(name, SIZE_HEADING, colour)));
+            if marked {
+                line.spawn(self.text("Selected", SIZE_ABOUT, HEADING));
             }
         });
     }
@@ -740,7 +792,7 @@ impl Sheet<'_> {
         let part = Part::Look(choice);
         self.card(cards, part, |card| {
             self.title(card, part, name);
-            card.spawn(self.text(about, 13.0, ui_theme::TEXT_PRIMARY));
+            card.spawn(self.text(about, SIZE_ABOUT, TEXT));
             card.spawn(Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: self.px(3.0),
@@ -757,9 +809,10 @@ impl Sheet<'_> {
     /// One line of a card's list.
     fn effect(&self, list: &mut ChildSpawnerCommands, name: &str, on: bool) {
         let (word, tone, colour) = if on {
-            ("On", ui_theme::TEXT_SUCCESS, ui_theme::TEXT_PRIMARY)
+            ("On", retail::CAN_PAY, TEXT)
         } else {
-            ("Off", ui_theme::TEXT_MUTED, ui_theme::TEXT_MUTED)
+            let weak = TEXT.with_alpha(0.6);
+            ("Off", weak, weak)
         };
         list.spawn(Node {
             column_gap: self.px(8.0),
@@ -772,7 +825,7 @@ impl Sheet<'_> {
                 ..default()
             })
             .with_children(|mark| {
-                mark.spawn(self.heading(word, 13.0, tone));
+                mark.spawn(self.text(word, SIZE_ABOUT, tone));
             });
             row.spawn(Node {
                 flex_basis: Val::Px(0.0),
@@ -781,36 +834,31 @@ impl Sheet<'_> {
                 ..default()
             })
             .with_children(|label| {
-                label.spawn(self.text(name, 13.0, colour));
+                label.spawn(self.text(name, SIZE_ABOUT, colour));
             });
         });
     }
 
     fn confirm(&self, to: &mut ChildSpawnerCommands) {
-        let kind = ButtonKind::Primary;
-        let (background, _, tone) = ui_theme::button_colors(kind, true);
-        to.spawn((
+        let node = Node {
+            width: self.px(200.0),
+            height: self.px(36.0),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        let part = Part::Continue;
+        // The keys light it as well, so it does not follow the mouse by itself.
+        let state = RetailControl {
+            pointer: pointer_of(part, self.at),
+            ..default()
+        };
+        let gold = retail::Part::ButtonGold;
+        widgets::button(to, &self.style, node, gold, "Continue", state).insert((
             Button,
-            Part::Continue,
-            Edge(Part::Continue),
-            Part::Continue.target(self.existing),
-            Node {
-                height: self.px(36.0),
-                flex_shrink: 0.0,
-                padding: UiRect::horizontal(self.px(40.0)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                ..default()
-            },
-            BackgroundColor(background),
-            ui_theme::button_gradient(kind),
-            edge_colour(Part::Continue, self.at, self.marked),
-        ))
-        .with_children(|button| {
-            button.spawn(self.heading("Continue", 15.0, tone));
-        });
+            part,
+            Lit(part),
+            part.target(self.existing),
+        ));
     }
 }
 
@@ -1041,9 +1089,7 @@ mod tests {
             let state = window(existing);
             let parts = laid_out(deck.as_uvec2(), |commands| {
                 let sheet = Sheet {
-                    scale: scale_of(deck, 1.0, 1.0),
-                    font: None,
-                    bold: None,
+                    style: Style::new(scale_of(deck, 1.0, 1.0), None, None),
                     existing,
                     marked: state.marked,
                     at: state.at,
@@ -1063,6 +1109,42 @@ mod tests {
             let start = assert_all_reached("the question", ID, &parts);
             assert_eq!(start, Some(TargetId::from(Part::first(existing).name())));
         }
+    }
+
+    #[test]
+    fn the_marked_cards_and_the_focus_look_different() {
+        use crate::flash::retail_ui::RetailPart;
+        use crate::flash::window_frame::pad_tests::drawn;
+
+        let mut state = window(true);
+        state.choose(Part::Look(Choice::Enhanced));
+        state.at = Part::Continue;
+        let mut app = drawn(UVec2::new(1280, 800), |commands| {
+            let sheet = Sheet {
+                style: Style::new(0.9, None, None),
+                existing: true,
+                marked: state.marked,
+                at: state.at,
+            };
+            sheet.draw(commands);
+        });
+        let world = app.world_mut();
+        let mut marked = Vec::new();
+        let mut lit = Vec::new();
+        let mut pieces = world.query::<(&Lit, &RetailPart, &RetailControl)>();
+        for (piece, art, control) in pieces.iter(world) {
+            if control.selected {
+                assert_eq!(art.part, retail::Part::Radio);
+                marked.push(piece.0);
+            }
+            if control.pointer == Some(PointerState::Over) {
+                lit.push(piece.0);
+            }
+        }
+        assert_eq!(marked.len(), 2);
+        assert!(marked.contains(&Part::Look(Choice::Enhanced)));
+        assert!(marked.contains(&Part::Style(CombatStyle::Tactical)));
+        assert_eq!(lit, [Part::Continue]);
     }
 
     #[test]
