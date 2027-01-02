@@ -24,8 +24,9 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::options::OptionControlKind;
-use input::Modifiers;
+use input::Binding;
 use input::options::{self as opts, WantedSize};
+use openhero_state::menu_pad::ButtonChanges;
 use viewer::display::Display;
 
 use crate::Game;
@@ -46,11 +47,11 @@ use super::window_frame::{
 use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
-    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PadCatch, PreferencesDraft,
     PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
-    capture_key_binding, capture_mouse_binding, capture_pad_chord, clear_keybind_slot,
-    dispatch_custom_option_change, reset_action_to_default, sidebar_items, start_cancels,
-    window_mode_from_name, window_mode_name,
+    capture_key_binding, capture_mouse_binding, clear_keybind_slot, dispatch_custom_option_change,
+    held_on, reset_action_to_default, sidebar_items, start_cancels, window_mode_from_name,
+    window_mode_name,
 };
 
 /// Custom Flash menu ID for the Preferences window.
@@ -97,10 +98,18 @@ pub(super) fn default_question() -> String {
     format!("{PREFERENCES_ID}/default")
 }
 
-/// What is open above the page. Only one of the two can be open.
+/// So is the question whether a button's hold or its press is meant.
+pub(super) fn hold_question() -> String {
+    format!("{PREFERENCES_ID}/hold")
+}
+
+/// What is open above the page. Only one of them can be open.
 fn above(state: &PreferencesState) -> Option<OpenWindow> {
     if state.confirm_default {
         return Some(OpenWindow::question(&default_question()));
+    }
+    if state.held_button().is_some() {
+        return Some(OpenWindow::question(&hold_question()));
     }
     let id = state.open_dropdown.as_ref()?;
     Some(OpenWindow::new(&dropdown_window(id)).layer(Layer::List))
@@ -143,7 +152,9 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         },
         swap_a_and_b: saved.swap_a_and_b,
         hint_bar: saved.hint_bar,
+        conversation_hints: saved.conversation_hints,
         window_ring: saved.window_ring,
+        hold_time: saved.hold_time,
         ..default()
     }
 }
@@ -300,6 +311,8 @@ pub(crate) struct PreferencesState {
     pub open_dropdown: Option<DropdownId>,
     pub confirm_default: bool,
     pub capture: Option<KeyBindCapture>,
+    /// The gamepad button that the player holds down for it.
+    pub catch: PadCatch,
     pub keybind_warning: Option<String>,
     pub active_slider: Option<SliderId>,
     pub drawn: u64,
@@ -313,7 +326,19 @@ impl PreferencesState {
     /// Whether the window waits for a new binding, and if so, whether the
     /// Start button leaves that.
     pub(crate) fn waits_for_binding(&self) -> Option<bool> {
-        self.capture.as_ref().map(start_cancels)
+        self.capturing().map(start_cancels)
+    }
+
+    /// The row that waits for a new binding.
+    fn capturing(&self) -> Option<&KeyBindCapture> {
+        self.capture.as_ref().filter(|c| c.held.is_none())
+    }
+
+    /// The gamepad button that the player held down for a row, and the row.
+    /// The game asks whether a hold or a press is meant.
+    fn held_button(&self) -> Option<(&KeyBindCapture, &Binding)> {
+        let capture = self.capture.as_ref()?;
+        Some((capture, capture.held.as_ref()?))
     }
 }
 
@@ -335,6 +360,7 @@ impl Default for PreferencesState {
             open_dropdown: None,
             confirm_default: false,
             capture: None,
+            catch: PadCatch::default(),
             keybind_warning: None,
             active_slider: None,
             drawn: 0,
@@ -480,6 +506,7 @@ pub(super) enum BoolId {
     MenuFocus,
     MenuSwapAAndB,
     MenuHintBar,
+    ConversationHints,
     Custom(String),
 }
 
@@ -513,6 +540,7 @@ pub(crate) enum SliderId {
     SubtitleBackground,
     FxLimit,
     MenuRepeatDelay,
+    ButtonHoldTime,
     MenuRepeatSpeed,
     MenuPointerSpeed,
     Custom(String),
@@ -592,6 +620,12 @@ pub(super) enum PrefAction {
     BeginKeyBindCapture { action: input::Action, slot: usize },
     ClearKeyBindSlot { action: input::Action, slot: usize },
     ResetKeyBindRow(input::Action),
+    /// The action gets a hold of the button that the player held down, or a
+    /// press of it.
+    TakeHeldButton {
+        hold: bool,
+    },
+    DropHeldButton,
     Testing(TestingAction),
     /// Take their own sizes from the windows that have one.
     OneWindowSize,
@@ -623,6 +657,7 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     /// The gamepads themselves, for a capture of their buttons only.
     pub gamepads: Query<'w, 's, &'static Gamepad>,
+    pub time: Res<'w, Time<Real>>,
     pub rust_frames: ResMut<'w, RustWindowFrames>,
     pub menu_settings: Option<ResMut<'w, MenuFocusSettings>>,
 }
@@ -906,8 +941,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     env.state.own_sizes = own_sizes;
 
     // 1. Keybind capture mode intercepts key/mouse/gamepad input before normal UI.
-    if let Some(capture) = env.state.capture.clone() {
+    if let Some(capture) = env.state.capturing().cloned() {
         let mut captured_binding = None;
+        let mut held_button = None;
         let mut cancelled = false;
         let shift = env
             .keys
@@ -956,30 +992,29 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             && captured_binding.is_none()
             && capture.profile == KeyBindProfileKind::Gamepad
         {
-            for pad in &env.gamepads {
-                let held = Modifiers {
-                    lt: pad.pressed(GamepadButton::LeftTrigger2),
-                    rt: pad.pressed(GamepadButton::RightTrigger2),
-                    lb: pad.pressed(GamepadButton::LeftTrigger),
-                    rb: pad.pressed(GamepadButton::RightTrigger),
-                };
-                let Some(draft) = env.state.draft.as_ref() else {
-                    break;
-                };
-                for btn in pad.get_just_pressed() {
-                    if let Some(b) = capture_pad_chord(&draft.draft.pad_profile, *btn, held) {
-                        captured_binding = Some(b);
-                        break;
-                    }
-                }
-                if captured_binding.is_some() {
-                    break;
-                }
+            let changes = ButtonChanges::read(env.gamepads);
+            let held = held_on(env.gamepads);
+            let seconds = env.time.delta_secs().min(0.25);
+            let state = &mut *env.state;
+            let caught = state.draft.as_ref().and_then(|draft| {
+                let pad = &draft.draft.pad_profile;
+                state.catch.step(&changes, held, pad, seconds)
+            });
+            match caught {
+                Some(caught) if caught.long => held_button = Some(caught.press),
+                Some(caught) => captured_binding = Some(caught.press),
+                None => {}
             }
         }
 
         if cancelled {
             env.state.capture = None;
+            force_rebuild = true;
+        } else if held_button.is_some() {
+            env.state.capture = Some(KeyBindCapture {
+                held: held_button,
+                ..capture
+            });
             force_rebuild = true;
         } else if let Some(binding) = captured_binding {
             let mut warning = None;
@@ -1011,11 +1046,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     for press in env.menus.presses(PREFERENCES_ID) {
         let in_page = press.is_for(PREFERENCES_ID);
         match press.act {
-            // The list or the question. The window itself closes as with the
+            // The list or a question. The window itself closes as with the
             // Escape key.
             MenuAct::Close if !in_page => {
                 env.state.open_dropdown = None;
                 env.state.confirm_default = false;
+                env.state.capture = None;
                 force_rebuild = true;
             }
             MenuAct::LeaveText => {
@@ -1248,7 +1284,28 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     profile: env.state.kb_profile,
                     action,
                     slot,
+                    held: None,
                 });
+                env.state.catch = PadCatch::default();
+                force_rebuild = true;
+            }
+            PrefAction::TakeHeldButton { hold } => {
+                let state = &mut *env.state;
+                if let Some(capture) = state.capture.take()
+                    && let Some(press) = capture.held
+                    && let Some(draft) = state.draft.as_mut()
+                {
+                    let held = press.held().filter(|_| hold);
+                    let pad = &mut draft.draft.pad_profile;
+                    let binding = held.unwrap_or(press);
+                    state.keybind_warning =
+                        assign_keybind(pad, capture.action, capture.slot, binding);
+                    draft.recompute_dirty();
+                }
+                force_rebuild = true;
+            }
+            PrefAction::DropHeldButton => {
+                env.state.capture = None;
                 force_rebuild = true;
             }
             PrefAction::ClearKeyBindSlot { action, slot } => {
@@ -1367,7 +1424,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         }
     }
 
-    overlay.prefs_typing = env.state.addons.typing || env.state.capture.is_some();
+    overlay.prefs_typing = env.state.addons.typing || env.state.capturing().is_some();
 
     if page_before != (env.state.tab, env.state.sidebar.clone())
         && let Some(id) =
@@ -1540,6 +1597,7 @@ fn compute_fingerprint(
     if let Some(c) = &state.capture {
         c.action.hash(&mut h);
         c.slot.hash(&mut h);
+        c.held.is_some().hash(&mut h);
     }
     state.keybind_warning.hash(&mut h);
     // The Key Bindings page names the buttons of the gamepad in use.
@@ -1719,6 +1777,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::MenuFocus => gp.gamepad_menus.enabled,
         BoolId::MenuSwapAAndB => gp.gamepad_menus.swap_a_and_b,
         BoolId::MenuHintBar => gp.gamepad_menus.hint_bar,
+        BoolId::ConversationHints => gp.gamepad_menus.conversation_hints,
         BoolId::Custom(key) => matches!(
             s.custom_values.get(key),
             Some(OptionControlKind::Bool {
@@ -1844,6 +1903,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::MenuFocus => s.gameplay.gamepad_menus.enabled = next,
         BoolId::MenuSwapAAndB => s.gameplay.gamepad_menus.swap_a_and_b = next,
         BoolId::MenuHintBar => s.gameplay.gamepad_menus.hint_bar = next,
+        BoolId::ConversationHints => s.gameplay.gamepad_menus.conversation_hints = next,
         BoolId::Custom(key) => {
             if let Some(OptionControlKind::Bool { current_val, .. }) = s.custom_values.get_mut(key)
             {
@@ -1912,6 +1972,7 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
         SliderId::FxLimit => (5.0, 50.0, 1.0),
         SliderId::MenuRepeatDelay => (opts::MENU_REPEAT_DELAY.0, opts::MENU_REPEAT_DELAY.1, 0.05),
+        SliderId::ButtonHoldTime => (opts::BUTTON_HOLD_TIME.0, opts::BUTTON_HOLD_TIME.1, 0.01),
         SliderId::MenuRepeatSpeed => (opts::MENU_REPEAT_SPEED.0, opts::MENU_REPEAT_SPEED.1, 1.0),
         SliderId::MenuPointerSpeed => (opts::MENU_POINTER_SPEED.0, opts::MENU_POINTER_SPEED.1, 0.1),
         SliderId::Custom(key) => {
@@ -1963,6 +2024,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
         SliderId::MenuRepeatDelay => gp.gamepad_menus.repeat_delay,
+        SliderId::ButtonHoldTime => gp.gamepad_menus.hold_time,
         SliderId::MenuRepeatSpeed => gp.gamepad_menus.repeat_speed,
         SliderId::MenuPointerSpeed => gp.gamepad_menus.free_pointer_speed,
         SliderId::Custom(key) => match s.custom_values.get(key) {
@@ -2013,6 +2075,7 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::SubtitleBackground => format!("{}%", (val * 100.0).round() as i32),
         SliderId::FxLimit => format!("{}", val.round() as i32),
         SliderId::MenuRepeatDelay => format!("{val:.2} seconds"),
+        SliderId::ButtonHoldTime => format!("{} ms", (val * 1000.0).round() as i32),
         SliderId::MenuRepeatSpeed => format!("{} per second", val.round() as i32),
         _ => format!("{val:.2}"),
     }
@@ -2084,6 +2147,9 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
         SliderId::MenuRepeatDelay => {
             s.gameplay.gamepad_menus.repeat_delay = opts::menu_number(v, opts::MENU_REPEAT_DELAY);
+        }
+        SliderId::ButtonHoldTime => {
+            s.gameplay.gamepad_menus.hold_time = opts::menu_number(v, opts::BUTTON_HOLD_TIME);
         }
         SliderId::MenuRepeatSpeed => {
             s.gameplay.gamepad_menus.repeat_speed =
@@ -2673,21 +2739,25 @@ mod tests {
             let saved = opts::GamepadMenus {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
             };
             let expected = MenuFocusSettings {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols: shown,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
                 ..default()
             };

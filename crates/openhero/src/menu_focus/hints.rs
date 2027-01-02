@@ -28,6 +28,7 @@ use input::options::WindowRingStyle;
 
 use super::ring::{RING_ID, WindowRing};
 use super::symbols::{self, Family, PadSymbols, Role, Symbol};
+use super::wheel_edit::{Editing, WheelEdit};
 use super::windows::Closing;
 use super::{
     Closer, Label, Layer, LiveTarget, MenuAct, MenuContext, MenuDevice, MenuFocus,
@@ -230,6 +231,8 @@ struct Scene<'a> {
     /// In [`WindowRingStyle::HoldAndRelease`], the button whose release ends
     /// the ring of windows, and whether the release opens a window.
     ring: Option<(P, bool)>,
+    /// The ability wheel is in its edit mode.
+    wheel: Option<Editing>,
     symbols: PadSymbols,
 }
 
@@ -277,6 +280,40 @@ impl Scene<'_> {
             }
             say(&[button(Role::Back)], "Close".into());
             return out;
+        }
+        match self.wheel {
+            Some(Editing::Order { carries, turns }) => {
+                let steps = [Symbol::DPad(None), Symbol::LeftStick, Symbol::RightStick];
+                say(&steps, "Choose".into());
+                let second = if carries { "Put down" } else { "Pick up" };
+                say(&[button(Role::Second)], second.into());
+                if turns {
+                    let both = [button(Role::Tab(-1)), button(Role::Tab(1))];
+                    say(&both, "Turn the wheel".into());
+                }
+                say(&[button(Role::Options)], "Change buttons".into());
+                say(&[button(Role::Accept)], "Save".into());
+                let leave = [button(Role::Back), button(Role::Start)];
+                say(&leave, "Leave without saving".into());
+                return out;
+            }
+            Some(Editing::Buttons) => {
+                say(&[Symbol::LeftStick, Symbol::RightStick], "Choose".into());
+                say(&[button(Role::Accept)], "Save buttons".into());
+                say(&[button(Role::Back)], "Back without saving".into());
+                say(&[button(Role::Start)], "Leave without saving".into());
+                return out;
+            }
+            Some(Editing::Asks { free, hold }) => {
+                let press = if free { "Use a press" } else { "Accept" };
+                say(&[button(Role::Accept)], press.into());
+                if hold {
+                    say(&[button(Role::Second)], "Use a hold".into());
+                }
+                say(&[button(Role::Back)], "Cancel".into());
+                return out;
+            }
+            None => {}
         }
         if self.carrying {
             say(&[Symbol::DPad(None)], "Move".into());
@@ -502,6 +539,11 @@ struct Bar {
     size: Vec2,
 }
 
+/// Whether the player wants hints while this reads the gamepad.
+fn has_hints(reader: &Reader, settings: &MenuFocusSettings) -> bool {
+    settings.conversation_hints || !matches!(reader, Reader::Conversation { .. })
+}
+
 /// Everything the hints are read from.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Known<'w> {
@@ -513,6 +555,7 @@ struct Known<'w> {
     settings: Res<'w, MenuFocusSettings>,
     symbols: Res<'w, PadSymbols>,
     ring: Res<'w, WindowRing>,
+    wheel: Res<'w, WheelEdit>,
 }
 
 impl Known<'_> {
@@ -527,7 +570,10 @@ impl Known<'_> {
                 && on_pad
                 && self.context.other_reader.is_none()
                 && self.windows.top().is_some_and(|w| !w.keeps_pad),
-            reader: self.context.other_reader.filter(|_| on_pad),
+            reader: self
+                .context
+                .other_reader
+                .filter(|reader| on_pad && has_hints(reader, &self.settings)),
             carrying: self.pointer.is_carrying(),
             free: self.pointer.free().is_some(),
             typing: self.context.typing,
@@ -549,6 +595,7 @@ impl Known<'_> {
                 .ring
                 .waits_for()
                 .filter(|_| self.settings.window_ring == WindowRingStyle::HoldAndRelease),
+            wheel: self.wheel.now(),
             symbols: *self.symbols,
         }
     }
@@ -1074,6 +1121,7 @@ mod tests {
     use crate::flash::window_frame::pad_tests::drawn;
     use crate::menu_focus::Actions;
     use crate::menu_focus::Axis;
+    use crate::menu_focus::wheel_edit::WHEEL_EDIT_ID;
 
     fn live(target: MenuTarget) -> LiveTarget {
         LiveTarget {
@@ -1102,6 +1150,7 @@ mod tests {
             traits: None,
             scrolls: false,
             ring: None,
+            wheel: None,
             symbols: PadSymbols::default(),
         }
     }
@@ -1295,6 +1344,17 @@ mod tests {
     }
 
     #[test]
+    fn the_hints_in_conversations_have_their_own_switch() {
+        let (replies, lit) = (true, false);
+        let conversation = Reader::Conversation { replies, lit };
+        let binding = Reader::Binding { start_leaves: true };
+        let mut settings = MenuFocusSettings::default();
+        assert!(has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+        settings.conversation_hints = false;
+        assert!(!has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+    }
+
+    #[test]
     fn the_ring_and_the_maps_have_their_own_hints() {
         let ring = OpenWindow::new(RING_ID);
         assert_eq!(
@@ -1311,6 +1371,37 @@ mod tests {
         }
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
+        let (edit, turns) = (OpenWindow::new(WHEEL_EDIT_ID), true);
+        let shown = |editing| {
+            texts(&Scene {
+                wheel: Some(editing),
+                ..scene(&edit, None)
+            })
+        };
+        for (carries, x) in [(false, "X Pick up"), (true, "X Put down")] {
+            let all = [
+                "D-pad+Left stick+Stick Choose",
+                x,
+                "LB+RB Turn the wheel",
+                "Y Change buttons",
+                "A Save",
+                "B+Menu Leave without saving",
+            ];
+            assert_eq!(shown(Editing::Order { carries, turns }), all);
+        }
+        let buttons = [
+            "Left stick+Stick Choose",
+            "A Save buttons",
+            "B Back without saving",
+            "Menu Leave without saving",
+        ];
+        assert_eq!(shown(Editing::Buttons), buttons);
+        for (free, accept) in [(false, "A Accept"), (true, "A Use a press")] {
+            let asks = [accept, "X Use a hold", "B Cancel"];
+            assert_eq!(shown(Editing::Asks { free, hold: true }), asks);
+            let asks = [accept, "B Cancel"];
+            assert_eq!(shown(Editing::Asks { free, hold: false }), asks);
+        }
     }
 
     #[test]

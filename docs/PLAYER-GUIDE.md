@@ -57,6 +57,22 @@ Windows on the Key Bindings tab in Preferences. At first C opens the character
 sheet, I and B the inventory, M the map, L the mission log, P the abilities, F9 the
 Interface Editor and F10 Preferences.
 
+**Swapping keys.** You can give an action a key or a button that another action
+uses. The two actions then swap, so the other action gets the old key, and the
+Key Bindings tab tells you so. If there was no old key, the other action loses
+its key. The A and B buttons can be used for everything except a quickbar slot,
+because they save or throw away the change of buttons in the ability wheel.
+
+**Press or hold.** A gamepad button can do one thing when you press it and another
+when you hold it. When you choose a button on the Key Bindings tab, hold it for half a
+second. The game then asks whether you mean a hold or a press. A button for an action
+that lasts while you hold it, such as Attack, Block or Sprint, has no room for a second
+action.
+
+Button Hold Time, on the Gamepad page of the Addons tab in Preferences, sets how
+long you hold a button until its hold starts. You can choose 150 to 350 milliseconds. It
+is 350 at first. A shorter press counts as a tap.
+
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
 hidden, it comes back by itself for as long as a window, a menu, the chat box or
@@ -234,11 +250,54 @@ style. Point at an entry with the mouse or the right stick, and let go to use it
 Letting go in the middle uses nothing. The wheel holds the abilities on your
 bar first, in the bar's order. The medpacs, stims and adrenals in your
 bag follow, then your toggles, such as Stealth, and then your other abilities. A
-toggle that is on shows ON. While the wheel is on, the first two quickbars are hidden,
-but their keys still work. They come back while the Abilities window or the
-Interface Editor is open. The mouse wheel turns a long ring, and it also picks
+toggle that is on shows ON. The mouse wheel turns a long ring, and it also picks
 between several items of one kind. Grenades are not on the wheel. The game runs
 at 25% speed while the wheel is open, and you can turn that off.
+
+While the wheel is turned on, the quick keys use its places and not the
+quickbar's. Quick key 1 uses the place at the top, and the numbers go around
+clockwise. The wheel does not have to be open for that. A quick key whose place
+holds items uses the best item of that kind. The first two quickbars are hidden.
+They come back while the Abilities window or the Interface Editor is open.
+
+In the open wheel, the middle shows the name of the ability that you highlight.
+Under the name it shows the gamepad button of that ability's quick key. If the
+quick key has no gamepad button, or while you use the mouse and the keyboard, it
+shows the name of the quick key, such as Quick Key 4. While you highlight
+nothing, the middle shows the button that opens the edit mode.
+
+To edit the wheel, open it and click the right stick. With a mouse, click the
+mouse wheel. The wheel then stays open without its key.
+
+- Either stick, the D-pad or the mouse choose a place. If one of the sticks drifts, it
+  does not disturb the other one. Your character stands still meanwhile.
+- X picks up what stands there. Press X at another place to swap the two. With a
+  mouse that is the left button.
+- A saves the new order, and so does Enter.
+- B and Start leave the edit mode without the new order, and so does Escape.
+- LB and RB turn a ring that is too long to show every place at once.
+- Y changes the gamepad buttons of the quick keys.
+
+Each place shows the gamepad button of its quick key. It shows a number from Q1
+to Q12 if that quick key has no gamepad button, or while you use the mouse and
+the keyboard. Every loadout keeps its own order.
+
+To change the buttons of the quick keys, press Y in the edit mode. Choose an
+ability with a stick, and press the gamepad button that you want for it. If nothing
+uses that button yet, the quick key gets it at once. The game asks you first if
+another action uses the button already, or if you hold the button for half a second:
+
+- A puts the quick key on a press of the button. If another action had the button, it
+  gets the quick key's old one.
+- X puts the quick key on a hold of the button. A tap of the button keeps its
+  old action. A button for an action that you hold, such as Attack or Block, has
+  no room for this.
+- B changes nothing.
+
+When you are done, A saves the new buttons, and the Key Bindings tab in Preferences
+shows them too. B goes back to the order of the wheel without the new buttons, and
+Start leaves the edit mode without them. So neither A nor B can be the button of a
+quick key. They can be the button of every other action.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
@@ -333,12 +392,14 @@ symbols of the gamepad you use.
 | LT and RT | Go to the previous or next page. |
 | Right stick | Scrolls a list, turns a character, or moves and zooms a map. |
 | Right stick click | Turns a free pointer on or off. The right stick then moves it like a mouse. |
-| Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
-| Start (hold) | Opens a ring with eight windows. Point at one with the D-pad or the right stick, and let go of Start to open it. |
+| Start | Closes all windows. If no window is open, it opens the Escape menu. |
 
 - **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
   through the tabs at the bottom.
-- **Ring of windows.** The Window Ring option on the Gamepad page has two
+- **Ring of windows.** Hold LB while no window is open, and a ring with eight windows
+  opens. Point at one with the D-pad or the right stick, and let go of LB to open it. A
+  short press of LB still does what LB is set to. If you press another button with LB,
+  the ring does not open. The Window Ring option on the Gamepad page has two
   settings. With Stay Open, the ring stays on the screen if you let go of the button
   without pointing at a window. You then press A to open one, or B to close the ring.
   With Hold and Release, the ring always closes when you let go of the button. It
@@ -354,7 +415,7 @@ symbols of the gamepad you use.
 - **The button of the ring.** The ring of windows can open with another button. Choose
   it in the row Window Ring under Menus & Windows, on the Key Bindings tab in
   Preferences. If the button already does something, it still does that when you tap
-  it, and the ring opens when you hold it for a third of a second. If it does nothing
+  it, and the ring opens when you hold it for the Button Hold Time. If it does nothing
   yet, the ring opens as soon as you press it. A button for an action that you hold,
   such as Attack, Block or Sprint, loses that action. While a window is open, only
   Start, Select and a click of the left stick can open the ring, because the other
@@ -498,7 +559,8 @@ first:
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, its dead zone, and how windows
   work with a gamepad. You can set the repeat speed of the D-pad, the speed of the
-  free pointer, the button symbols and the hint bar.
+  free pointer, the button symbols and the hint bar. Button Hold Time sets how long
+  you hold a button until its hold starts.
   You can choose what the ring of windows does when you let go of its button. You can
   also swap A and B, or turn the feature off.
 

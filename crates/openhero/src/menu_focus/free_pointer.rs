@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::ring::RING_ID;
+use super::wheel_edit::WHEEL_EDIT_ID;
 use super::{MenuAct, MenuFocusSettings, MenuPointer, MenuPress};
 
 /// How much faster the pointer gets while the stick stays tilted, and how
@@ -77,7 +78,9 @@ fn steer(
 ) {
     let clicks = presses
         .read()
-        .filter(|p| p.act == MenuAct::FreePointer && !p.is_for(RING_ID))
+        .filter(|p| {
+            p.act == MenuAct::FreePointer && ![RING_ID, WHEEL_EDIT_ID].iter().any(|id| p.is_for(id))
+        })
         .count();
     if clicks == 0 && pointer.free().is_none() {
         run.far = 0.0;

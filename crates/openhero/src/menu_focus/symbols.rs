@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
@@ -228,7 +229,7 @@ fn choose(
     now.family = shown(settings.symbols, now.detected, now.by_steam);
     now.swap = settings.swap_a_and_b;
     symbols.set_if_neq(now);
-    WORDS.store(pack(focus.is_shown(), now), Ordering::Relaxed);
+    set_words(pack(focus.is_shown(), now));
 }
 
 // --- Words ----------------------------------------------------------------
@@ -236,7 +237,21 @@ fn choose(
 /// What texts name, because much of the code that writes them has no access to
 /// Bevy's resources: whether a gamepad is in use, A and B swapped, and the
 /// family. It is 0, the mouse, until [`choose`] runs.
+#[cfg(not(test))]
 static WORDS: AtomicU8 = AtomicU8::new(0);
+
+// Tests run side by side, so each has words of its own.
+#[cfg(test)]
+thread_local! {
+    static WORDS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn set_words(words: u8) {
+    #[cfg(not(test))]
+    WORDS.store(words, Ordering::Relaxed);
+    #[cfg(test)]
+    WORDS.set(words);
+}
 
 fn pack(pad: bool, symbols: PadSymbols) -> u8 {
     u8::from(pad) | u8::from(symbols.swap) << 1 | (symbols.family as u8) << 2
@@ -260,7 +275,11 @@ fn unpack(words: u8) -> (bool, PadSymbols) {
 }
 
 fn words() -> (bool, PadSymbols) {
-    unpack(WORDS.load(Ordering::Relaxed))
+    #[cfg(not(test))]
+    let words = WORDS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let words = WORDS.get();
+    unpack(words)
 }
 
 /// Whether a tooltip should name the gamepad's buttons and not the mouse's.
@@ -379,6 +398,12 @@ enum Look {
     Menu,
     /// Any other button: its name on a wide one.
     Wide(Cow<'static, str>),
+}
+
+/// Whether the drawing of a button is wider than it is high.
+pub(crate) fn is_wide(button: PadButton) -> bool {
+    use PadButton as P;
+    !matches!(button, P::South | P::East | P::West | P::North)
 }
 
 fn look(family: Family, button: PadButton) -> Look {

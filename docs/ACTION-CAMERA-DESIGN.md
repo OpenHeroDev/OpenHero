@@ -447,7 +447,11 @@ It is on the Combat page of the Addons tab in Preferences.
 - Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
 - The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The kinds of item in the bag follow, then the toggles that are not on the bar, and then the character's other active abilities. The groups have a small gap between them. Passive abilities are left out.
 - The items and toggles are the same ones that the Tactical style's cards hold. A toggle that is on shows ON.
-- The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
+- While the option is on, the quick keys use the wheel's places and not the bar's, also when the wheel is closed. Quick key 1 is the place at the top, and the numbers go around clockwise. The three kinds of item always count as places, also when the bag has none of a kind. The open wheel leaves such a kind out.
+- A quick key whose place holds items uses the best item of that kind.
+- The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The bars come back while the Abilities window or the Interface Editor is open.
+- A click of the right stick in the open wheel opens its edit mode, and so does a click of the mouse wheel. The click does nothing else then. X picks up a place and swaps it with another one, A saves and B cancels. The places show the gamepad buttons of their quick keys, or Q1 to Q12. Only the edit mode shows them.
+- Each loadout saves its own order. An ability that the character no longer has leaves its place to one that has none yet.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
 - Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
 - An entry does not show how many charges an ability has left.

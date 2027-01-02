@@ -292,6 +292,7 @@ mod tests {
             discipline_key: format!("{style}_discipline"),
             utilities: [1; 8],
             quickbar: vec![format!("{style}_bar")],
+            wheel: Vec::new(),
             gear: vec![gear_entry(1, item)],
             outfit: Some(2),
         }

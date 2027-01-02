@@ -121,7 +121,7 @@ const DEBT_MARKS: usize = (sim::BLOCK_DEBT_MAX / 100) as usize;
 /// Whether the marks beside the crosshair can show. The ability wheel
 /// opens in the same place.
 fn marks_fit(g: &Game) -> bool {
-    in_play(g) && g.defeat.is_none() && !g.ability_wheel.open
+    in_play(g) && g.defeat.is_none() && !g.wheel_is_up()
 }
 
 /// How many marks for borrowed Focus or Rage show. A part of a point counts as
@@ -216,7 +216,7 @@ impl ReticleState {
 /// Evaluates the current frame's [`ReticleState`] from [`Game`].
 pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     // The ability wheel opens where the crosshair is.
-    let in_view = action_view(g) && !g.rig.cursor_free && !g.ability_wheel.open;
+    let in_view = action_view(g) && !g.rig.cursor_free && !g.wheel_is_up();
 
     let opacity = g.menu.gameplay.action_reticle_opacity.clamp(0.1, 1.0);
     let me = g.world.unit(PLAYER);
@@ -406,7 +406,7 @@ impl KeySpot {
 fn compute_key_marker(g: &Game) -> Option<(InteractTarget, String)> {
     if !action_view(g)
         || g.rig.cursor_free
-        || g.ability_wheel.open
+        || g.wheel_is_up()
         || g.defeat.is_some()
         || !g.menu.gameplay.action_interact_prompt
     {
@@ -1589,7 +1589,7 @@ fn update_cover_marker(
     let Ok((mut node, mut vis)) = cap.single_mut() else {
         return;
     };
-    let shown = marker.filter(|_| !g.ability_wheel.open).and_then(|m| {
+    let shown = marker.filter(|_| !g.wheel_is_up()).and_then(|m| {
         let key = cover_key(g)?;
         let (camera, at) = cameras.single().ok()?;
         let top = m.place + Vec3::Y * m.key_height;

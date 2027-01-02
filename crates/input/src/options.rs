@@ -1145,6 +1145,7 @@ impl Rules {
 pub const MENU_REPEAT_DELAY: (f32, f32) = (0.1, 1.0);
 pub const MENU_REPEAT_SPEED: (f32, f32) = (2.0, 30.0);
 pub const MENU_POINTER_SPEED: (f32, f32) = (0.2, 2.0);
+pub const BUTTON_HOLD_TIME: (f32, f32) = (0.15, crate::HOLD_SECONDS);
 
 /// `value` as one of those sliders allows it, with two decimals.
 pub fn menu_number(value: f32, (lowest, highest): (f32, f32)) -> f32 {
@@ -1256,7 +1257,12 @@ pub struct GamepadMenus {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    /// The hint bar is there in conversations too.
+    pub conversation_hints: bool,
     pub window_ring: WindowRingStyle,
+    /// How long a button has to be held until it does what its hold is bound
+    /// to, in seconds ([`BUTTON_HOLD_TIME`]).
+    pub hold_time: f32,
 }
 
 impl Default for GamepadMenus {
@@ -1269,7 +1275,9 @@ impl Default for GamepadMenus {
             symbols: PadSymbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            conversation_hints: true,
             window_ring: WindowRingStyle::StayOpen,
+            hold_time: crate::HOLD_SECONDS,
         }
     }
 }
@@ -1278,7 +1286,7 @@ impl GamepadMenus {
     /// One line per setting, for the `gameplay.txt` file.
     fn to_text(self) -> String {
         format!(
-            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_ring {}\n",
+            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_conversation_hints {}\ngamepad_menu_ring {}\ngamepad_hold_time {:.2}\n",
             u8::from(self.enabled),
             menu_number(self.repeat_delay, MENU_REPEAT_DELAY),
             menu_number(self.repeat_speed, MENU_REPEAT_SPEED),
@@ -1286,7 +1294,9 @@ impl GamepadMenus {
             self.symbols.key(),
             u8::from(self.swap_a_and_b),
             u8::from(self.hint_bar),
+            u8::from(self.conversation_hints),
             self.window_ring.key(),
+            menu_number(self.hold_time, BUTTON_HOLD_TIME),
         )
     }
 
@@ -1309,6 +1319,7 @@ impl GamepadMenus {
             "gamepad_menu_focus" => switch(&mut self.enabled),
             "gamepad_menu_repeat_delay" => number(&mut self.repeat_delay, MENU_REPEAT_DELAY),
             "gamepad_menu_repeat_speed" => number(&mut self.repeat_speed, MENU_REPEAT_SPEED),
+            "gamepad_hold_time" => number(&mut self.hold_time, BUTTON_HOLD_TIME),
             "gamepad_menu_pointer_speed" => {
                 number(&mut self.free_pointer_speed, MENU_POINTER_SPEED);
             }
@@ -1317,6 +1328,7 @@ impl GamepadMenus {
             }
             "gamepad_menu_swap_a_b" => switch(&mut self.swap_a_and_b),
             "gamepad_menu_hints" => switch(&mut self.hint_bar),
+            "gamepad_menu_conversation_hints" => switch(&mut self.conversation_hints),
             "gamepad_menu_ring" => {
                 self.window_ring = WindowRingStyle::from_key(value).unwrap_or(self.window_ring);
             }
@@ -4030,11 +4042,13 @@ mod tests {
             g.gamepad_menus = GamepadMenus {
                 enabled: false,
                 repeat_delay: 0.45,
+                hold_time: 0.2,
                 repeat_speed: 17.0,
                 free_pointer_speed: 1.3,
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: WindowRingStyle::HoldAndRelease,
             };
             assert_eq!(Gameplay::load(Some(&g.to_text()), false), g);
@@ -4048,16 +4062,16 @@ mod tests {
     fn odd_values_for_gamepad_menus_stay_within_the_limits() {
         let read = |text: &str| Gameplay::from_text(text).gamepad_menus;
         let low = read(
-            "gamepad_menu_repeat_delay -4\ngamepad_menu_repeat_speed 0\ngamepad_menu_pointer_speed 0\n",
+            "gamepad_menu_repeat_delay -4\ngamepad_menu_repeat_speed 0\ngamepad_menu_pointer_speed 0\ngamepad_hold_time 0\n",
         );
         let high = read(
-            "gamepad_menu_repeat_delay 90\ngamepad_menu_repeat_speed 900\ngamepad_menu_pointer_speed 55\n",
+            "gamepad_menu_repeat_delay 90\ngamepad_menu_repeat_speed 900\ngamepad_menu_pointer_speed 55\ngamepad_hold_time 2\n",
         );
         let numbers = |m: GamepadMenus| (m.repeat_delay, m.repeat_speed, m.free_pointer_speed);
         assert_eq!(numbers(low), (0.1, 2.0, 0.2));
         assert_eq!(numbers(high), (1.0, 30.0, 2.0));
         let nonsense = read(
-            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_ring round\ngamepad_menu_hints\n",
+            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_ring round\ngamepad_menu_hints\ngamepad_hold_time soon\n",
         );
         assert_eq!(nonsense, GamepadMenus::default());
         assert_eq!(

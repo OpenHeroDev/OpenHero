@@ -1,8 +1,8 @@
 //! The ring of windows. Holding its button opens it, and it opens one of eight
 //! windows. It is the ability wheel's drawing with names in place of icons.
 //!
-//! The button is Start, unless the player chose another one on the Key Bindings
-//! page ([`input::Profile::ring_buttons`]).
+//! The button is the left bumper, unless the player chose another one on the Key
+//! Bindings page ([`input::Profile::ring_buttons`]).
 //!
 //! # Choosing
 //!
@@ -28,8 +28,8 @@
 //!
 //! The left stick moves the character and never chooses. The ability wheel has
 //! the same rule, and the gamepad's left stick stays with the game while any
-//! window is open. The D-pad is under the same thumb, so a player can hold
-//! Start with one hand and choose with the other.
+//! window is open. The D-pad is under the same thumb, so a player who holds the
+//! bumper chooses with either thumb.
 //!
 //! # The order in a frame
 //!
@@ -130,7 +130,7 @@ const ENTRIES: [(Action, &str, &str); 8] = [
 
 /// Watches how fast the right stick comes back.
 #[derive(Debug, Default)]
-struct Thumb {
+pub(super) struct Thumb {
     /// The stick's tilt, but it falls no faster than [`THUMB_SPEED`].
     tilt: f32,
     /// The stick was pushed in the frame before.
@@ -142,7 +142,7 @@ struct Thumb {
 impl Thumb {
     /// Whether the stick is on its way back without the thumb. Its direction
     /// means nothing then.
-    fn has_left(&mut self, stick: Vec2, seconds: f32) -> bool {
+    pub(super) fn has_left(&mut self, stick: Vec2, seconds: f32) -> bool {
         // [`MenuPad`] gives no tilt below its dead zone, so the last step to
         // zero says nothing about the speed.
         let tilt = stick.length().max(STICK_DEAD);
@@ -304,11 +304,12 @@ fn buttons_down<'a>(
     down
 }
 
-/// Whether the ring may be on the screen at all.
-fn allowed(g: &crate::Game, windows: &MenuWindows, loading: bool) -> bool {
+/// Whether a ring may be on the screen at all. `id` is its own name among the
+/// windows.
+pub(super) fn allowed(g: &crate::Game, windows: &MenuWindows, loading: bool, id: &str) -> bool {
     let covered = windows
         .top()
-        .is_some_and(|w| w.layer.is_modal() && w.id != *RING_ID);
+        .is_some_and(|w| w.layer.is_modal() && w.id != *id);
     g.flash_hud
         && !covered
         && !loading
@@ -350,7 +351,7 @@ impl Plugin for RingPlugin {
 }
 
 /// The size of the screen in the units of [`Val::Px`].
-fn screen_of(window: &Window, ui_scale: &UiScale) -> Vec2 {
+pub(super) fn screen_of(window: &Window, ui_scale: &UiScale) -> Vec2 {
     Vec2::new(window.width(), window.height()) / ui_scale.0.max(0.01)
 }
 
@@ -413,7 +414,8 @@ fn run(
     // With the menu focus switched off, the ring could not have the gamepad.
     // No other window opens beside the area picker and the enemy list.
     let picking = pickers.0.is_some() || pickers.1.is_some();
-    let may = settings.enabled && !picking && allowed(&game, &windows, !loading.is_empty());
+    let may =
+        settings.enabled && !picking && allowed(&game, &windows, !loading.is_empty(), RING_ID);
     if !ring.is_open() {
         if !asked || !may {
             return;
@@ -489,7 +491,7 @@ fn run(
 }
 
 /// The square around the ring, in physical pixels.
-fn place(window: &Window, ui_scale: &UiScale, scale: f32, radius: f32) -> Rect {
+pub(super) fn place(window: &Window, ui_scale: &UiScale, scale: f32, radius: f32) -> Rect {
     let reach = ability_wheel::reach_of(screen_of(window, ui_scale), scale, radius);
     let pixels = window.scale_factor() * ui_scale.0.max(0.01);
     let middle = Vec2::new(

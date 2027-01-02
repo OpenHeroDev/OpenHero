@@ -294,6 +294,17 @@ pub struct Modifiers {
 }
 
 impl Modifiers {
+    /// Whether `source` is one of these buttons.
+    fn names(&self, source: &Source) -> bool {
+        match source {
+            Source::Pad(PadButton::LeftTrigger) => self.lt,
+            Source::Pad(PadButton::RightTrigger) => self.rt,
+            Source::Pad(PadButton::LeftBumper) => self.lb,
+            Source::Pad(PadButton::RightBumper) => self.rb,
+            _ => false,
+        }
+    }
+
     pub const NONE: Modifiers = Modifiers::triggers(false, false);
     pub const LB: Modifiers = Modifiers {
         lb: true,
@@ -662,8 +673,8 @@ impl Profile {
 
     /// A starting gamepad scheme: face buttons are bar slots, triggers pick
     /// the bar, bumpers target, sticks move and look. Select opens the map,
-    /// and the inventory while the left trigger is held. Start opens the menu,
-    /// and the ring of windows when it is held.
+    /// and the inventory while the left trigger is held. Start opens the menu.
+    /// The left bumper opens the ring of windows when it is held.
     pub fn gamepad() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -711,7 +722,8 @@ impl Profile {
     /// D-pad left swaps bars and D-pad right swaps the camera's shoulder.
     /// Both bumpers held together open the ability wheel. Select switches the
     /// action camera, and opens the inventory while the left bumper is held.
-    /// Start opens the menu, and the ring of windows when it is held.
+    /// Start opens the menu. The left bumper opens the ring of windows when it
+    /// is held by itself.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -973,15 +985,27 @@ impl Profile {
     }
 
     /// Gives a gamepad profile saved before the button of the ring of windows
-    /// could be chosen its default, once: the hold of the button that opens
-    /// the menu. A profile in which a button opens the ring already keeps that
-    /// one. [`Profile::parse`] calls it.
+    /// could be chosen its default, once: the hold of the left bumper. If that
+    /// has no room for a hold, it is the hold of the button that opens the menu.
+    /// A profile in which a button opens the ring already keeps that one.
+    /// [`Profile::parse`] calls it.
     fn add_ring_button(&mut self) {
         if self.ring_button || !self.binds.keys().any(|b| b.source.is_pad()) {
             return;
         }
         self.ring_button = true;
         if !self.ring_buttons().is_empty() {
+            return;
+        }
+        let bumper = Binding {
+            source: Source::Pad(PadButton::LeftBumper),
+            when: Modifiers::NONE,
+        };
+        let has_room = !self.binds.get(&bumper).is_some_and(|a| a.lasts());
+        if let Some(hold) = bumper.held().filter(|_| has_room)
+            && !self.binds.contains_key(&hold)
+        {
+            self.binds.insert(hold, Action::WindowRing);
             return;
         }
         let menu = self.binds.iter().filter(|(_, a)| **a == Action::Menu);
@@ -1068,7 +1092,7 @@ impl Profile {
 // ring_button true    # the pad's button for the ring of windows was added
 //                     # already
 // bind pad:south lt = slot 1 0
-// bind hold:start = window_ring   # the button held, beside its tap
+// bind hold:lb = window_ring      # the button held, beside its tap
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
 // bind key:KeyL = mission_log
@@ -1601,7 +1625,8 @@ struct Waiting {
 }
 
 /// How long a gamepad button has to be down for a hold ([`Source::PadHold`]),
-/// in seconds. A shorter press is a tap.
+/// in seconds, until the player chooses a shorter time. A shorter press is a
+/// tap.
 pub const HOLD_SECONDS: f32 = 0.35;
 
 /// Trigger travel that counts as held for chords.
@@ -1658,16 +1683,16 @@ impl Mapper {
 
     /// Counts `seconds` of real time for the gamepad buttons that wait for a
     /// tap or a hold. The game's clock would be wrong, because the ability
-    /// wheel slows it. After [`HOLD_SECONDS`] a button starts the action of its
-    /// hold, which goes on until the button is let go. Call it each frame after
-    /// the presses and releases, before [`Mapper::finish`].
-    pub fn pass_hold_time(&mut self, seconds: f32) {
+    /// wheel slows it. After `hold_time` seconds a button starts the action of
+    /// its hold, which goes on until the button is let go. Call it each frame
+    /// after the presses and releases, before [`Mapper::finish`].
+    pub fn pass_hold_time(&mut self, seconds: f32, hold_time: f32) {
         for button in &mut self.waiting {
             if !std::mem::take(&mut button.fresh) {
                 button.held += seconds;
             }
         }
-        for button in self.waiting.extract_if(.., |b| b.held >= HOLD_SECONDS) {
+        for button in self.waiting.extract_if(.., |b| b.held >= hold_time) {
             start(
                 &mut self.active,
                 &mut self.frame,
@@ -1776,6 +1801,18 @@ impl Mapper {
         self.active.get(s).copied()
     }
 
+    /// The action that a tap of `s` starts, while `s` is down and may still
+    /// become a hold.
+    pub fn tap_of(&self, s: &Source) -> Option<Action> {
+        self.waiting.iter().find(|b| b.source == *s)?.tap
+    }
+
+    /// `s` was pressed together with another button. If it is still waiting,
+    /// it is neither a tap nor a hold any more.
+    pub fn use_up(&mut self, s: &Source) {
+        self.waiting.retain(|b| b.source != *s);
+    }
+
     /// Lets go of every key that `is_down` says is up. A key can come up
     /// while a conversation or a list has the keyboard, and the mapper never
     /// hears of it. Without this the character would go on turning.
@@ -1834,7 +1871,15 @@ impl Mapper {
             return;
         }
         let own = self.lookup_with(&s);
-        if let Some(hold) = self.hold_of(&s, own) {
+        // A bumper or a trigger that is down for this button is in use with
+        // that. It is neither tapped nor held by itself any more.
+        if let Some((_, when)) = own {
+            self.waiting.retain(|b| !when.names(&b.source));
+        }
+        // A bumper that goes down after the other one is pressed together with
+        // it, so it does not wait for a hold.
+        let paired = other_bumper(&s).is_some_and(|other| self.down.contains(&other));
+        if let Some(hold) = self.hold_of(&s, own).filter(|_| !paired) {
             self.waiting.push(Waiting {
                 source: s,
                 tap: own.map(|(action, _)| action),
@@ -2411,7 +2456,7 @@ mod tests {
 
     #[test]
     fn plain_bumpers_are_let_go_one_at_a_time() {
-        let mut m = Mapper::new(vec![Profile::gamepad()]);
+        let mut m = Mapper::new(vec![ring_on_start(Profile::gamepad())]);
         m.press(Source::Pad(LeftBumper));
         m.press(Source::Pad(RightBumper));
         m.finish(0.016);
@@ -2923,6 +2968,71 @@ mod tests {
         assert!(!keys.inventory_button);
     }
 
+    /// The ring of windows moves from the left bumper to the hold of Start.
+    fn ring_on_start(mut p: Profile) -> Profile {
+        p.rebind(Action::WindowRing, Source::Pad(Start), Modifiers::NONE);
+        p
+    }
+
+    #[test]
+    fn a_hold_of_the_left_bumper_opens_the_ring_unless_it_is_part_of_a_chord() {
+        let (lb, rb) = (Source::Pad(LeftBumper), Source::Pad(RightBumper));
+        let ring = Action::WindowRing;
+        for (p, tap) in [
+            (Profile::gamepad(), Some(Action::TargetPrevious)),
+            (Profile::gamepad_tactical(), Some(Action::TargetPrevious)),
+            (Profile::gamepad_action(), None),
+        ] {
+            let mut m = Mapper::new(vec![p]);
+            m.press(lb.clone());
+            assert!(after(&mut m, 0.016).pressed.is_empty());
+            m.release(lb.clone());
+            let tapped: Vec<Action> = tap.into_iter().collect();
+            assert_eq!(after(&mut m, 0.016).pressed, tapped);
+            m.press(lb.clone());
+            after(&mut m, 0.016);
+            assert_eq!(after(&mut m, HOLD_SECONDS).pressed, [ring]);
+            m.release(lb.clone());
+            after(&mut m, 0.016);
+            // Start only opens the menu, and so at once.
+            m.press(Source::Pad(Start));
+            assert_eq!(after(&mut m, 0.0).pressed, [Action::Menu]);
+        }
+        // In the action style both bumpers open the ability wheel, in either
+        // order, and the left one goes with other buttons too. A tap of it
+        // would use the fourth slot here.
+        let slot = |slot| Action::Slot { bar: 0, slot };
+        let mut p = Profile::gamepad_action();
+        p.bind(lb.clone(), Modifiers::NONE, slot(3));
+        for (second, does) in [
+            (rb.clone(), Action::AbilityWheel),
+            (Source::Pad(West), slot(7)),
+        ] {
+            let mut m = Mapper::new(vec![p.clone()]);
+            m.press(lb.clone());
+            after(&mut m, 0.1);
+            m.press(second.clone());
+            assert_eq!(after(&mut m, 0.0).pressed, [does]);
+            assert!(after(&mut m, 1.0).pressed.is_empty(), "{does:?}");
+            m.release(second);
+            m.release(lb.clone());
+            assert!(after(&mut m, 0.0).pressed.is_empty(), "{does:?}");
+        }
+        let mut m = Mapper::new(vec![p]);
+        m.press(rb.clone());
+        m.press(lb.clone());
+        assert_eq!(after(&mut m, 0.0).pressed, [Action::AbilityWheel]);
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+        // Without a use for both, the second one acts at once, and no ring
+        // opens over what the first one holds open.
+        let mut m = Mapper::new(vec![Profile::gamepad()]);
+        m.press(rb);
+        m.press(lb);
+        let pressed = after(&mut m, 0.0).pressed;
+        assert_eq!(pressed, [Action::TargetNext, Action::TargetPrevious]);
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+    }
+
     #[test]
     fn a_tap_of_the_pads_menu_button_opens_the_menu_and_a_hold_the_ring() {
         let start = Source::Pad(Start);
@@ -2931,9 +3041,9 @@ mod tests {
             Profile::gamepad_tactical(),
             Profile::gamepad_action(),
         ] {
-            let mut m = Mapper::new(vec![Profile::keyboard_mouse(), p]);
+            let mut m = Mapper::new(vec![Profile::keyboard_mouse(), ring_on_start(p)]);
             let step = |m: &mut Mapper, seconds: f32| {
-                m.pass_hold_time(seconds);
+                m.pass_hold_time(seconds, HOLD_SECONDS);
                 m.finish(0.016).pressed
             };
             // The time before the press does not count, however long it was.
@@ -2972,7 +3082,7 @@ mod tests {
 
     /// One frame after `seconds` of real time.
     fn after(m: &mut Mapper, seconds: f32) -> Frame {
-        m.pass_hold_time(seconds);
+        m.pass_hold_time(seconds, HOLD_SECONDS);
         m.finish(0.016)
     }
 
@@ -3030,7 +3140,7 @@ mod tests {
 
     #[test]
     fn two_buttons_can_wait_at_once() {
-        let mut p = Profile::gamepad();
+        let mut p = ring_on_start(Profile::gamepad());
         p.put(
             Binding {
                 source: Source::Pad(DPadDown),
@@ -3097,8 +3207,8 @@ mod tests {
             Profile::gamepad_tactical(),
             Profile::gamepad_action(),
         ] {
-            assert_eq!(p.binds.get(&hold(Start)), Some(&Action::WindowRing));
-            assert!(p.to_text().contains("bind hold:start = window_ring\n"));
+            assert_eq!(p.binds.get(&hold(LeftBumper)), Some(&Action::WindowRing));
+            assert!(p.to_text().contains("bind hold:lb = window_ring\n"));
             assert_eq!(Profile::parse(&p.to_text()).unwrap().binds, p.binds);
 
             let mut old = p.clone();
@@ -3110,7 +3220,9 @@ mod tests {
             let new = Profile::parse(&old.to_text()).unwrap();
             assert!(new.ring_button && new.binds == p.binds);
 
-            // It goes to the button that opens the menu.
+            // It goes to the button that opens the menu if the bumper has no
+            // room for a hold.
+            old.bind(Source::Pad(LeftBumper), Modifiers::NONE, Action::Block);
             old.rebind(Action::Menu, Source::Pad(Select), Modifiers::NONE);
             let new = Profile::parse(&old.to_text()).unwrap();
             assert_eq!(new.binds.get(&hold(Select)), Some(&Action::WindowRing));

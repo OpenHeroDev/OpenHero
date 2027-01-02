@@ -3,7 +3,7 @@
 
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
-use openhero_state::{ButtonChanges, START_HOLD_SECONDS, pad_button};
+use openhero_state::{ButtonChanges, pad_button};
 
 use super::MenuFocusSettings;
 use super::nav::Dir;
@@ -201,10 +201,15 @@ impl StartButton {
         self.held = None;
     }
 
-    pub(super) fn step(&mut self, released: bool, seconds: f32) -> Option<StartPress> {
+    pub(super) fn step(
+        &mut self,
+        released: bool,
+        seconds: f32,
+        hold_time: f32,
+    ) -> Option<StartPress> {
         let held = self.held.as_mut()?;
         *held += seconds;
-        if *held >= START_HOLD_SECONDS {
+        if *held >= hold_time {
             self.held = None;
             return Some(StartPress::Hold);
         }

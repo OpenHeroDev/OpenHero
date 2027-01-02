@@ -783,13 +783,17 @@ fn a_press_that_two_gamepads_report_acts_once() {
 fn start_tells_a_tap_from_a_hold() {
     let mut start = StartButton::default();
     start.begin(false);
-    assert_eq!(start.step(true, 0.1), Some(StartPress::Tap));
+    let hold = input::HOLD_SECONDS;
+    assert_eq!(start.step(true, 0.1, hold), Some(StartPress::Tap));
     start.begin(false);
-    assert_eq!(start.step(false, 0.2), None);
-    assert_eq!(start.step(false, 0.2), Some(StartPress::Hold));
-    assert_eq!(start.step(true, 0.1), None);
+    assert_eq!(start.step(false, 0.2, hold), None);
+    assert_eq!(start.step(false, 0.2, hold), Some(StartPress::Hold));
+    assert_eq!(start.step(true, 0.1, hold), None);
+    // The player can choose a shorter time.
+    start.begin(false);
+    assert_eq!(start.step(false, 0.2, 0.15), Some(StartPress::Hold));
     // The release of a press that the game saw.
-    assert_eq!(StartButton::default().step(true, 0.1), None);
+    assert_eq!(StartButton::default().step(true, 0.1, hold), None);
 }
 
 #[test]

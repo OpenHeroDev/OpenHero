@@ -148,6 +148,7 @@ pub(crate) mod symbols;
 mod targets;
 #[cfg(test)]
 mod tests;
+pub(crate) mod wheel_edit;
 mod windows;
 
 use bevy::input::InputSystems;
@@ -191,10 +192,15 @@ pub(crate) struct MenuFocusSettings {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    /// The hint bar is there in conversations too.
+    pub conversation_hints: bool,
     /// The buttons that open the ring of windows, from the player's key
     /// bindings ([`input::Profile::ring_buttons`]).
     pub ring_buttons: Vec<RingButton>,
     pub window_ring: WindowRingStyle,
+    /// How long a button is held until it does what its hold is bound to, in
+    /// seconds.
+    pub hold_time: f32,
 }
 
 impl MenuFocusSettings {
@@ -216,7 +222,9 @@ impl Default for MenuFocusSettings {
             symbols: Symbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            conversation_hints: true,
             window_ring: WindowRingStyle::StayOpen,
+            hold_time: input::HOLD_SECONDS,
             ring_buttons: vec![RingButton {
                 button: PadButton::Start,
                 when: Modifiers::NONE,
@@ -356,6 +364,7 @@ impl Plugin for MenuFocusPlugin {
             symbols::SymbolsPlugin,
             hints::HintsPlugin,
             ring::RingPlugin,
+            wheel_edit::WheelEditPlugin,
             free_pointer::FreePointerPlugin,
             keyboard::KeyboardPlugin,
         ));

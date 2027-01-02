@@ -398,6 +398,8 @@ pub struct Game {
     pub cover_mark: Option<usize>,
     /// The ring of hotbar abilities and items shown while its key is held.
     pub ability_wheel: play::wheel::Wheel,
+    /// What stands in each place of that ring.
+    pub wheel_places: crate::wheel_places::WheelPlaces,
     /// Damped micro-camera shake amplitude in degrees (1.5° kick on Perfect Block, Bash interrupt, Full Heavy on Off-Balance).
     pub action_camera_shake: f32,
     /// Phase accumulator for the damped camera kick oscillation.
@@ -829,6 +831,11 @@ pub struct Talk {
 }
 
 impl Game {
+    /// Whether the ability wheel is on the screen, also in its edit mode.
+    pub fn wheel_is_up(&self) -> bool {
+        self.ability_wheel.open || self.wheel_places.editing
+    }
+
     /// Whether the HUD is hidden now. A window, a menu, a text field, a
     /// conversation or the character creator brings the HUD back while it is
     /// open.

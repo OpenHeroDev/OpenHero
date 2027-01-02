@@ -8,10 +8,11 @@
 
 use bevy::prelude::*;
 use bevy::text::LetterSpacing;
+use bevy::ui::FocusPolicy;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
 use input::options::{ActionRule, CombatStyle};
-use input::{PadButton, Source};
+use input::{Binding, PadButton, Profile, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -23,14 +24,15 @@ use super::super::ui_theme;
 use super::addons_page;
 use super::menubar_ui;
 use super::model::{
-    FeatureCategory, GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot,
-    PrefsTab, SidebarItem, action_slots, format_binding, keybind_rows, sidebar_items,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindCategory, KeyBindProfileKind,
+    PreferencesSnapshot, PrefsTab, SidebarItem, action_name, action_slots, format_binding,
+    hold_for, keybind_rows, sidebar_items,
 };
 use super::{
     BoolId, DropdownId, PREFERENCES_ID, Pane, PrefAction, PreferencesState, PrefsContentScroll,
     PrefsPanel, PrefsRoot, PrefsScrollBar, PrefsSidebarScroll, SliderId, SliderTrack,
     TestingAction, default_question, dropdown_options, dropdown_window, format_slider, get_bool,
-    get_slider, has_tactical_default, page_target, sidebar_target_id, slider_spec,
+    get_slider, has_tactical_default, hold_question, page_target, sidebar_target_id, slider_spec,
     slider_target_id, tab_target_id,
 };
 use crate::menu_focus::symbols::{self, Role};
@@ -163,7 +165,121 @@ pub(super) fn rebuild(
 
         // Bottom tab strip (GAME, KEY BINDINGS, ADDONS).
         build_tab_strip(parent, &ctx);
+
+        if let Some((capture, press)) = state.held_button() {
+            build_hold_question(parent, &ctx, capture, press, &snap.pad_profile);
+        }
     });
+}
+
+/// Covers the window and asks whether an action gets a hold of the gamepad
+/// button that the player held down for it, or a press of that button.
+fn build_hold_question(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    capture: &KeyBindCapture,
+    press: &Binding,
+    pad: &Profile,
+) {
+    let (action, button) = (action_name(capture.action), format_binding(press));
+    let other = |binding: &Binding| {
+        let other = pad.binds.get(binding).filter(|a| **a != capture.action);
+        other.map(|other| action_name(*other))
+    };
+    let hold = hold_for(pad, capture.action, press);
+    let mut text = match &hold {
+        Ok(_) => format!("{action} can start with a hold of {button}, or with a press of it."),
+        Err(other) => format!(
+            "You held {button} down for longer. It has no room for a hold, because {} starts \
+             at the press.",
+            action_name(*other)
+        ),
+    };
+    if let Ok(hold) = &hold {
+        if let Some(other) = other(press) {
+            text += &format!(" A press is {other} now, and stays that if you choose the hold.");
+        }
+        if let Some(other) = other(hold) {
+            text += &format!(" A hold is {other} now.");
+        }
+    }
+    let answer = |label| answer_target(&hold_question(), label);
+    parent
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.65)),
+            // The page behind it takes no clicks.
+            FocusPolicy::Block,
+        ))
+        .with_children(|cover| {
+            widgets::panel(
+                cover,
+                &ctx.style,
+                Node {
+                    width: ctx.px(430.0),
+                    max_width: Val::Percent(92.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: ctx.px(10.0),
+                    padding: UiRect::all(ctx.px(18.0)),
+                    ..default()
+                },
+                Part::SubWindow,
+                Look::default(),
+            )
+            .with_children(|panel| {
+                panel.spawn(ctx.text("Hold or press?", SIZE_HEADING, HEADING));
+                panel.spawn((
+                    ctx.text(&text, SIZE_BODY, TEXT),
+                    TextLayout::justify(Justify::Center),
+                ));
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: ctx.px(8.0),
+                        margin: UiRect::top(ctx.px(4.0)),
+                        ..default()
+                    })
+                    .with_children(|btns| {
+                        if hold.is_ok() {
+                            spawn_footer_btn(
+                                btns,
+                                ctx,
+                                &format!("HOLD {button}"),
+                                true,
+                                PrefAction::TakeHeldButton { hold: true },
+                                answer("hold").click("Use a hold").first(),
+                            );
+                        }
+                        let press = answer("press").click("Use a press");
+                        spawn_footer_btn(
+                            btns,
+                            ctx,
+                            &format!("PRESS {button}"),
+                            true,
+                            PrefAction::TakeHeldButton { hold: false },
+                            if hold.is_ok() { press } else { press.first() },
+                        );
+                        spawn_footer_btn(
+                            btns,
+                            ctx,
+                            "CANCEL",
+                            true,
+                            PrefAction::DropHeldButton,
+                            answer("cancel").click("Cancel"),
+                        );
+                    });
+            });
+        });
 }
 
 /// The focus starts on the page that is open.
@@ -182,9 +298,9 @@ fn footer_target(ctx: &DrawCtx, label: &str) -> MenuTarget {
         .neighbour(Dir::Down, Neighbour::To(tab_target_id(ctx.state.tab)))
 }
 
-/// An answer to the question whether the page should be reset.
-fn answer_target(label: &str) -> MenuTarget {
-    MenuTarget::new(default_question().as_str(), TargetId::of("answers", label)).in_list("answers")
+/// An answer to the question with this window.
+fn answer_target(question: &str, label: &str) -> MenuTarget {
+    MenuTarget::new(question, TargetId::of("answers", label)).in_list("answers")
 }
 
 fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[SidebarItem]) {
@@ -448,7 +564,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 "YES, RESET",
                                 true,
                                 PrefAction::FooterConfirmDefaultYes,
-                                answer_target("yes").click("Reset the page"),
+                                answer_target(&default_question(), "yes").click("Reset the page"),
                             );
                             spawn_footer_btn(
                                 btns,
@@ -456,7 +572,9 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 "CANCEL",
                                 true,
                                 PrefAction::FooterConfirmDefaultNo,
-                                answer_target("no").click("Cancel").first(),
+                                answer_target(&default_question(), "no")
+                                    .click("Cancel")
+                                    .first(),
                             );
                         });
                     });
@@ -1687,7 +1805,7 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Ability Wheel",
                     BoolId::AbilityWheel,
                     true,
-                    "Holding the ability wheel key shows a ring of the quickbar abilities in their order, the other abilities, the usable items and the toggles. Letting go of the key uses the one that is lit. The first two quickbars are hidden while this is on, and their keys still work. They show again while the Abilities window or the Interface Editor is open.",
+                    "Holding the ability wheel key shows a ring of the quickbar abilities in their order, the other abilities, the usable items and the toggles. Letting go of the key uses the one that is lit. While this is on, the quick keys use the places of the wheel and not the quickbar, also when the wheel is closed. To rearrange the wheel, open it and click the right stick or the mouse wheel. The first two quickbars are hidden while this is on. They show again while the Abilities window or the Interface Editor is open.",
                 ),
                 (
                     "Slow Time While Open",
@@ -2224,12 +2342,12 @@ fn build_gamepad_menus(
         );
     });
     section_card(parent, ctx, "Ring of Windows", |card| {
-        let [start, accept] = [Role::Start, Role::Accept].map(symbols::role_name);
+        let [bumper, accept] = [Role::Tab(-1), Role::Accept].map(symbols::role_name);
         described(
             card,
             ctx,
             &format!(
-                "Hold the {start} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
+                "Hold the {bumper} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
             ),
             |cell| {
                 draw_dropdown(
@@ -2238,6 +2356,23 @@ fn build_gamepad_menus(
                     snap,
                     "Window Ring",
                     DropdownId::MenuWindowRing,
+                    true,
+                );
+            },
+        );
+    });
+    section_card(parent, ctx, "Held Buttons", |card| {
+        described(
+            card,
+            ctx,
+            "This is how long you hold a gamepad button until its hold starts, such as the ability wheel or the ring of windows. A shorter press counts as a tap.",
+            |cell| {
+                draw_slider(
+                    cell,
+                    ctx,
+                    snap,
+                    "Button Hold Time",
+                    SliderId::ButtonHoldTime,
                     true,
                 );
             },
@@ -2292,6 +2427,17 @@ fn build_gamepad_menus(
                 |cell| {
                     let on = get_bool(snap, &BoolId::MenuHintBar);
                     draw_checkbox(cell, ctx, "Show Hint Bar", on, BoolId::MenuHintBar, true);
+                },
+            );
+            described(
+                r,
+                ctx,
+                "The hint bar also shows the gamepad buttons for choosing a reply, skipping a line and leaving a conversation. This option needs Show Hint Bar.",
+                |cell| {
+                    let id = BoolId::ConversationHints;
+                    let on = get_bool(snap, &id);
+                    let usable = get_bool(snap, &BoolId::MenuHintBar);
+                    draw_checkbox(cell, ctx, "Show Hints in Conversations", on, id, usable);
                 },
             );
         });
@@ -2611,11 +2757,18 @@ fn build_keybinds_page(
             });
 
             let start = symbols::source_name(&Source::Pad(PadButton::Start));
+            let holds = match ctx.state.kb_profile {
+                KeyBindProfileKind::Gamepad => {
+                    " Hold the button longer to choose between a hold and a press."
+                }
+                KeyBindProfileKind::KeyboardMouse => "",
+            };
             note(
                 bar,
                 ctx,
                 &format!(
-                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel.",
+                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel. \
+                     If another action uses the new key, the two actions swap their keys.{holds}",
                 ),
             );
         });
@@ -2661,7 +2814,7 @@ fn build_keybinds_page(
                 })
                 .with_children(|keys| {
                     for (slot, binding) in slots.iter().enumerate() {
-                        let capturing = ctx.state.capture.as_ref().is_some_and(|c| {
+                        let capturing = ctx.state.capturing().is_some_and(|c| {
                             c.profile == ctx.state.kb_profile
                                 && c.action == action
                                 && c.slot == slot
@@ -2996,6 +3149,36 @@ mod tests {
             let start = assert_all_reached("the question", window.id.as_str(), &parts);
             // The safe answer.
             assert_eq!(start, Some(TargetId::of("answers", "no")));
+
+            state.confirm_default = false;
+            let press = |button| Binding {
+                source: Source::Pad(button),
+                when: input::Modifiers::NONE,
+            };
+            // An attack starts with the press of its button, so there is no
+            // room for a hold.
+            let pad = &mut state.draft.as_mut().unwrap().draft.pad_profile;
+            let attacks = press(PadButton::RightTrigger);
+            pad.binds.insert(attacks, input::Action::Attack);
+            for (button, first) in [
+                (PadButton::RightStick, "hold"),
+                (PadButton::RightTrigger, "press"),
+            ] {
+                state.capture = Some(KeyBindCapture {
+                    profile: KeyBindProfileKind::Gamepad,
+                    action: input::Action::AbilityWheel,
+                    slot: 0,
+                    held: Some(press(button)),
+                });
+                assert!(state.waits_for_binding().is_none());
+                let window = above(state).unwrap();
+                assert!(window.keeps_pad);
+                let parts = drawn(state);
+                let start = assert_all_reached("the hold", window.id.as_str(), &parts);
+                assert_eq!(start, Some(TargetId::of("answers", first)));
+            }
+            state.capture = None;
+            assert!(above(state).is_none());
         });
     }
 
@@ -3014,6 +3197,7 @@ mod tests {
                 profile,
                 action,
                 slot: 0,
+                held: None,
             };
             assert_eq!(start_cancels(&capture), cancels, "{profile:?} {action:?}");
         }

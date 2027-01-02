@@ -217,6 +217,8 @@ pub struct SavedLoadoutSlot {
     pub discipline_key: String,
     pub utilities: [u8; 8],
     pub quickbar: Vec<String>,
+    /// The ability wheel's places, if the player rearranged them.
+    pub wheel: Vec<String>,
     pub gear: Vec<String>,
     pub outfit: Option<u32>,
 }
@@ -437,6 +439,7 @@ impl SaveProfile {
                             discipline_key: dk.to_string(),
                             utilities: parse_utilities(util_s),
                             quickbar: Vec::new(),
+                            wheel: Vec::new(),
                             gear: Vec::new(),
                             outfit: None,
                         });
@@ -460,6 +463,18 @@ impl SaveProfile {
                         && let Some(entry) = profile.loadouts.iter_mut().find(|s| s.slot == slot)
                     {
                         entry.quickbar = items
+                            .split('|')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                }
+                "loadout_wheel" => {
+                    if let Some((slot_s, places)) = value.split_once(' ')
+                        && let Ok(slot) = slot_s.parse::<u8>()
+                        && let Some(entry) = profile.loadouts.iter_mut().find(|s| s.slot == slot)
+                    {
+                        entry.wheel = places
                             .split('|')
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
@@ -560,6 +575,13 @@ impl SaveProfile {
                     "loadout_bar {} {}\n",
                     slot.slot,
                     slot.quickbar.join("|")
+                ));
+            }
+            if !slot.wheel.is_empty() {
+                out.push_str(&format!(
+                    "loadout_wheel {} {}\n",
+                    slot.slot,
+                    slot.wheel.join("|")
                 ));
             }
             if let Some(outfit) = slot.outfit {

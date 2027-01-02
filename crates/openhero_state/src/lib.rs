@@ -8,8 +8,7 @@ pub mod menu_pad;
 pub mod phases;
 
 pub use menu_pad::{
-    ButtonChanges, MenuPadGate, PadFrame, PadScreen, START_HOLD_SECONDS, pad_button,
-    pad_button_is_down, pad_screen,
+    ButtonChanges, MenuPadGate, PadFrame, PadScreen, pad_button, pad_button_is_down, pad_screen,
 };
 pub use viewer::{
     FoeWalk, Game, MainCamera, PLAYER, SharedCatalog, SharedInstall, Walk, area_to_bevy,
@@ -924,6 +923,7 @@ pub fn new_game(scripted: bool) -> Game {
         foe_toughness: std::collections::HashMap::new(),
         player_weapons: None,
         bar_layout: vec![],
+        wheel_places: Default::default(),
         bar: viewer::DEMO_SLOTS
             .iter()
             .map(|n| play::rotation::ability(n))

@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use flash_hud::Value;
+use viewer::wheel_places::WheelSlot;
 
 use crate::flash::Overlay;
 use crate::{Game, MainCamera};
@@ -269,6 +270,7 @@ pub(crate) fn bare_kit(loadout: usize, discipline: usize, utilities: [u8; 8]) ->
         discipline_key,
         utilities,
         quickbar: Vec::new(),
+        wheel: Vec::new(),
         gear: Vec::new(),
         outfit: None,
     }
@@ -341,6 +343,7 @@ pub(crate) fn worn_kit(game: &Game, gear: Vec<String>) -> LoadoutSlot {
     let g = &game.menu.gameplay;
     LoadoutSlot {
         quickbar: bar_text(&game.bar_layout),
+        wheel: (game.wheel_places.layout.iter().map(|place| place.text())).collect(),
         gear,
         outfit: crate::flash::outfitter::shown_outfit(),
         ..bare_kit(g.loadout, g.discipline, g.utilities)
@@ -357,6 +360,14 @@ pub(crate) fn bar_of(kit: &LoadoutSlot) -> Vec<play::AbilityId> {
         .iter()
         .filter_map(|id| u64::from_str_radix(id, 16).ok())
         .map(play::AbilityId)
+        .collect()
+}
+
+/// The ability wheel's places as a save keeps them.
+pub(crate) fn wheel_of(kit: &LoadoutSlot) -> Vec<WheelSlot> {
+    kit.wheel
+        .iter()
+        .filter_map(|t| WheelSlot::parse(t))
         .collect()
 }
 
@@ -521,6 +532,7 @@ fn put_mirror_style(state: &mut LoadoutState, style: &str, now: &str) -> bool {
         {
             (kit.loadout_key, kit.discipline_key) = kit_keys(li, di);
             kit.quickbar.clear();
+            kit.wheel.clear();
         }
     }
     true
@@ -542,6 +554,7 @@ pub(crate) fn mirror_style(game: &mut Game, style: &str) -> Option<bool> {
     game.menu.gameplay.loadout = loadout;
     game.menu.gameplay.discipline = discipline;
     game.bar_layout.clear();
+    game.wheel_places.layout.clear();
     Some(true)
 }
 
@@ -558,6 +571,7 @@ pub(crate) fn set_discipline(game: &mut Game, style: &str, key: &str) -> bool {
     game.menu.gameplay.discipline = discipline;
     game.menu.gameplay.reset_utilities();
     game.bar_layout.clear();
+    game.wheel_places.layout.clear();
     true
 }
 
@@ -649,6 +663,7 @@ pub(crate) fn take_up_kit(game: &mut Game, toon: &Toon) {
     game.menu.gameplay.discipline = discipline;
     game.menu.gameplay.utilities = utilities;
     game.bar_layout = active.map(bar_of).unwrap_or_default();
+    game.wheel_places.layout = active.map(wheel_of).unwrap_or_default();
 }
 
 /// One saved character.
@@ -3268,6 +3283,7 @@ mod origin_tests {
                 discipline_key: "defense".into(),
                 utilities: [0, 1, 2, 0, 1, 2, 0, 1],
                 quickbar: vec!["abl.jedi_knight.guardian_slash".into()],
+                wheel: vec!["medpac".into(), "7".into()],
                 gear: vec!["itm.chest.heavy".into()],
                 outfit: Some(1),
             },
@@ -3278,6 +3294,7 @@ mod origin_tests {
                 discipline_key: "corruption".into(),
                 utilities: [2, 2, 1, 1, 0, 0, 2, 1],
                 quickbar: vec!["abl.sith_inquisitor.dark_infusion".into()],
+                wheel: Vec::new(),
                 gear: vec!["itm.chest.light".into()],
                 outfit: Some(2),
             },
@@ -3290,6 +3307,9 @@ mod origin_tests {
         take_up_kit(&mut game, &parsed);
         assert_eq!(game.menu.gameplay.utilities, [2, 2, 1, 1, 0, 0, 2, 1]);
         game.bar_layout = vec![play::AbilityId(0xabc), play::AbilityId(7)];
+        assert_eq!(game.wheel_places.layout, []);
+        let medpacs = WheelSlot::Items(sim::consumables::ConsumableKind::Medpac);
+        game.wheel_places.layout = vec![medpacs, WheelSlot::Ability(play::AbilityId(0xabc))];
         let staff = vec!["1=itm.staff".to_string()];
         let tank = switch_to_loadout(&game, 1, staff.clone()).expect("slot 1 exists");
         assert_eq!(style_of_kit(&tank), "guardian");
@@ -3299,6 +3319,9 @@ mod origin_tests {
         let healer = switch_to_loadout(&game, 2, vec![]).expect("slot 2 exists");
         assert_eq!(healer.gear, staff);
         assert_eq!(bar_of(&healer), game.bar_layout);
+        assert_eq!(wheel_of(&healer), game.wheel_places.layout);
+        let first = [medpacs, WheelSlot::Ability(play::AbilityId(7))];
+        assert_eq!(wheel_of(&tank), first);
         assert_eq!(create_player_loadout(&game, Some("Burst"), staff), Some(3));
         assert!(rename_loadout(&game, 3, "PvP Burst"));
         // Their progress is theirs only once it was read for them.
