@@ -62,7 +62,7 @@ This document lists what is still missing, unproven or unchecked after the fixes
 
 - **Small screens (#229).** Only windows that the player opens are larger. Action bars, chat, tooltips and character frames keep their size. An open drop-down list can be up to 17 percent smaller than its window. A window whose hidden content makes it seem larger grows less than it could.
 - **Text sharpness.** Letters can still land between two pixels. A fix needs a change in Ruffle's text drawing.
-- **Abandoned missions (#235).** The mission log is now saved after a mission is abandoned. This may not be what the player saw. Script overrides that stay after abandoning and opening missions that cannot be taken again are other possible causes.
+- **Abandoned missions (#235).** The mission log is now saved after a mission is abandoned, and the person who gave a mission gives it again. Missions that come from a holocom call, from an object or from a scene that starts by itself cannot be taken again yet. Script overrides that stay after abandoning are another possible cause of what the player saw.
 - **Action camera (#232).** With a locked target, the first press of Start or Escape unlocks the target and the second opens the menu.
 
 ## Older code that was not audited

@@ -141,24 +141,37 @@ impl Story {
         !granted.is_empty() && granted.iter().all(|g| ended.contains(g))
     }
 
+    /// Whether `m` is one of the story missions of `class` that the player
+    /// follows.
+    fn is_class_mission(&self, m: &crate::quests::Mission, class: &str) -> bool {
+        m.name.contains(&format!(".class.{class}."))
+            && !m.name.contains(".companion.")
+            && !self.is_instant(m.id)
+            && m.steps
+                .iter()
+                .flat_map(|s| &s.tasks)
+                .any(|t| t.text.is_some())
+    }
+
+    /// Whether the character holds a mission of the story of `class`, or has
+    /// finished one. Without one they have to start the story over, because
+    /// no conversation grants its first mission.
+    pub fn is_under_way(&self, missions: &Missions, log: &Log, class: &str) -> bool {
+        log.iter()
+            .filter_map(|(quest, _)| missions.get(quest))
+            .any(|m| !m.hidden && self.is_class_mission(m, class))
+    }
+
     /// A class's story missions in the order they hand on, from the one no
     /// conversation grants. `class` is the data's class name (`jedi_knight`,
     /// `jedi_wizard`, `sith_sorcerer`, ...). Where no conversation hands on
     /// (a planet change runs through a shared transition), the next mission
     /// is the lowest-level one not yet listed, marked as a gap.
     pub fn chain(&self, missions: &Missions, class: &str) -> Vec<ChainLink> {
-        let tag = format!(".class.{class}.");
-        let story_mission = |m: &crate::quests::Mission| {
-            m.name.contains(&tag)
-                && !m.name.contains(".companion.")
-                && !self.is_instant(m.id)
-                && m.steps
-                    .iter()
-                    .flat_map(|s| &s.tasks)
-                    .any(|t| t.text.is_some())
-        };
-        let ours: Vec<&crate::quests::Mission> =
-            missions.iter().filter(|m| story_mission(m)).collect();
+        let ours: Vec<&crate::quests::Mission> = missions
+            .iter()
+            .filter(|m| self.is_class_mission(m, class))
+            .collect();
         let level = |id: u64| missions.get(id).and_then(|m| m.level).unwrap_or(i64::MAX);
         let mut left: HashSet<u64> = ours.iter().map(|m| m.id).collect();
         // The first is the one no conversation grants; when every one is
@@ -921,6 +934,37 @@ mod tests {
         assert_eq!(ids, vec![(1, false), (2, false), (3, true)]);
         assert!(chain[0].given_by.is_empty());
         assert_eq!(chain[1].given_by[0].who(), "Master Orgus Din");
+    }
+
+    #[test]
+    fn a_story_is_under_way_once_one_of_its_missions_was_taken() {
+        let (missions, story) = fixture();
+        let mut variables = mission(6, "qst.location.p.class.knight.variables", 1, 3);
+        variables.hidden = true;
+        let all = missions.iter().cloned().chain([
+            variables,
+            mission(7, "qst.location.p.class.knight.companion.talk", 1, 3),
+            mission(8, "qst.location.p.world.side", 1, 3),
+        ]);
+        let missions = Missions::from_list(all.collect());
+        let under_way = |log: &Log| story.is_under_way(&missions, log, "knight");
+        let mut log = Log::default();
+        assert!(!under_way(&log));
+        // A reward, another class's mission, the story's variables, a talk
+        // with a companion and a side mission.
+        for other in 4..=8 {
+            log.take(other);
+        }
+        log.finish(4);
+        assert!(!under_way(&log));
+        assert!(story.is_under_way(&missions, &log, "other"));
+        log.take(1);
+        assert!(under_way(&log));
+        log.abandon(1);
+        assert!(!under_way(&log));
+        log.take(1);
+        log.finish(1);
+        assert!(under_way(&log));
     }
 
     #[test]
