@@ -155,7 +155,7 @@ pub(crate) fn build_embedded_page(
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
-            column_gap: px(8.0),
+            column_gap: px(10.0),
             width: Val::Percent(100.0),
             flex_shrink: 0.0,
             ..default()
@@ -163,7 +163,7 @@ pub(crate) fn build_embedded_page(
         .with_children(|hdr| {
             hdr.spawn(Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: px(2.0),
+                row_gap: px(4.0),
                 flex_grow: 1.0,
                 flex_basis: Val::Px(0.0),
                 min_width: Val::Px(0.0),
@@ -213,8 +213,8 @@ pub(crate) fn build_embedded_page(
         .spawn(Node {
             display: Display::Grid,
             grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
-            column_gap: px(8.0),
-            row_gap: px(8.0),
+            column_gap: px(10.0),
+            row_gap: px(10.0),
             width: Val::Percent(100.0),
             min_width: Val::Px(0.0),
             align_items: AlignItems::Stretch,
@@ -229,7 +229,7 @@ pub(crate) fn build_embedded_page(
                     width: Val::Percent(100.0),
                     min_width: Val::Px(0.0),
                     min_height: px(130.0),
-                    padding: UiRect::all(px(7.0)),
+                    padding: UiRect::all(px(10.0)),
                     row_gap: px(4.0),
                     flex_shrink: 0.0,
                     ..default()
@@ -340,8 +340,8 @@ pub(crate) fn build_embedded_page(
         &style,
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: px(6.0),
-            padding: UiRect::all(px(8.0)),
+            row_gap: px(10.0),
+            padding: UiRect::all(px(10.0)),
             width: Val::Percent(100.0),
             flex_shrink: 0.0,
             ..default()
@@ -363,8 +363,8 @@ pub(crate) fn build_embedded_page(
             tray.spawn(Node {
                 display: Display::Grid,
                 grid_template_columns: RepeatedGridTrack::flex(4, 1.0),
-                column_gap: px(8.0),
-                row_gap: px(6.0),
+                column_gap: px(10.0),
+                row_gap: px(10.0),
                 width: Val::Percent(100.0),
                 flex_shrink: 0.0,
                 ..default()

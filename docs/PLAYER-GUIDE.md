@@ -60,8 +60,8 @@ Interface Editor and F10 Preferences.
 **Swapping keys.** You can give an action a key or a button that another action
 uses. The two actions then swap, so the other action gets the old key, and the
 Key Bindings tab tells you so. If there was no old key, the other action loses
-its key. The A and B buttons can be used for everything except a quickbar slot,
-because they save or throw away the change of buttons in the ability wheel.
+its key. A quickbar slot can have A or B only together with another button, such as
+LB. By themselves they save or throw away the change of buttons in the ability wheel.
 
 **Press or hold.** A gamepad button can do one thing when you press it and another
 when you hold it. When you choose a button on the Key Bindings tab, hold it for half a

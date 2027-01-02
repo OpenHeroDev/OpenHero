@@ -674,10 +674,12 @@ impl PreferencesDraft {
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
                 gp.action_one_swing_per_press = def.action_one_swing_per_press;
+                gp.action_one_shot_per_press = def.action_one_shot_per_press;
                 gp.action_directional_swings = def.action_directional_swings;
                 gp.action_blade_sweep = def.action_blade_sweep;
                 gp.action_bar_style = def.action_bar_style;
                 gp.action_reticle_opacity = def.action_reticle_opacity;
+                gp.action_crosshair_always = def.action_crosshair_always;
                 gp.action_interact_prompt = def.action_interact_prompt;
                 gp.action_interact_covers = def.action_interact_covers;
                 gp.action_minimal_hud = def.action_minimal_hud;
@@ -1419,22 +1421,25 @@ pub(crate) fn hold_for(
     }
 }
 
-/// Why `action` cannot have `binding`.
-fn refusal(binding: &Binding, action: Action) -> Option<String> {
+/// Why `action` cannot have `binding`. `own` has the default controls of the
+/// combat style. An action can always get a button back that it has there.
+fn refusal(binding: &Binding, action: Action, own: Option<&Profile>) -> Option<String> {
     if binding.source == Source::Key("Escape".to_string()) && binding.when == Modifiers::default() {
         return Some("Escape is reserved for closing menus.".to_string());
     }
     // In the ability wheel's edit mode these two buttons save or throw away
-    // the quick keys' buttons. They cannot be given to a quick key there, and
-    // here neither.
+    // the quick keys' buttons. A quick key can have them only together with
+    // another button, such as LB.
     let (Source::Pad(button) | Source::PadHold(button)) = &binding.source else {
         return None;
     };
-    (SAVE_AND_BACK.contains(button) && matches!(action, Action::Slot { .. }))
-        .then(|| format!("A quickbar slot cannot have {}.", save_or_back()))
+    let alone = SAVE_AND_BACK.contains(button) && binding.when == Modifiers::NONE;
+    let default = own.is_some_and(|own| own.binds.get(binding) == Some(&action));
+    (alone && !default && matches!(action, Action::Slot { .. }))
+        .then(|| format!("A quickbar slot cannot have {} by itself.", save_or_back()))
 }
 
-/// The two gamepad buttons that no quick key can have.
+/// The two gamepad buttons that no quick key can have by themselves.
 const SAVE_AND_BACK: [PadButton; 2] = [PadButton::South, PadButton::East];
 
 /// What they are called, such as "A or B".
@@ -1469,7 +1474,18 @@ pub(crate) fn rebind(
     old: Option<&Binding>,
     new: Binding,
 ) -> Result<Rebound, String> {
-    if let Some(why) = refusal(&new, action) {
+    rebind_beside(profile, action, old, new, None)
+}
+
+/// [`rebind`] for a player whose combat style has the default controls `own`.
+fn rebind_beside(
+    profile: &mut Profile,
+    action: Action,
+    old: Option<&Binding>,
+    new: Binding,
+    own: Option<&Profile>,
+) -> Result<Rebound, String> {
+    if let Some(why) = refusal(&new, action, own) {
         return Err(why);
     }
     if let Some(old) = old {
@@ -1507,7 +1523,7 @@ pub(crate) fn rebind(
     // Only the action of the button's tap gets the old one. The action of its
     // hold, if that had to go too, loses its binding.
     if let (Some(old), Some(other)) = (old, rebound.gone.first()) {
-        rebound.refused = refusal(old, *other);
+        rebound.refused = refusal(old, *other, own);
         if rebound.refused.is_none() {
             let (got, pushed) = profile.put(old.clone(), *other);
             (rebound.swapped, rebound.pushed) = (Some(got), pushed);
@@ -1517,10 +1533,12 @@ pub(crate) fn rebind(
 }
 
 /// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`, as
-/// [`rebind`] does. Returns what the player should know: why it was not
-/// possible, or what changed for other actions.
+/// [`rebind`] does. `style` is the combat style that the profile belongs to.
+/// Returns what the player should know: why it was not possible, or what
+/// changed for other actions.
 pub(crate) fn assign_keybind(
     profile: &mut Profile,
+    style: CombatStyle,
     action: Action,
     slot: usize,
     new_binding: Binding,
@@ -1528,7 +1546,8 @@ pub(crate) fn assign_keybind(
     let old = sorted_bindings_for_action(profile, action)
         .get(slot)
         .cloned();
-    let rebound = match rebind(profile, action, old.as_ref(), new_binding) {
+    let (_, own) = opts::defaults(style);
+    let rebound = match rebind_beside(profile, action, old.as_ref(), new_binding, Some(&own)) {
         Ok(rebound) => rebound,
         Err(why) => return Some(why),
     };
@@ -1733,7 +1752,13 @@ mod tests {
             source: Source::Key("KeyF".into()),
             when: Modifiers::default(),
         };
-        let warning = assign_keybind(&mut kb, Action::Jump, 1, key_f.clone());
+        let warning = assign_keybind(
+            &mut kb,
+            CombatStyle::Classic,
+            Action::Jump,
+            1,
+            key_f.clone(),
+        );
         assert!(
             warning.as_deref().is_some_and(|w| w.contains("Interact")),
             "expected conflict warning naming Interact, got {warning:?}"
@@ -1746,7 +1771,7 @@ mod tests {
             source: Source::Key("Escape".into()),
             when: Modifiers::default(),
         };
-        let esc_warn = assign_keybind(&mut kb, Action::Jump, 0, esc);
+        let esc_warn = assign_keybind(&mut kb, CombatStyle::Classic, Action::Jump, 0, esc);
         assert!(esc_warn.is_some());
 
         // Resetting Jump restores Space only and removes KeyF.
@@ -1774,7 +1799,7 @@ mod tests {
         // A key of another row swaps the two, and the note says so.
         let q = action_slots(&kb, Action::StrafeLeft)[0].clone().unwrap();
         let a = action_slots(&kb, Action::TurnLeft)[0].clone();
-        let warning = assign_keybind(&mut kb, Action::TurnLeft, 0, q);
+        let warning = assign_keybind(&mut kb, CombatStyle::Classic, Action::TurnLeft, 0, q);
         assert_eq!(
             warning.as_deref(),
             Some("Q was used by Strafe Left. The two have swapped, so Strafe Left uses A now.")
@@ -1871,17 +1896,35 @@ mod tests {
                 hold_for(&pad, Action::AbilityWheel, &bumper).as_ref(),
                 Ok(&hold)
             );
-            let note = assign_keybind(&mut pad, Action::AbilityWheel, slot, hold.clone());
+            let note = assign_keybind(
+                &mut pad,
+                CombatStyle::Action,
+                Action::AbilityWheel,
+                slot,
+                hold.clone(),
+            );
             assert_eq!(note, None);
             assert_eq!(pad.binds.len(), 1);
             assert_eq!(pad.binds.get(&hold), Some(&Action::AbilityWheel));
             // The press can have another action, and the hold stays.
-            let dodges = assign_keybind(&mut pad, Action::Dodge, 0, bumper.clone());
+            let dodges = assign_keybind(
+                &mut pad,
+                CombatStyle::Action,
+                Action::Dodge,
+                0,
+                bumper.clone(),
+            );
             assert_eq!(dodges, None);
             assert_eq!(pad.binds.len(), 2);
             // One that lasts for as long as the button is down needs it alone.
             assert_eq!(hold_for(&pad, Action::Jump, &bumper).as_ref(), Ok(&hold));
-            let note = assign_keybind(&mut pad, Action::Block, 0, bumper.clone());
+            let note = assign_keybind(
+                &mut pad,
+                CombatStyle::Action,
+                Action::Block,
+                0,
+                bumper.clone(),
+            );
             assert!(note.is_some());
             assert_eq!(pad.binds.len(), 1);
             let other = Err(Action::Block);
@@ -1890,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn two_buttons_swap_and_a_and_b_go_to_no_quick_key() {
+    fn two_buttons_swap_and_a_and_b_alone_go_to_no_quick_key() {
         let quick = |slot| Action::Slot { bar: 0, slot };
         let mut pad = opts::defaults(CombatStyle::Action).1;
         pad.binds.clear();
@@ -1899,22 +1942,21 @@ mod tests {
             pad.binds.insert(binding.clone(), action);
         }
         // Quick key 1 takes the button of quick key 2, which gets X for it.
-        let note = assign_keybind(&mut pad, quick(0), 0, y.clone()).unwrap();
+        let note = assign_keybind(&mut pad, CombatStyle::Action, quick(0), 0, y.clone()).unwrap();
         assert!(note.contains("Quickbar Slot 2 uses X now."), "{note}");
         assert_eq!(pad.binds[&y], quick(0));
         assert_eq!(pad.binds[&x], quick(1));
-        // A and B are for everything except a quick key, also with a button held.
+        // By themselves, A and B are for everything except a quick key.
         let before = pad.clone();
-        let mut chord = b.clone();
-        chord.when = Modifiers::LB;
         let a = pad_tap(PadButton::South);
-        for binding in [b.clone(), chord, b.held().unwrap(), a] {
-            let note = assign_keybind(&mut pad, quick(1), 0, binding).unwrap();
-            assert_eq!(note, "A quickbar slot cannot have A or B.");
+        for binding in [b.clone(), b.held().unwrap(), a] {
+            let note = assign_keybind(&mut pad, CombatStyle::Action, quick(1), 0, binding).unwrap();
+            assert_eq!(note, "A quickbar slot cannot have A or B by itself.");
             assert!(profiles_equal(&pad, &before));
         }
         // Dodge takes a quick key's button. That one does not get B for it.
-        let note = assign_keybind(&mut pad, Action::Dodge, 0, x.clone()).unwrap();
+        let note =
+            assign_keybind(&mut pad, CombatStyle::Action, Action::Dodge, 0, x.clone()).unwrap();
         assert!(
             note.contains("X was unbound from Quickbar Slot 2."),
             "{note}"
@@ -1924,9 +1966,58 @@ mod tests {
         assert_eq!(pad.binds[&x], Action::Dodge);
         // Any other action gets B.
         pad.binds.insert(b.clone(), Action::Jump);
-        let note = assign_keybind(&mut pad, Action::Jump, 0, x.clone()).unwrap();
+        let note =
+            assign_keybind(&mut pad, CombatStyle::Action, Action::Jump, 0, x.clone()).unwrap();
         assert!(note.contains("Dodge uses B now."), "{note}");
         assert_eq!(pad.binds[&b], Action::Dodge);
+    }
+
+    #[test]
+    fn a_quick_key_can_have_a_and_b_with_a_bumper_and_its_own_default() {
+        let quick = |slot| Action::Slot { bar: 0, slot };
+        let style = CombatStyle::Action;
+        let default = opts::defaults(style).1;
+        let chord = |button, when| Binding {
+            when,
+            ..pad_tap(button)
+        };
+        // Every default of a quick key can be taken away and given back.
+        let slots = default.binds.iter();
+        let slots = slots.filter(|(_, action)| matches!(action, Action::Slot { .. }));
+        for (binding, action) in slots {
+            let mut pad = default.clone();
+            pad.binds.remove(binding);
+            let note = assign_keybind(&mut pad, style, *action, 0, binding.clone());
+            assert_eq!(note, None, "{binding:?}");
+            assert_eq!(pad.binds.get(binding), Some(action));
+        }
+        // A bumper with A or B can go to any other quick key, also as a hold.
+        let a = chord(PadButton::South, Modifiers::LB);
+        let b = chord(PadButton::East, Modifiers::RB);
+        for binding in [a.clone(), b.clone(), a.held().unwrap()] {
+            let mut pad = default.clone();
+            assign_keybind(&mut pad, style, quick(0), 0, binding.clone());
+            assert_eq!(pad.binds.get(&binding), Some(&quick(0)));
+        }
+        // Two quick keys swap such chords.
+        let mut pad = default.clone();
+        let (had_a, had_b) = (pad.binds[&a], pad.binds[&b]);
+        let rebound = rebind(&mut pad, had_a, Some(&a), b.clone()).unwrap();
+        assert_eq!(rebound.refused, None);
+        assert_eq!((pad.binds[&a], pad.binds[&b]), (had_b, had_a));
+        // B alone is the default of the third quick key and of no other.
+        let alone = pad_tap(PadButton::East);
+        assert_eq!(default.binds[&alone], quick(2));
+        let note = assign_keybind(&mut pad, style, quick(1), 0, alone.clone()).unwrap();
+        assert!(note.contains("cannot have A or B by itself"), "{note}");
+        // In the classic style A alone is the first quick key's.
+        let a = pad_tap(PadButton::South);
+        for (style, refused) in [(CombatStyle::Classic, false), (CombatStyle::Action, true)] {
+            let mut pad = opts::defaults(style).1;
+            pad.binds.clear();
+            let note = assign_keybind(&mut pad, style, quick(0), 0, a.clone());
+            assert_eq!(note.is_some(), refused, "{style:?}");
+        }
     }
 
     #[test]
@@ -2891,20 +2982,26 @@ mod tests {
         };
         let (_, default) = opts::defaults(CombatStyle::Action);
         let mut pad = default.clone();
-        assert_eq!(shown(&pad, ring), ["HOLD LB", ""]);
+        assert_eq!(shown(&pad, ring), ["HOLD MENU", ""]);
 
         // The camera stays on Select, so nothing was unbound.
         let select = on(GamepadButton::Select);
-        assert_eq!(assign_keybind(&mut pad, ring, 0, select), None);
+        assert_eq!(
+            assign_keybind(&mut pad, CombatStyle::Action, ring, 0, select),
+            None
+        );
         assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);
         assert_eq!(shown(&pad, Action::ToggleActionCamera)[0], "VIEW");
         assert_eq!(shown(&pad, Action::Menu)[0], "MENU");
 
         // Attacking takes the whole button, and the note names both actions.
         let start = on(GamepadButton::Start);
-        assert_eq!(assign_keybind(&mut pad, ring, 1, start.clone()), None);
+        assert_eq!(
+            assign_keybind(&mut pad, CombatStyle::Action, ring, 1, start.clone()),
+            None
+        );
         assert_eq!(shown(&pad, ring), ["HOLD VIEW", "HOLD MENU"]);
-        let note = assign_keybind(&mut pad, Action::Attack, 1, start);
+        let note = assign_keybind(&mut pad, CombatStyle::Action, Action::Attack, 1, start);
         let note = note.unwrap();
         assert!(note.contains(" was unbound from Game Menu and Window Ring"));
         assert_eq!(shown(&pad, ring), ["HOLD VIEW", ""]);

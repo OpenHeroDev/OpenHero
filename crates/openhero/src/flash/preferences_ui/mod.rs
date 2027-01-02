@@ -42,7 +42,7 @@ use super::render::GameUiFont;
 use super::retail_ui::RetailScroll;
 use super::size_bar::SizeRange;
 use super::window_frame::{
-    FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
+    FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view, steady,
 };
 use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
@@ -221,6 +221,8 @@ pub(crate) fn frame_size(stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
     ((body + border).round().min(max_fit), range)
 }
 
+/// The scale of the window's content. It stays the same while the window moves,
+/// so the content is not drawn anew for that.
 pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]) -> f32 {
     let ui = ui_scale.max(0.1);
     let inside = (logical_win / ui)
@@ -228,9 +230,8 @@ pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]
             (place[2] - place[0]).max(0.001),
             (place[3] - place[1]).max(0.001),
         );
-    (inside.x / DESIGN_BODY.x)
-        .min(inside.y / DESIGN_BODY.y)
-        .clamp(0.35, 2.0)
+    let scale = (inside.x / DESIGN_BODY.x).min(inside.y / DESIGN_BODY.y);
+    steady(scale.clamp(0.35, 2.0))
 }
 
 fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, wanted: WantedSize) {
@@ -483,8 +484,10 @@ pub(super) enum BoolId {
     ActionFreeOrbitOoc,
     ActionDoubleTapDodge,
     ActionOneSwingPerPress,
+    ActionOneShotPerPress,
     ActionDirectionalSwings,
     ActionBladeSweep,
+    ActionCrosshairAlways,
     ActionInteractPrompt,
     ActionInteractCovers,
     ActionMinimalHud,
@@ -617,8 +620,14 @@ pub(super) enum PrefAction {
     ToggleDropdown(DropdownId),
     SelectDropdown(DropdownId, usize),
     SelectKeyBindProfile(KeyBindProfileKind),
-    BeginKeyBindCapture { action: input::Action, slot: usize },
-    ClearKeyBindSlot { action: input::Action, slot: usize },
+    BeginKeyBindCapture {
+        action: input::Action,
+        slot: usize,
+    },
+    ClearKeyBindSlot {
+        action: input::Action,
+        slot: usize,
+    },
     ResetKeyBindRow(input::Action),
     /// The action gets a hold of the button that the player held down, or a
     /// press of it.
@@ -1019,11 +1028,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         } else if let Some(binding) = captured_binding {
             let mut warning = None;
             if let Some(draft) = env.state.draft.as_mut() {
+                let style = draft.draft.style;
                 let target = match capture.profile {
                     KeyBindProfileKind::KeyboardMouse => &mut draft.draft.kb_profile,
                     KeyBindProfileKind::Gamepad => &mut draft.draft.pad_profile,
                 };
-                warning = assign_keybind(target, capture.action, capture.slot, binding);
+                warning = assign_keybind(target, style, capture.action, capture.slot, binding);
                 draft.recompute_dirty();
             }
             env.state.keybind_warning = warning;
@@ -1296,10 +1306,11 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     && let Some(draft) = state.draft.as_mut()
                 {
                     let held = press.held().filter(|_| hold);
+                    let style = draft.draft.style;
                     let pad = &mut draft.draft.pad_profile;
                     let binding = held.unwrap_or(press);
                     state.keybind_warning =
-                        assign_keybind(pad, capture.action, capture.slot, binding);
+                        assign_keybind(pad, style, capture.action, capture.slot, binding);
                     draft.recompute_dirty();
                 }
                 force_rebuild = true;
@@ -1754,6 +1765,8 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::ActionFreeOrbitOoc => gp.action_free_orbit_ooc,
         BoolId::ActionDoubleTapDodge => gp.action_double_tap_dodge,
         BoolId::ActionOneSwingPerPress => gp.action_one_swing_per_press,
+        BoolId::ActionOneShotPerPress => gp.action_one_shot_per_press,
+        BoolId::ActionCrosshairAlways => gp.action_crosshair_always,
         BoolId::ActionDirectionalSwings => gp.action_directional_swings,
         BoolId::ActionBladeSweep => gp.action_blade_sweep,
         BoolId::ActionInteractPrompt => gp.action_interact_prompt,
@@ -1880,6 +1893,8 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ActionFreeOrbitOoc => s.gameplay.action_free_orbit_ooc = next,
         BoolId::ActionDoubleTapDodge => s.gameplay.action_double_tap_dodge = next,
         BoolId::ActionOneSwingPerPress => s.gameplay.action_one_swing_per_press = next,
+        BoolId::ActionOneShotPerPress => s.gameplay.action_one_shot_per_press = next,
+        BoolId::ActionCrosshairAlways => s.gameplay.action_crosshair_always = next,
         BoolId::ActionDirectionalSwings => s.gameplay.action_directional_swings = next,
         BoolId::ActionBladeSweep => s.gameplay.action_blade_sweep = next,
         BoolId::ActionInteractPrompt => s.gameplay.action_interact_prompt = next,
@@ -2864,6 +2879,42 @@ mod tests {
             "expected effective scale ~1.25, got {}",
             s_125 * ui_scale
         );
+    }
+
+    #[test]
+    fn moving_the_window_does_not_draw_its_content_anew() {
+        let state = PreferencesState::default();
+        let menubar = MenubarState {
+            config: Default::default(),
+            dragging: None,
+            dirty: false,
+            ghost: None,
+            applied_once: false,
+        };
+        let stage = Vec2::new(1920.0, 1080.0);
+        let ui_scale = viewer_hud::hud_scale(stage.x, stage.y);
+        let insets = super::super::docks::insets(PREFERENCES_ID);
+        for hud in [0.8, 1.0, 1.25] {
+            let size = frame_size(stage, hud.into()).0;
+            let at = |x: f32, y: f32| {
+                let mut frames = RustWindowFrames::default();
+                let chrome = RustFrameChrome::Standard;
+                let size = size.to_array();
+                let spec = rust_frame_spec_at(PREFERENCES_ID, "", chrome, size, None);
+                frames.register(spec);
+                frames.set_position(PREFERENCES_ID, x, y, stage);
+                let place = frames.content_frac(PREFERENCES_ID, stage, insets);
+                let scale = compute_ui_scale(stage, ui_scale, place.unwrap());
+                let drawn = compute_fingerprint(&state, None, &menubar, scale, true);
+                (scale.to_bits(), drawn)
+            };
+            let first = at(0.0, 0.0);
+            for step in 0..400 {
+                let step = step as f32;
+                let (x, y) = (step * 0.37, step * 0.11);
+                assert_eq!(at(x, y), first, "{hud}: {x} {y}");
+            }
+        }
     }
 
     #[test]

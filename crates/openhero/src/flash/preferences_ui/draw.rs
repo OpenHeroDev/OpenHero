@@ -12,7 +12,7 @@ use bevy::ui::FocusPolicy;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
 use input::options::{ActionRule, CombatStyle};
-use input::{Binding, PadButton, Profile, Source};
+use input::{Binding, Modifiers, PadButton, Profile, Source};
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -44,8 +44,26 @@ const FOOTER: &str = "footer";
 const ROW: f32 = 30.0;
 /// The height of a button that SWTOR draws one line high.
 const BUTTON: f32 = 22.0;
-/// The widest that SWTOR draws a slider.
-const SLIDER_WIDTH: f32 = 340.0;
+/// The height of a slider and of a list that opens, so that both line up in a
+/// row.
+const CONTROL: f32 = 27.0;
+/// The widest that a slider or a list gets. It is what each of two columns has,
+/// so a control with a row of its own is as wide as the others.
+const CONTROL_WIDTH: f32 = 316.0;
+/// The room between two controls, two columns, and a box and what is in it.
+const GAP: f32 = 10.0;
+/// The room between a control and its name or its description.
+const LABEL_GAP: f32 = 4.0;
+/// The room between two rows of checkboxes. A row is 8 higher than its box, so
+/// this leaves [`GAP`] between two boxes.
+const CHECK_GAP: f32 = 2.0;
+/// The room between a checkbox's row and its description. The box ends 4 above
+/// the lower edge of its row, which is [`LABEL_GAP`] already.
+const CHECK_HINT_GAP: f32 = 0.0;
+/// The room between two parts of a page.
+const SECTION_GAP: f32 = 12.0;
+/// The room between two buttons of one group.
+const BUTTON_GAP: f32 = 12.0;
 /// The width of the left panel.
 const SIDEBAR_WIDTH: f32 = 300.0;
 /// What the frame's lower edge covers of the window's inside. The frame does
@@ -109,12 +127,14 @@ pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
         .id()
 }
 
-/// The room between the window's frame and the two panels.
+/// The room between the window's frame and the two panels. The frame covers a
+/// different part of the window's inside at each edge. With these numbers the
+/// same width is free on the left, at the top and on the right.
 pub(super) fn root_padding(scale: f32) -> UiRect {
     UiRect {
-        left: Val::Px(11.0 * scale),
-        top: Val::Px(7.0 * scale),
-        right: Val::Px(9.0 * scale),
+        left: Val::Px(9.0 * scale),
+        top: Val::Px(8.0 * scale),
+        right: Val::Px(11.5 * scale),
         bottom: Val::ZERO,
     }
 }
@@ -229,7 +249,7 @@ fn build_hold_question(
                     max_width: Val::Percent(92.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: ctx.px(10.0),
+                    row_gap: ctx.px(GAP),
                     padding: UiRect::all(ctx.px(18.0)),
                     ..default()
                 },
@@ -245,7 +265,7 @@ fn build_hold_question(
                 panel
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
-                        column_gap: ctx.px(8.0),
+                        column_gap: ctx.px(BUTTON_GAP),
                         margin: UiRect::top(ctx.px(4.0)),
                         ..default()
                     })
@@ -309,10 +329,10 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
         height: Val::Percent(100.0),
         flex_shrink: 0.0,
         padding: UiRect {
-            left: ctx.px(13.0),
-            top: ctx.px(35.0),
-            right: ctx.px(14.0),
-            bottom: ctx.px(12.0),
+            left: ctx.px(16.0),
+            top: ctx.px(31.0),
+            right: ctx.px(16.0),
+            bottom: ctx.px(18.0),
         },
         ..default()
     };
@@ -353,7 +373,8 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
                                 // nothing while the window has no size yet, and
                                 // Bevy stops the game for that.
                                 padding: UiRect {
-                                    left: ctx.px(8.0),
+                                    // The names in the rows begin here too.
+                                    left: ctx.px(23.5),
                                     top: ctx.px(if before.is_some() { 14.0 } else { 0.0 }),
                                     right: Val::ZERO,
                                     bottom: ctx.px(5.0),
@@ -390,9 +411,9 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
             &ctx.style,
             Node {
                 position_type: PositionType::Absolute,
-                top: ctx.px(41.0),
-                right: ctx.px(5.0),
-                bottom: ctx.px(14.0),
+                top: ctx.px(37.0),
+                right: ctx.px(8.0),
+                bottom: ctx.px(18.0),
                 width: ctx.px(16.0),
                 display: if bar.shown < 1.0 {
                     Display::Flex
@@ -423,23 +444,20 @@ fn build_content_pane(
         // SWTOR's two panels overlap by the glow at their edges.
         margin: UiRect::left(ctx.px(-3.0)),
         flex_direction: FlexDirection::Row,
-        column_gap: ctx.px(10.0),
+        column_gap: ctx.px(GAP),
+        // The same width is free inside the panel's rim at the left, at the
+        // right and at the bottom. The corners at the top are cut, so the
+        // scroll bar needs a little more there.
         padding: UiRect {
-            left: ctx.px(15.0),
-            top: ctx.px(41.0),
-            right: ctx.px(23.0),
-            bottom: ctx.px(54.0),
+            left: ctx.px(18.0),
+            top: ctx.px(37.0),
+            right: ctx.px(21.0),
+            bottom: ctx.px(22.0),
         },
         ..default()
     };
-    let mut panel = widgets::panel(
-        parent,
-        &ctx.style,
-        panel,
-        Part::PreferencesRight,
-        Look::Normal,
-    );
-    panel.insert(PrefsPanel(Pane::Page));
+    let mut panel = parent.spawn((panel, PrefsPanel(Pane::Page)));
+    panel.with_children(|pane| page_art(pane, ctx));
     panel.with_children(|pane| {
         pane.spawn((
             PrefsContentScroll,
@@ -451,7 +469,7 @@ fn build_content_pane(
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::axes(ctx.px(2.0), ctx.px(2.0)),
-                row_gap: ctx.px(12.0),
+                row_gap: ctx.px(SECTION_GAP),
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
@@ -502,23 +520,63 @@ fn build_content_pane(
             ctx.state.page_bar,
         )
         .insert(PrefsScrollBar(Pane::Page));
-
-        // The strip at the panel's lower edge holds warnings, as in SWTOR.
-        let binds = matches!(ctx.state.sidebar, SidebarItem::KeyBind(_));
-        if let Some(warning) = ctx.state.keybind_warning.as_ref().filter(|_| binds) {
-            pane.spawn(Node {
-                position_type: PositionType::Absolute,
-                left: ctx.px(22.0),
-                right: ctx.px(22.0),
-                bottom: ctx.px(13.0),
-                height: ctx.px(29.0),
-                align_items: AlignItems::Center,
-                overflow: Overflow::clip(),
-                ..default()
-            })
-            .with_child(ctx.text(warning, SIZE_BODY, CANNOT_PAY));
-        }
     });
+}
+
+/// The panel behind the page. SWTOR's panel has a second box at its bottom for
+/// a description, which no page here uses. The art is drawn twice, and each
+/// drawing is cut off: the upper one under the page's own box, and the lower one
+/// above the outer rim. Together they are a panel without the second box.
+fn page_art(pane: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
+    /// How much of the panel's lower edge comes from the lower drawing.
+    const RIM: f32 = 8.0;
+    /// How far the upper drawing would reach below the panel.
+    const BELOW: f32 = 38.0;
+    /// The art hangs over its node by no more than this.
+    const OVER: f32 = 4.0;
+    /// The lower drawing is tall enough for both boxes of the art.
+    const LOWER: f32 = 200.0;
+
+    let absolute = Node {
+        position_type: PositionType::Absolute,
+        min_width: Val::ZERO,
+        min_height: Val::ZERO,
+        left: ctx.px(-OVER),
+        right: ctx.px(-OVER),
+        overflow: Overflow::clip(),
+        ..default()
+    };
+    let upper = Node {
+        top: ctx.px(-OVER),
+        bottom: ctx.px(RIM),
+        ..absolute.clone()
+    };
+    let lower = Node {
+        bottom: ctx.px(-OVER),
+        height: ctx.px(RIM + OVER),
+        ..absolute.clone()
+    };
+    let inside = Node {
+        left: ctx.px(OVER),
+        right: ctx.px(OVER),
+        overflow: Overflow::visible(),
+        ..absolute
+    };
+    let upper_art = Node {
+        top: ctx.px(OVER),
+        bottom: ctx.px(-(RIM + BELOW)),
+        ..inside.clone()
+    };
+    let lower_art = Node {
+        bottom: ctx.px(OVER),
+        height: ctx.px(LOWER),
+        ..inside
+    };
+    for (cut, art) in [(upper, upper_art), (lower, lower_art)] {
+        pane.spawn(cut).with_children(|cut| {
+            widgets::panel(cut, &ctx.style, art, Part::PreferencesRight, Look::Normal);
+        });
+    }
 }
 
 fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
@@ -529,7 +587,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
-            column_gap: ctx.px(10.0),
+            column_gap: ctx.px(BUTTON_GAP),
             height: ctx.px(44.0),
             padding: UiRect::horizontal(ctx.px(9.0)),
             flex_shrink: 0.0,
@@ -543,7 +601,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                         flex_direction: FlexDirection::Row,
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
-                        column_gap: ctx.px(10.0),
+                        column_gap: ctx.px(BUTTON_GAP),
                         ..default()
                     })
                     .with_children(|bar| {
@@ -554,7 +612,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                         ));
                         bar.spawn(Node {
                             flex_direction: FlexDirection::Row,
-                            column_gap: ctx.px(12.0),
+                            column_gap: ctx.px(BUTTON_GAP),
                             ..default()
                         })
                         .with_children(|btns| {
@@ -584,7 +642,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
             footer
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    column_gap: ctx.px(12.0),
+                    column_gap: ctx.px(BUTTON_GAP),
                     align_items: AlignItems::Center,
                     ..default()
                 })
@@ -609,10 +667,31 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                     }
                 });
 
+            // What the last change on the Key Bindings page did to other
+            // actions. It has to show wherever the page is scrolled to.
+            let binds = matches!(ctx.state.sidebar, SidebarItem::KeyBind(_));
+            if let Some(warning) = ctx.state.keybind_warning.as_ref().filter(|_| binds) {
+                footer
+                    .spawn(Node {
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_width: Val::ZERO,
+                        max_height: Val::Percent(100.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .with_child((
+                        ctx.text(warning, SIZE_BODY, CANNOT_PAY),
+                        TextLayout::justify(Justify::Center),
+                    ));
+            }
+
             footer
                 .spawn(Node {
                     flex_direction: FlexDirection::Row,
-                    column_gap: ctx.px(12.0),
+                    column_gap: ctx.px(BUTTON_GAP),
                     align_items: AlignItems::Center,
                     ..default()
                 })
@@ -665,21 +744,30 @@ fn spawn_footer_btn(
     .insert((action, target));
 }
 
+/// The room under the tabs: what the frame's lower edge covers, and the same
+/// distance from it as in SWTOR.
+fn tabs_bottom(scale: f32, frame_px: f32) -> Val {
+    Val::Px(FRAME_EDGE * frame_px + 8.0 * scale)
+}
+
 fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
     /// The height of a tab, and how far the selected one reaches above the line.
     const TAB: f32 = 28.0;
     const ABOVE: f32 = 3.0;
+    /// The height of the dark band over the line.
+    const BAND: f32 = 5.0;
 
     parent
         .spawn(Node {
             height: ctx.px(TAB),
-            // The first tab begins at the frame's left edge.
+            // The line goes from one side of the window's frame to the other.
             margin: UiRect {
                 left: ctx.px(-7.0),
-                right: ctx.px(-5.0),
-                bottom: Val::Px(FRAME_EDGE * ctx.frame_px),
+                right: ctx.px(-8.0),
+                bottom: tabs_bottom(ctx.style.scale, ctx.frame_px),
                 ..default()
             },
+            padding: UiRect::left(ctx.px(2.0)),
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::End,
             column_gap: ctx.px(1.0),
@@ -687,29 +775,36 @@ fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
             ..default()
         })
         .with_children(|strip| {
-            // The tabs hang from this line. The selected one covers it, so that
-            // it is open to the page above.
-            strip.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    right: Val::Px(0.0),
-                    top: ctx.px(ABOVE),
-                    height: ctx.px(1.0),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(0x28, 0xA4, 0xE1)),
-                ZIndex(1),
-            ));
+            // The tabs hang from a bright line with a dark band over it. The
+            // selected tab covers the line, so that it is open to the page
+            // above. SWTOR has both as the lower edge of its footer, and the
+            // colours are read from a screenshot.
+            for (top, height, colour) in [
+                (ABOVE - BAND, BAND, Color::srgb_u8(0x03, 0x48, 0x6B)),
+                (ABOVE, 1.0, Color::srgb_u8(0x28, 0xA4, 0xE1)),
+            ] {
+                strip.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        top: ctx.px(top),
+                        height: ctx.px(height),
+                        ..default()
+                    },
+                    BackgroundColor(colour),
+                    ZIndex(1),
+                ));
+            }
             for tab in PrefsTab::ALL {
                 let selected = ctx.state.tab == tab;
                 widgets::tab(
                     strip,
                     &ctx.style,
                     Node {
-                        min_width: ctx.px(137.0),
+                        min_width: ctx.px(142.0),
                         height: ctx.px(if selected { TAB } else { TAB - ABOVE }),
-                        padding: UiRect::horizontal(ctx.px(17.0)),
+                        padding: UiRect::horizontal(ctx.px(16.0)),
                         flex_shrink: 0.0,
                         ..default()
                     },
@@ -744,7 +839,7 @@ fn section_card(
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: ctx.px(4.0),
+            row_gap: ctx.px(LABEL_GAP),
             flex_shrink: 0.0,
             ..default()
         })
@@ -753,8 +848,8 @@ fn section_card(
             let frame = Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(ctx.px(9.0), ctx.px(10.0)),
-                row_gap: ctx.px(10.0),
+                padding: UiRect::all(ctx.px(GAP)),
+                row_gap: ctx.px(GAP),
                 flex_shrink: 0.0,
                 ..default()
             };
@@ -775,8 +870,8 @@ fn checkbox_grid(
             display: Display::Grid,
             width: Val::Percent(100.0),
             grid_template_columns: RepeatedGridTrack::flex(cols, 1.0),
-            column_gap: ctx.px(10.0),
-            row_gap: ctx.px(8.0),
+            column_gap: ctx.px(GAP),
+            row_gap: ctx.px(CHECK_GAP),
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
             ..default()
@@ -803,7 +898,7 @@ fn draw_checkbox(
             width: Val::Percent(100.0),
             min_width: Val::Px(0.0),
             min_height: ctx.px(ROW),
-            column_gap: ctx.px(10.0),
+            column_gap: ctx.px(GAP),
             flex_shrink: 0.0,
             ..default()
         },
@@ -889,17 +984,8 @@ fn described_checkboxes(
 ) {
     control_row(parent, ctx, |grid| {
         for (label, id, enabled, text) in items {
-            grid.spawn(Node {
-                width: Val::Percent(100.0),
-                min_width: Val::Px(0.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: ctx.px(2.0),
-                flex_shrink: 0.0,
-                ..default()
-            })
-            .with_children(|cell| {
+            described(grid, ctx, CHECK_HINT_GAP, text, |cell| {
                 draw_checkbox(cell, ctx, label, get_bool(snap, id), id.clone(), *enabled);
-                hint(cell, ctx, text);
             });
         }
     });
@@ -920,27 +1006,27 @@ fn draw_slider(
     } else {
         0.0
     };
-    let arrow = Part::SliderLeft.natural_size().x;
 
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
-            max_width: ctx.px(SLIDER_WIDTH),
+            max_width: ctx.px(CONTROL_WIDTH),
             min_width: Val::Px(0.0),
             flex_direction: FlexDirection::Column,
-            row_gap: ctx.px(3.0),
+            row_gap: ctx.px(LABEL_GAP),
             flex_shrink: 0.0,
             ..default()
         })
         .with_children(|col| {
-            // The name and the value stand above the two ends of the track.
+            // SWTOR puts the name and the value above the two ends of the
+            // track. Here they begin and end with the arrows, so that the
+            // names of a slider and of a list in one column line up.
             col.spawn(Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Row,
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
                 column_gap: ctx.px(6.0),
-                padding: UiRect::horizontal(ctx.px(arrow)),
                 flex_shrink: 0.0,
                 ..default()
             })
@@ -955,6 +1041,7 @@ fn draw_slider(
 
             col.spawn(Node {
                 width: Val::Percent(100.0),
+                height: ctx.px(CONTROL),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 flex_shrink: 0.0,
@@ -1099,10 +1186,10 @@ fn draw_dropdown(
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
-            max_width: ctx.px(SLIDER_WIDTH),
+            max_width: ctx.px(CONTROL_WIDTH),
             min_width: Val::Px(0.0),
             flex_direction: FlexDirection::Column,
-            row_gap: ctx.px(4.0),
+            row_gap: ctx.px(LABEL_GAP),
             flex_shrink: 0.0,
             ..default()
         })
@@ -1113,7 +1200,7 @@ fn draw_dropdown(
                 &ctx.style,
                 Node {
                     width: Val::Percent(100.0),
-                    height: ctx.px(Part::Dropdown.natural_size().y),
+                    height: ctx.px(CONTROL),
                     flex_shrink: 0.0,
                     ..default()
                 },
@@ -1223,8 +1310,8 @@ fn control_row(
             display: Display::Grid,
             width: Val::Percent(100.0),
             grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
-            column_gap: ctx.px(16.0),
-            row_gap: ctx.px(10.0),
+            column_gap: ctx.px(GAP),
+            row_gap: ctx.px(GAP),
             align_items: AlignItems::Start,
             flex_shrink: 0.0,
             ..default()
@@ -1243,8 +1330,8 @@ fn action_grid(
             display: Display::Grid,
             width: Val::Percent(100.0),
             grid_template_columns: RepeatedGridTrack::flex(cols, 1.0),
-            column_gap: ctx.px(10.0),
-            row_gap: ctx.px(8.0),
+            column_gap: ctx.px(GAP),
+            row_gap: ctx.px(GAP),
             align_items: AlignItems::Stretch,
             flex_shrink: 0.0,
             ..default()
@@ -1951,6 +2038,12 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Each click makes one swing of a melee character's basic attack. Hold the button to make all of them.",
                 ),
                 (
+                    "One Shot per Click",
+                    BoolId::ActionOneShotPerPress,
+                    true,
+                    "For classes that fight with blasters. Each click fires one shot of the basic attack. If you hold the button, the character keeps firing.",
+                ),
+                (
                     "Directional Melee Swings",
                     BoolId::ActionDirectionalSwings,
                     true,
@@ -1970,34 +2063,26 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             card,
             ctx,
             snap,
-            &[(
-                "Ground Abilities on the Target",
-                BoolId::ActionGroundOnTarget,
-                true,
-                "An ability that is placed on the ground lands on the current target at once, with no placement step.",
-            )],
-        );
-        described_checkboxes(
-            card,
-            ctx,
-            snap,
-            &[(
-                "Double-Tap Roll Dodge",
-                BoolId::ActionDoubleTapDodge,
-                gp.action_dodge,
-                "Pressing a movement key twice quickly rolls the character that way. The dodge key works too. This needs Dodge rolls.",
-            )],
-        );
-        described_checkboxes(
-            card,
-            ctx,
-            snap,
-            &[(
-                "Interact Key Also Takes Cover",
-                BoolId::ActionInteractCovers,
-                true,
-                "In the action camera, the Interact key also takes cover and leaves it. It uses what your crosshair is on first. The cover key keeps working.",
-            )],
+            &[
+                (
+                    "Ground Abilities on the Target",
+                    BoolId::ActionGroundOnTarget,
+                    true,
+                    "An ability that is placed on the ground lands on the current target at once, with no placement step.",
+                ),
+                (
+                    "Double-Tap Roll Dodge",
+                    BoolId::ActionDoubleTapDodge,
+                    gp.action_dodge,
+                    "Pressing a movement key twice quickly rolls the character that way. The dodge key works too. This needs Dodge rolls.",
+                ),
+                (
+                    "Interact Key Also Takes Cover",
+                    BoolId::ActionInteractCovers,
+                    true,
+                    "In the action camera, the Interact key also takes cover and leaves it. It uses what your crosshair is on first. The cover key keeps working.",
+                ),
+            ],
         );
         control_row(card, ctx, |r| {
             draw_dropdown(
@@ -2033,12 +2118,20 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             card,
             ctx,
             snap,
-            &[(
-                "Key Over What You Can Use",
-                BoolId::ActionInteractPrompt,
-                true,
-                "In the action camera, the Interact key shows over the character, corpse or object that it would use.",
-            )],
+            &[
+                (
+                    "Always Show Crosshair",
+                    BoolId::ActionCrosshairAlways,
+                    true,
+                    "The crosshair also shows while you are not fighting. It still hides while the mouse cursor is free or the ability wheel is open.",
+                ),
+                (
+                    "Key Over What You Can Use",
+                    BoolId::ActionInteractPrompt,
+                    true,
+                    "In the action camera, the Interact key shows over the character, corpse or object that it would use.",
+                ),
+            ],
         );
         checkbox_grid(
             card,
@@ -2293,10 +2386,11 @@ fn build_gamepad_page(
     build_gamepad_menus(parent, ctx, snap);
 }
 
-/// A control in a column of its own, with its description under it.
+/// A control in a column of its own, with its description `gap` under it.
 fn described(
     grid: &mut ChildSpawnerCommands,
     ctx: &DrawCtx,
+    gap: f32,
     text: &str,
     control: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
@@ -2304,7 +2398,7 @@ fn described(
         width: Val::Percent(100.0),
         min_width: Val::Px(0.0),
         flex_direction: FlexDirection::Column,
-        row_gap: ctx.px(3.0),
+        row_gap: ctx.px(gap),
         flex_shrink: 0.0,
         ..default()
     })
@@ -2342,12 +2436,23 @@ fn build_gamepad_menus(
         );
     });
     section_card(parent, ctx, "Ring of Windows", |card| {
-        let [bumper, accept] = [Role::Tab(-1), Role::Accept].map(symbols::role_name);
+        let accept = symbols::role_name(Role::Accept);
+        // The player can choose the button, and each combat style has its own
+        // default.
+        let hold = match snap.pad_profile.ring_buttons().first() {
+            Some(ring) if ring.when == Modifiers::NONE => {
+                let button = symbols::source_name(&Source::Pad(ring.button));
+                format!("Hold the {button} button")
+            }
+            Some(_) => "Hold the buttons you chose for the Window Ring".to_string(),
+            None => "Choose a button for the Window Ring under Key Bindings. Hold it".to_string(),
+        };
         described(
             card,
             ctx,
+            LABEL_GAP,
             &format!(
-                "Hold the {bumper} button, or the one you chose for the Window Ring, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
+                "{hold}, and a ring with eight windows opens. Point at a window with the D-pad or the right stick. With Stay Open, the ring stays on the screen if you let go of the button without pointing at a window. You then press {accept} to open one. With Hold and Release, the ring always closes when you let go of the button. It opens the window you point at, or no window if you went back to the middle."
             ),
             |cell| {
                 draw_dropdown(
@@ -2365,6 +2470,7 @@ fn build_gamepad_menus(
         described(
             card,
             ctx,
+            LABEL_GAP,
             "This is how long you hold a gamepad button until its hold starts, such as the ability wheel or the ring of windows. A shorter press counts as a tap.",
             |cell| {
                 draw_slider(
@@ -2397,7 +2503,7 @@ fn build_gamepad_menus(
                     "Click the right stick in a window to move a pointer with that stick. At 100%, the pointer crosses the height of the screen in one second.",
                 ),
             ] {
-                described(r, ctx, text, |cell| {
+                described(r, ctx, LABEL_GAP, text, |cell| {
                     draw_slider(cell, ctx, snap, label, id, true);
                 });
             }
@@ -2408,6 +2514,7 @@ fn build_gamepad_menus(
             described(
                 r,
                 ctx,
+                LABEL_GAP,
                 "This sets which gamepad's button symbols the game shows. Automatic shows the symbols of the gamepad you used last.",
                 |cell| {
                     draw_dropdown(
@@ -2423,6 +2530,7 @@ fn build_gamepad_menus(
             described(
                 r,
                 ctx,
+                CHECK_HINT_GAP,
                 "A bar at the bottom of the screen shows what each button does in the open window. You see it only while you use a gamepad.",
                 |cell| {
                     let on = get_bool(snap, &BoolId::MenuHintBar);
@@ -2432,6 +2540,7 @@ fn build_gamepad_menus(
             described(
                 r,
                 ctx,
+                CHECK_HINT_GAP,
                 "The hint bar also shows the gamepad buttons for choosing a reply, skipping a line and leaving a conversation. This option needs Show Hint Bar.",
                 |cell| {
                     let id = BoolId::ConversationHints;
@@ -2726,7 +2835,7 @@ fn build_keybinds_page(
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: ctx.px(4.0),
+            row_gap: ctx.px(LABEL_GAP),
             flex_shrink: 0.0,
             ..default()
         })
@@ -2799,7 +2908,7 @@ fn build_keybinds_page(
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Start,
-                column_gap: ctx.px(8.0),
+                column_gap: ctx.px(GAP),
                 flex_shrink: 0.0,
                 ..default()
             })
@@ -2827,7 +2936,7 @@ fn build_keybinds_page(
                         keys.spawn(Node {
                             flex_direction: FlexDirection::Row,
                             align_items: AlignItems::Center,
-                            column_gap: ctx.px(6.0),
+                            column_gap: ctx.px(GAP),
                             ..default()
                         })
                         .with_children(|key| {
@@ -2845,7 +2954,9 @@ fn build_keybinds_page(
                                 key,
                                 &ctx.style,
                                 Node {
-                                    min_width: ctx.px(140.0),
+                                    // Most keys fit, so the buttons that
+                                    // clear them stand below each other.
+                                    min_width: ctx.px(180.0),
                                     height: ctx.px(BUTTON),
                                     padding: UiRect::horizontal(ctx.px(9.0)),
                                     flex_shrink: 0.0,
@@ -2899,7 +3010,7 @@ fn build_keybinds_page(
                 spawn_glyph_btn(
                     row,
                     ctx,
-                    24.0,
+                    BUTTON,
                     "reset",
                     PrefAction::ResetKeyBindRow(action),
                     page_target(TargetId::of("reset", row_def.label)).click("Reset binding"),
@@ -2931,10 +3042,10 @@ fn build_custom_page(
     section_card(parent, ctx, &format!("{} — {}", cp.tab, cp.page), |card| {
         for opt in &cp.options {
             let kind = snap.custom_values.get(&opt.id).unwrap_or(&opt.kind);
-            match kind {
+            let control = |cell: &mut ChildSpawnerCommands| match kind {
                 OptionControlKind::Bool { .. } => {
                     draw_checkbox(
-                        card,
+                        cell,
                         ctx,
                         &opt.name,
                         get_bool(snap, &BoolId::Custom(opt.id.clone())),
@@ -2944,7 +3055,7 @@ fn build_custom_page(
                 }
                 OptionControlKind::Float { .. } => {
                     draw_slider(
-                        card,
+                        cell,
                         ctx,
                         snap,
                         &opt.name,
@@ -2954,7 +3065,7 @@ fn build_custom_page(
                 }
                 OptionControlKind::Enum { .. } => {
                     draw_dropdown(
-                        card,
+                        cell,
                         ctx,
                         snap,
                         &opt.name,
@@ -2962,9 +3073,15 @@ fn build_custom_page(
                         true,
                     );
                 }
-            }
-            if !opt.tip.trim().is_empty() {
-                hint(card, ctx, &opt.tip);
+            };
+            let gap = match kind {
+                OptionControlKind::Bool { .. } => CHECK_HINT_GAP,
+                _ => LABEL_GAP,
+            };
+            if opt.tip.trim().is_empty() {
+                control(card);
+            } else {
+                described(card, ctx, gap, &opt.tip, control);
             }
         }
     });
@@ -3254,7 +3371,42 @@ mod tests {
                 };
                 let (footer, tabs) = (bottom(FOOTER), bottom("tabs"));
                 assert!(footer > 0.0 && footer < tabs, "{scale}: {footer} {tabs}");
-                assert!(tabs <= size.y - FRAME_EDGE + 1.0, "{scale}: {tabs}");
+                assert!(
+                    tabs <= size.y - FRAME_EDGE - 8.0 * scale + 1.0,
+                    "{scale}: {tabs}"
+                );
+            }
+        });
+    }
+
+    /// The page's scroll area reaches almost to the panel's lower edge. The two
+    /// drawings of the panel meet, and together they cover it.
+    #[test]
+    fn the_page_takes_the_room_of_the_second_box() {
+        type Place = (&'static ComputedNode, &'static UiGlobalTransform);
+        let edge = |(node, at): (&ComputedNode, &UiGlobalTransform)| {
+            Rect::from_center_size(at.translation, node.size())
+        };
+        with_state(|state| {
+            for height in [100.0, 50.0] {
+                let mut app = app(state, Val::Percent(100.0), Val::Percent(height));
+                let world = app.world_mut();
+                let mut pages = world.query_filtered::<Place, With<PrefsContentScroll>>();
+                let page = edge(pages.single(world).unwrap());
+                let mut panels = world.query::<(&PrefsPanel, Place, &Children)>();
+                let mut panels = panels.iter(world);
+                let (_, panel, children) = panels.find(|p| p.0.0 == Pane::Page).unwrap();
+                let panel = edge(panel);
+                assert!((panel.max.y - page.max.y - 22.0).abs() <= 1.0);
+                let [upper, lower] = [0, 1].map(|at| {
+                    let piece = world.entity(children[at]);
+                    assert_eq!(piece.get::<Node>().unwrap().overflow, Overflow::clip());
+                    let node = piece.get::<ComputedNode>().unwrap();
+                    edge((node, piece.get::<UiGlobalTransform>().unwrap()))
+                });
+                assert!((upper.max.y - lower.min.y).abs() <= 1.0);
+                assert!(upper.min.y <= panel.min.y && lower.max.y >= panel.max.y);
+                assert!(upper.min.x <= panel.min.x && upper.max.x >= panel.max.x);
             }
         });
     }

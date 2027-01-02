@@ -163,7 +163,7 @@ pub(crate) fn build_page(
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(6.0),
+            row_gap: px(4.0),
             flex_shrink: 0.0,
             ..default()
         })
@@ -173,7 +173,7 @@ pub(crate) fn build_page(
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: px(8.0),
+                    column_gap: px(10.0),
                     flex_shrink: 0.0,
                     ..default()
                 })
@@ -289,7 +289,7 @@ pub(crate) fn build_page(
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4.0),
-                padding: UiRect::axes(px(10.0), px(8.0)),
+                padding: UiRect::all(px(10.0)),
                 flex_shrink: 0.0,
                 ..default()
             },
@@ -320,8 +320,8 @@ pub(crate) fn build_page(
         Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(6.0),
-            padding: UiRect::all(px(8.0)),
+            row_gap: px(10.0),
+            padding: UiRect::all(px(10.0)),
             flex_shrink: 0.0,
             ..default()
         },
@@ -380,7 +380,7 @@ pub(crate) fn build_page(
                         flex_grow: 1.0,
                         flex_basis: Val::Px(0.0),
                         min_width: Val::Px(0.0),
-                        row_gap: px(3.0),
+                        row_gap: px(4.0),
                         ..default()
                     })
                     .with_children(|info| {
@@ -476,7 +476,7 @@ pub(crate) fn build_page(
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(2.0),
+            row_gap: px(4.0),
             flex_shrink: 0.0,
             ..default()
         })

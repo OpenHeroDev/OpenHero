@@ -40,8 +40,9 @@
 //! - B changes nothing.
 //!
 //! A button that the player holds down for longer brings up the same question,
-//! also if it is free ([`PadCatch`]). A and B save and go back here, so neither
-//! of them can be given to a quick key. The Key Bindings menu has the same rule.
+//! also if it is free ([`PadCatch`]). A and B save and go back here, so a
+//! quick key can have them only together with a held button, such as LB. The Key
+//! Bindings menu has the same rule.
 //!
 //! The edit mode is a window of the menus, as [`super::ring`] is. The menus have
 //! the gamepad while it is open, so its buttons do nothing in the game, and the
@@ -54,7 +55,7 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use input::options::{CombatStyle, PAD};
-use input::{Action, Binding, PadButton, Profile, Source};
+use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use openhero_state::menu_pad::ButtonChanges;
 use play::wheel::Wheel;
 use viewer::wheel_places::WheelSlot;
@@ -407,7 +408,10 @@ impl WheelEdit {
                         said += &format!(" {name} has no button now.");
                     }
                     let why = rebound.refused.as_ref().map_or(String::new(), |_| {
-                        format!(", because a quick key cannot have {}", save_or_back())
+                        format!(
+                            ", because a quick key cannot have {} by itself",
+                            save_or_back()
+                        )
                     });
                     format!("Take {button}. {name} loses it{why}.")
                 }
@@ -731,12 +735,23 @@ impl Devices<'_, '_> {
         seconds: f32,
     ) -> Option<Caught> {
         let mut changes = ButtonChanges::read(self.pads);
-        changes.down.retain(|button| {
-            let role = Role::of(*button, settings.swap_a_and_b);
-            !matches!(role, Some(Role::Accept | Role::Back | Role::Start))
-        });
+        // A and B save and go back, unless a button is held that makes a chord
+        // of them.
+        let chord = chord_held(pad, held_on(self.pads));
+        changes
+            .down
+            .retain(|button| match Role::of(*button, settings.swap_a_and_b) {
+                Some(Role::Start) => false,
+                Some(Role::Accept | Role::Back) => chord,
+                _ => true,
+            });
         catch.step(&changes, held_on(self.pads), pad, seconds)
     }
+}
+
+/// Whether a button is held that makes a chord of A or B.
+fn chord_held(pad: &Profile, held: Modifiers) -> bool {
+    pad.chord_for(&Source::Pad(PadButton::South), held) != Modifiers::NONE
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -786,6 +801,10 @@ fn run(
             if matches!(edit.stage, Stage::Buttons) {
                 let (draft, catch) = (&edit.draft, &mut edit.catch);
                 hands.caught = devices.caught(draft, &settings, catch, hands.seconds);
+                // LB with A is a button for a quick key, and it does not save.
+                if chord_held(draft, held_on(devices.pads)) {
+                    (hands.accept, hands.back) = (false, false);
+                }
             }
             edit.step(&hands, pad, style)
         }
@@ -856,7 +875,6 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use input::Modifiers;
     use play::AbilityId;
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -1356,7 +1374,7 @@ mod tests {
             assert_eq!(question.text, "Y is the button for Quick Key 1.");
             assert_eq!(
                 question.answers[0].1,
-                "Take Y. Quick Key 1 loses it, because a quick key cannot have A or B."
+                "Take Y. Quick Key 1 loses it, because a quick key cannot have A or B by itself."
             );
             let accept = true;
             answer(&mut edit, Hands { accept, ..idle() });
@@ -1526,6 +1544,36 @@ mod tests {
         assert!(matches!(sim.now(), Some(Editing::Order { .. })));
         sim.press(B::Start);
         assert!(!sim.is_open());
+    }
+
+    #[test]
+    fn a_and_b_go_to_a_quick_key_with_a_bumper() {
+        use GamepadButton as B;
+        for (button, name) in [(B::South, PadButton::South), (B::East, PadButton::East)] {
+            let mut sim = Sim::new();
+            let mut game = sim.app.world_mut().resource_mut::<crate::Game>();
+            let pad = &mut game.mapper.profiles[PAD];
+            pad.binds.clear();
+            pad.chord_triggers = Modifiers::LB;
+            sim.ask();
+            for button in [B::DPadRight, B::North] {
+                sim.press(button);
+            }
+            sim.button(B::LeftTrigger, true);
+            sim.press(button);
+            sim.button(B::LeftTrigger, false);
+            assert_eq!(sim.now(), Some(Editing::Buttons), "{button:?}");
+            sim.press(B::South);
+            let game = sim.game();
+            let action = quick_key_action(0, game.style).unwrap();
+            let chord = Binding {
+                when: Modifiers::LB,
+                ..tap(name)
+            };
+            let binds = &game.mapper.profiles[PAD].binds;
+            assert_eq!(binds.get(&chord), Some(&action));
+            assert_eq!(binds.len(), 1);
+        }
     }
 
     #[test]
