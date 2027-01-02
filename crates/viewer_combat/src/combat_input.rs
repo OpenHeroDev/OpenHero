@@ -879,7 +879,7 @@ pub fn switch_to_bounty_hunter(
     g: &mut Game,
     players: Option<&TestPlayers>,
 ) -> bool {
-    viewer::run_env::set("OPENHERO_CLASS", "bounty_hunter");
+    viewer_area::area_switch::lend_bounty_hunter();
     if let Some(record) = players.and_then(TestPlayers::record) {
         viewer::run_env::set("OPENHERO_PLAYER", record);
     }

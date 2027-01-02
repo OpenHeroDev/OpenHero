@@ -680,3 +680,46 @@ fn live_effects_of_the_esseles_and_tython_resolve() {
         assert!(files[fire.file].as_ref().unwrap().drawn.is_some());
     }
 }
+
+/// A force field as the log of a real game showed it on Korriban.
+fn field(spec: &str, position: [f32; 3], turn: f32) -> Place {
+    let at = PlacedEffect {
+        spec: spec.into(),
+        position,
+        rotation: [0.0, turn, 0.0],
+        scale: [1.0; 3],
+    };
+    Place::new("room".into(), at, EffectRules::default(), None)
+}
+
+#[test]
+fn a_force_field_that_sticks_out_of_a_doorway_is_left_out() {
+    const SPEC: &str = "env_kor_forcefield_trapezoid.fxspec";
+    let mut places = vec![
+        // The first rooms of the Inquisitor and the Warrior. The second and the
+        // fourth point through the doorways of the others.
+        field(SPEC, [125.7, -9.4, -62.6], -90.0),
+        field(SPEC, [129.2, -10.0, -62.0], -180.0),
+        field(SPEC, [125.7, -9.4, -27.6], -90.0),
+        field(SPEC, [131.3, -10.0, -27.1], 180.0),
+        // Two kinds of field that fill one doorway together.
+        field("env_kor_forcefield_trapezoid", [178.7, 5.3, 104.9], 150.0),
+        field("env_kor_forcefield_blue_01", [178.6, 7.0, 105.0], 150.0),
+        // Two doorways around the corner of one room.
+        field(SPEC, [0.0, 0.0, 0.0], 0.0),
+        field(SPEC, [5.0, 0.0, 5.0], 90.0),
+    ];
+    leave_out_stray_fields(&mut places);
+    let left: Vec<[f32; 3]> = places.iter().map(|place| place.at.position).collect();
+    assert_eq!(
+        left,
+        [
+            [125.7, -9.4, -62.6],
+            [125.7, -9.4, -27.6],
+            [178.7, 5.3, 104.9],
+            [178.6, 7.0, 105.0],
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 5.0],
+        ]
+    );
+}

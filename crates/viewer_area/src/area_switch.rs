@@ -334,6 +334,35 @@ pub fn switch_to_story(world: &mut World, class: String) {
     queue.apply(world);
 }
 
+/// The run setting that keeps the player's own class while they are in the test
+/// scene on the bounty hunter's ship.
+const OWN_CLASS: &str = "OPENHERO_OWN_CLASS";
+
+/// Makes the player a bounty hunter for the test scene on the bounty hunter's
+/// ship. They have their own class again in the next area.
+pub fn lend_bounty_hunter() {
+    const LENT: &str = "bounty_hunter";
+    if let Ok(own) = viewer::run_env::var("OPENHERO_CLASS")
+        && own != LENT
+    {
+        viewer::run_env::set(OWN_CLASS, own);
+    }
+    viewer::run_env::set("OPENHERO_CLASS", LENT);
+}
+
+/// Gives the player their own class back when they leave the test scene. The
+/// story rooms, the people with missions and the loot all go by the class.
+fn give_back_class(next_area: &str) {
+    if next_area == crate::area_stream::BOUNTY_HUNTER_SHIP {
+        return;
+    }
+    if let Ok(own) = viewer::run_env::var(OWN_CLASS) {
+        viewer::run_env::remove(OWN_CLASS);
+        info!("the player is a {own} again after the test scene");
+        viewer::run_env::set("OPENHERO_CLASS", own);
+    }
+}
+
 /// Leaves the current area for `choice`: takes the old one away, then loads
 /// the new one through the loading screen, as the first area loaded.
 pub fn switch_area(
@@ -341,6 +370,7 @@ pub fn switch_area(
     choice: crate::area_stream::AreaChoice,
     name: Option<String>,
 ) {
+    give_back_class(&choice.id);
     leave_area(world, &choice.id);
     let drawn = world.resource::<viewer::drawn::DrawnFrames>().count();
     let mut queue = bevy::ecs::world::CommandQueue::default();

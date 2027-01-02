@@ -1137,8 +1137,10 @@ pub const TRIGGER_PHASE_INSIDE: i32 = 3;
 pub const TRIGGER_PHASE_GATE: i32 = 4;
 
 /// The instance properties giving a trigger volume's size along x, y and
-/// z, in the rooms' unit (tens of metres).
-const TRIGGER_SIZE: [u32; 3] = [0x16b4_f247, 0xd9dd_f326, 0x1b20_5d23];
+/// z, in the rooms' unit (tens of metres). Each id is the hash of the
+/// property's name: `Width`, `Height` and `Depth`. The name is in lower case,
+/// and every step of the hash multiplies by 65599 and adds the next letter.
+const TRIGGER_SIZE: [u32; 3] = [0xd9dd_f326, 0x16b4_f247, 0x1b20_5d23];
 
 fn to_local_obb(p: [f32; 3], centre: [f32; 3], yaw_rad: f32) -> [f32; 3] {
     let dx = p[0] - centre[0];
@@ -1942,6 +1944,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval(&g_ignored_true), Some(true));
+    }
+
+    /// A room names a property by the hash of its name. A width that is read as
+    /// a height leaves the red wall of a doorway hanging in the air.
+    #[test]
+    fn a_volume_is_read_as_width_then_height_then_depth() {
+        let hash = |name: &str| {
+            name.bytes().fold(0u32, |hash, letter| {
+                hash.wrapping_mul(65599).wrapping_add(u32::from(letter))
+            })
+        };
+        assert_eq!(TRIGGER_SIZE, ["width", "height", "depth"].map(hash));
+        assert_eq!(fmt_swtor::area::POSITION, hash("position"));
     }
 
     #[test]
