@@ -1014,7 +1014,8 @@ fn slot_row(
                 format_saved_at(slot.saved_at)
             );
             let node = Node {
-                margin: UiRect::left(style.px(12.0)),
+                // Not a margin, which Bevy cannot take while there is no room.
+                padding: UiRect::left(style.px(12.0)),
                 ..default()
             };
             widgets::label(info, style, node, &detail, SLOT_DETAIL);

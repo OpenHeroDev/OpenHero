@@ -1788,6 +1788,10 @@ impl View<'_> {
         };
         root.spawn((
             Node {
+                // Without this, the margins would give it less than no width
+                // while the window has no size, and Bevy stops the game for
+                // that.
+                min_width: Val::ZERO,
                 margin: UiRect {
                     left: self.px(8.0),
                     right: self.px(8.0),
@@ -2071,6 +2075,26 @@ mod tests {
                 ..default()
             })
             .with_children(|root| view.draw(root));
+    }
+
+    #[test]
+    fn a_window_without_a_size_does_not_stop_the_game() {
+        use super::super::window_frame::pad_tests::drawn;
+
+        for shown in SHOWN {
+            with_view(1.0, shown, |view| {
+                drawn(UVec2::new(1300, 740), |commands| {
+                    commands
+                        .spawn(Node {
+                            width: Val::Px(0.0),
+                            height: Val::Px(0.0),
+                            flex_direction: FlexDirection::Column,
+                            ..default()
+                        })
+                        .with_children(|root| view.draw(root));
+                })
+            });
+        }
     }
 
     #[test]
