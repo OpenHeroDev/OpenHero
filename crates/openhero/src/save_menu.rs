@@ -7,6 +7,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+#[cfg(feature = "flash_hud")]
+use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use swtor_world::save::{
     DEFAULT_CHAR_ID, SaveProfile, SaveSlotMeta, create_save_slot, delete_save_slot,
@@ -16,11 +18,30 @@ use swtor_world::travel::load_travel_state;
 
 use crate::Game;
 #[cfg(feature = "flash_hud")]
-use crate::menu_focus::{MenuAct, MenuTarget, OpenWindow, TargetId};
+use crate::flash::retail_ui::{
+    self as retail, CAN_PAY, CANNOT_PAY, HEADING, Look, Part, PointerState, RetailControl,
+    RetailScroll, SIZE_BODY, SIZE_HEADING, Style, TEXT, widgets,
+};
+#[cfg(feature = "flash_hud")]
+use crate::menu_focus::{MenuAct, MenuHand, MenuTarget, OpenWindow, TargetId};
 
 /// How many slots the window lists.
 #[cfg(feature = "flash_hud")]
 const SHOWN_SLOTS: usize = 12;
+
+/// The height of a slot's row, which is that of a row in SWTOR's character
+/// select, and the gap between two rows. All sizes here are in SWTOR's own
+/// interface pixels.
+#[cfg(feature = "flash_hud")]
+const ROW_HEIGHT: f32 = 76.0;
+#[cfg(feature = "flash_hud")]
+const ROW_GAP: f32 = 6.0;
+
+/// The colours of a character's name and details in SWTOR's character select.
+#[cfg(feature = "flash_hud")]
+const SLOT_NAME: Color = Color::srgb(1.0, 0.969, 0.769);
+#[cfg(feature = "flash_hud")]
+const SLOT_DETAIL: Color = Color::srgb(0.682, 0.945, 0.988);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SaveModalMode {
@@ -45,6 +66,9 @@ pub(crate) struct SaveMenuState {
     pub(crate) asking: Option<SaveModalBtn>,
     /// How far the list of slots is scrolled.
     pub(crate) scroll_y: f32,
+    /// Where the mouse holds the thumb of the scroll bar, as a part of the
+    /// track.
+    held_bar: Option<f32>,
 }
 
 impl SaveMenuState {
@@ -133,6 +157,14 @@ pub(crate) enum SaveModalBtn {
 
 #[cfg(feature = "flash_hud")]
 impl SaveModalBtn {
+    /// The slot that the button belongs to.
+    fn slot(&self) -> Option<&str> {
+        match self {
+            Self::Overwrite(slot) | Self::Load(slot) | Self::Delete(slot) => Some(slot),
+            Self::NewSave | Self::Confirm | Self::Cancel => None,
+        }
+    }
+
     fn verb(&self) -> &'static str {
         match self {
             Self::NewSave => "New save",
@@ -156,6 +188,15 @@ impl SaveModalBtn {
             Self::Cancel => (TargetId::from("cancel"), "answers"),
         };
         MenuTarget::new(window, id).in_list(list).click(self.verb())
+    }
+}
+
+/// The title of the question.
+#[cfg(feature = "flash_hud")]
+fn question_title(asking: &SaveModalBtn) -> &'static str {
+    match asking {
+        SaveModalBtn::Delete(_) => "DELETE SAVE",
+        _ => "OVERWRITE SAVE",
     }
 }
 
@@ -266,12 +307,9 @@ pub(crate) fn setup_ui(mut commands: Commands) {
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(8.0),
             padding: UiRect::all(Val::Px(12.0)),
-            border_radius: crate::flash::ui_theme::radius(crate::flash::ui_theme::RADIUS_SM),
             overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(crate::flash::ui_theme::PANEL_BG),
-        crate::flash::ui_theme::panel_gradient(),
         GlobalZIndex(20),
         Visibility::Hidden,
     ));
@@ -426,11 +464,13 @@ pub(crate) fn update_ui(
         }
     }
     for (_, by) in pad.menus.into_view(menu_id) {
-        if let Ok((mut scroll, node)) = pad.list.single_mut() {
+        if let Ok((mut scroll, node, _)) = pad.list.single_mut() {
             scroll.y = crate::flash::window_frame::scrolled_into_view(scroll.y, by.y, node);
             state.scroll_y = scroll.y;
         }
     }
+    pad.scroll(&mut state);
+    pad.mark_rows();
 
     // Handle modal button clicks
     let mut close_all = false;
@@ -609,9 +649,7 @@ pub(crate) fn update_ui(
         node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
         z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(menu_id)));
         state.modal_rect = Some(place);
-        // The sizes below are for a 1080p screen, where the interface's own
-        // scale is 1.5.
-        let scale = 1.5 * panel_content_scale(menu_id, SAVE_MENU_SIZE, stage, ui_scale.0, place);
+        let scale = panel_content_scale(menu_id, SAVE_MENU_SIZE, stage, ui_scale.0, place);
         if (scale - state.drawn_scale).abs() > 0.005 {
             state.drawn_scale = scale;
             state.dirty = true;
@@ -621,7 +659,9 @@ pub(crate) fn update_ui(
         let was_hidden = *vis == Visibility::Hidden;
         *vis = Visibility::Visible;
         if was_hidden || state.dirty {
-            rebuild_modal_ui(&mut commands, modal_entity, mode, &state, ui_font, scale);
+            let bold = pad.bold.as_ref().and_then(|f| f.0.clone());
+            let fonts = (ui_font, bold);
+            rebuild_modal_ui(&mut commands, modal_entity, mode, &state, fonts, scale);
             state.dirty = false;
         }
     }
@@ -639,17 +679,144 @@ fn question_id(menu_id: &str) -> String {
     format!("{menu_id}/question")
 }
 
-/// The slot list and the shared menu focus.
+/// The slot list, its scroll bar, the mouse and the shared menu focus.
 #[cfg(feature = "flash_hud")]
 #[derive(bevy::ecs::system::SystemParam)]
+#[allow(clippy::type_complexity)]
 pub(crate) struct SaveMenuPad<'w, 's> {
     menus: crate::flash::window_frame::FrameMenus<'w, 's>,
-    list: Query<'w, 's, (&'static mut ScrollPosition, &'static ComputedNode), With<SaveSlotList>>,
+    hand: MenuHand<'w, 's>,
+    bold: Option<Res<'w, crate::flash::GameUiFontBold>>,
+    list: Query<
+        'w,
+        's,
+        (
+            &'static mut ScrollPosition,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+        With<SaveSlotList>,
+    >,
+    bar: Query<
+        'w,
+        's,
+        (
+            &'static mut RetailScroll,
+            &'static mut Visibility,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+        (With<SaveScrollBar>, Without<SaveModalRoot>),
+    >,
+    rows: Query<'w, 's, (&'static SaveSlotRow, &'static Interaction)>,
+    buttons: Query<'w, 's, (&'static SaveModalBtn, &'static Interaction)>,
+    marks: Query<'w, 's, (&'static SaveSlotMark, &'static mut RetailControl)>,
+}
+
+#[cfg(feature = "flash_hud")]
+impl SaveMenuPad<'_, '_> {
+    /// Scrolls the list with the wheel and with its bar, and lets the bar
+    /// follow every way of scrolling.
+    fn scroll(&mut self, state: &mut SaveMenuState) {
+        if !self.hand.pressed(MouseButton::Left) || state.asking.is_some() {
+            state.held_bar = None;
+        }
+        let Ok((mut scroll, node, at)) = self.list.single_mut() else {
+            return;
+        };
+        let (all, window) = (node.content_size().y, node.size().y);
+        // A list that was just made has no size yet.
+        if window <= 0.0 {
+            return;
+        }
+        let most = ((all - window) * node.inverse_scale_factor()).max(0.0);
+        let mut to = state.scroll_y.min(most);
+        // Nothing behind a question is scrolled.
+        let cursor = self
+            .hand
+            .cursor_physical()
+            .filter(|_| state.asking.is_none());
+        if let Some(cursor) = cursor {
+            let wheel = self.hand.scroll();
+            if wheel.delta.y != 0.0 && node.contains_point(*at, cursor) {
+                let notches = match wheel.unit {
+                    bevy::input::mouse::MouseScrollUnit::Line => wheel.delta.y,
+                    bevy::input::mouse::MouseScrollUnit::Pixel => wheel.delta.y / 100.0,
+                };
+                to -= notches * (ROW_HEIGHT + ROW_GAP) * state.drawn_scale;
+            }
+            if let Ok((bar, _, track, at)) = self.bar.single()
+                && most > 0.0
+            {
+                let y = (cursor.y - at.translation.y) / track.size().y.max(1.0) + 0.5;
+                if self.hand.just_pressed(MouseButton::Left) && track.contains_point(*at, cursor) {
+                    state.held_bar = Some(bar.hold(y));
+                }
+                if let Some(held) = state.held_bar {
+                    to = bar.dragged(held, y) * most;
+                }
+            }
+        }
+        to = to.clamp(0.0, most);
+        state.scroll_y = to;
+        if scroll.y != to {
+            scroll.y = to;
+        }
+        if let Ok((mut bar, mut seen, ..)) = self.bar.single_mut() {
+            bar.set_if_neq(RetailScroll {
+                at: if most > 0.0 { to / most } else { 0.0 },
+                shown: window / all.max(window),
+            });
+            // A list that fits needs no bar.
+            seen.set_if_neq(if most > 0.0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+    }
+
+    /// Lights the row that the pointer is on. The buttons in a row take the
+    /// pointer from it, so they count as well.
+    fn mark_rows(&mut self) {
+        for (mark, mut control) in &mut self.marks {
+            let on_row = self
+                .rows
+                .iter()
+                .any(|(row, at)| row.0 == mark.0 && *at != Interaction::None);
+            let on_button = self.buttons.iter().any(|(button, at)| {
+                button.slot() == Some(mark.0.as_str()) && *at != Interaction::None
+            });
+            let pointer = Some(if on_row || on_button {
+                PointerState::Over
+            } else {
+                PointerState::Up
+            });
+            if control.pointer != pointer {
+                control.pointer = pointer;
+            }
+        }
+    }
 }
 
 #[cfg(feature = "flash_hud")]
 #[derive(Component)]
 pub(crate) struct SaveSlotList;
+
+/// The scroll bar of the slot list.
+#[cfg(feature = "flash_hud")]
+#[derive(Component)]
+pub(crate) struct SaveScrollBar;
+
+/// The row of the slot with this name.
+#[cfg(feature = "flash_hud")]
+#[derive(Component)]
+pub(crate) struct SaveSlotRow(String);
+
+/// The strip behind a slot's label. It is lit while the pointer is on the row.
+#[cfg(feature = "flash_hud")]
+#[derive(Component)]
+pub(crate) struct SaveSlotMark(String);
 
 #[cfg(feature = "flash_hud")]
 fn rebuild_modal_ui(
@@ -657,293 +824,319 @@ fn rebuild_modal_ui(
     root: Entity,
     mode: SaveModalMode,
     state: &SaveMenuState,
-    font: Option<Handle<Font>>,
+    (font, bold): (Option<Handle<Font>>, Option<Handle<Font>>),
     scale: f32,
 ) {
     use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
-    use crate::flash::ui_theme::{self, ButtonKind};
 
     let slots = state.slots.as_slice();
     let menu_id = match mode {
         SaveModalMode::Save => SAVE_GAME_ID,
         SaveModalMode::Load => LOAD_GAME_ID,
     };
-
-    let (primary_bg, primary_border, primary_text) =
-        ui_theme::button_colors(ButtonKind::Primary, true);
-    let (danger_bg, danger_border, danger_text) = ui_theme::button_colors(ButtonKind::Danger, true);
+    let style = Style::new(scale, font, bold);
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
         if let Some(msg) = state.status.as_deref() {
-            let status_color = if msg.contains("failed") {
-                ui_theme::TEXT_DANGER
+            let colour = if msg.contains("failed") {
+                CANNOT_PAY
             } else if msg.starts_with("Saved") || msg.starts_with("Overwrote") {
-                ui_theme::TEXT_SUCCESS
+                CAN_PAY
             } else {
-                ui_theme::TEXT_HEADER_GOLD
+                HEADING
             };
-            parent.spawn((
-                Text::new(msg),
-                ui_theme::text_font(font.as_ref(), 12.0 * scale),
-                TextColor(status_color),
-            ));
+            let node = Node {
+                flex_shrink: 0.0,
+                ..default()
+            };
+            widgets::label(parent, &style, node, msg, colour).insert(TextLayout::default());
         }
+
+        let header = Node {
+            width: Val::Percent(100.0),
+            height: style.px(28.0),
+            justify_content: JustifyContent::SpaceBetween,
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::header(parent, &style, header, "SAVE SLOTS").with_children(|bar| {
+            let count = format!("{} saved", slots.len());
+            widgets::label(bar, &style, Node::default(), &count, TEXT);
+        });
 
         parent
             .spawn(Node {
                 flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
+                column_gap: style.px(6.0),
                 width: Val::Percent(100.0),
-                flex_shrink: 0.0,
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
                 ..default()
             })
-            .with_children(|hdr| {
-                hdr.spawn((
-                    Text::new("SAVE SLOTS"),
-                    ui_theme::text_font(font.as_ref(), 12.0 * scale),
-                    TextColor(ui_theme::TEXT_HEADER_CYAN),
-                ));
-                hdr.spawn((
-                    Text::new(format!("{} saved", slots.len())),
-                    ui_theme::text_font(font.as_ref(), 11.5 * scale),
-                    TextColor(ui_theme::TEXT_COUNT),
-                ));
-            });
-        parent.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
-
-        // Slot list
-        parent
-            .spawn((
-                SaveSlotList,
-                ScrollPosition(Vec2::new(0.0, state.scroll_y)),
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(5.0 * scale),
-                    width: Val::Percent(100.0),
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    overflow: Overflow::scroll_y(),
+            .with_children(|area| {
+                area.spawn((
+                    SaveSlotList,
+                    ScrollPosition(Vec2::new(0.0, state.scroll_y)),
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: style.px(ROW_GAP),
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_width: Val::Px(0.0),
+                        height: Val::Percent(100.0),
+                        // The glow of a row reaches this far around it.
+                        padding: UiRect::axes(style.px(7.0), style.px(4.0)),
+                        overflow: Overflow::scroll_y(),
+                        ..default()
+                    },
+                ))
+                .with_children(|list| {
+                    if slots.is_empty() {
+                        let none = "No manual saves yet for this character.";
+                        widgets::label(list, &style, Node::default(), none, TEXT);
+                        return;
+                    }
+                    for (n, slot) in slots.iter().take(SHOWN_SLOTS).enumerate() {
+                        let first = n == 0 && mode == SaveModalMode::Load;
+                        slot_row(list, &style, (menu_id, mode), slot, first);
+                    }
+                });
+                // The list tells the bar its place once it has a size.
+                let bar = Node {
+                    width: style.px(11.0),
+                    height: Val::Percent(100.0),
+                    flex_shrink: 0.0,
                     ..default()
-                },
-            ))
-            .with_children(|list| {
-                if slots.is_empty() {
-                    list.spawn((
-                        Text::new("No manual saves yet for this character."),
-                        ui_theme::text_font(font.as_ref(), 12.0 * scale),
-                        TextColor(ui_theme::TEXT_MUTED),
-                    ));
-                    return;
-                }
-                for (n, slot) in slots.iter().take(SHOWN_SLOTS).enumerate() {
-                    list.spawn((
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            justify_content: JustifyContent::SpaceBetween,
-                            align_items: AlignItems::Center,
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(9.0 * scale), Val::Px(6.5 * scale)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
-                            column_gap: Val::Px(7.0 * scale),
-                            flex_shrink: 0.0,
-                            ..default()
-                        },
-                        BackgroundColor(ui_theme::CARD_BG),
-                        ui_theme::card_gradient(),
-                        BorderColor::all(ui_theme::BORDER_PANEL),
-                        ui_theme::card_shadow(),
-                    ))
-                    .with_children(|row| {
-                        row.spawn(Node {
-                            flex_direction: FlexDirection::Column,
-                            flex_grow: 1.0,
-                            row_gap: Val::Px(1.5 * scale),
-                            ..default()
-                        })
-                        .with_children(|info| {
-                            info.spawn((
-                                Text::new(&slot.label),
-                                ui_theme::text_font(font.as_ref(), 11.5 * scale),
-                                TextColor(ui_theme::TEXT_PRIMARY),
-                            ));
-                            info.spawn((
-                                Text::new(format!(
-                                    "Lv {}  |  {} cr  |  {}",
-                                    slot.level,
-                                    slot.credits,
-                                    format_saved_at(slot.saved_at)
-                                )),
-                                ui_theme::text_font(font.as_ref(), 10.0 * scale),
-                                TextColor(ui_theme::TEXT_COUNT),
-                            ));
-                        });
-
-                        let (primary_label, primary_action) = match mode {
-                            SaveModalMode::Save => {
-                                ("Overwrite", SaveModalBtn::Overwrite(slot.slot_id.clone()))
-                            }
-                            SaveModalMode::Load => {
-                                ("Load", SaveModalBtn::Load(slot.slot_id.clone()))
-                            }
-                        };
-                        let target = primary_action.target(menu_id);
-                        row.spawn((
-                            Button,
-                            if n == 0 && mode == SaveModalMode::Load {
-                                target.first()
-                            } else {
-                                target
-                            },
-                            primary_action,
-                            Node {
-                                padding: UiRect::axes(Val::Px(9.0 * scale), Val::Px(4.0 * scale)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
-                                ..default()
-                            },
-                            BackgroundColor(primary_bg),
-                            ui_theme::button_gradient(ButtonKind::Primary),
-                            BorderColor::all(primary_border),
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                Text::new(primary_label),
-                                ui_theme::text_font(font.as_ref(), 11.0 * scale),
-                                TextColor(primary_text),
-                            ));
-                        });
-
-                        let delete = SaveModalBtn::Delete(slot.slot_id.clone());
-                        row.spawn((
-                            Button,
-                            delete.target(menu_id),
-                            delete,
-                            Node {
-                                padding: UiRect::axes(Val::Px(7.0 * scale), Val::Px(4.0 * scale)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
-                                ..default()
-                            },
-                            BackgroundColor(danger_bg),
-                            ui_theme::button_gradient(ButtonKind::Danger),
-                            BorderColor::all(danger_border),
-                        ))
-                        .with_children(|b| {
-                            b.spawn((
-                                Text::new("Delete"),
-                                ui_theme::text_font(font.as_ref(), 11.0 * scale),
-                                TextColor(danger_text),
-                            ));
-                        });
-                    });
-                }
+                };
+                widgets::scroll_bar(area, &style, bar, true, RetailScroll::FITS)
+                    .insert((SaveScrollBar, Visibility::Hidden));
             });
 
         if mode == SaveModalMode::Save {
-            parent
-                .spawn((
-                    Button,
-                    SaveModalBtn::NewSave,
-                    SaveModalBtn::NewSave.target(menu_id).first(),
-                    Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(12.0 * scale), Val::Px(8.0 * scale)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    BackgroundColor(primary_bg),
-                    ui_theme::button_gradient(ButtonKind::Primary),
-                    BorderColor::all(primary_border),
-                    ui_theme::active_pill_shadow(),
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Text::new("New Save"),
-                        ui_theme::text_font(font.as_ref(), 13.0 * scale),
-                        TextColor(primary_text),
-                    ));
-                });
+            // It stands under the buttons of the slots.
+            let node = Node {
+                width: style.px(222.0),
+                height: style.px(40.0),
+                margin: UiRect::right(style.px(25.0)),
+                align_self: AlignSelf::FlexEnd,
+                flex_shrink: 0.0,
+                ..default()
+            };
+            let part = Part::ButtonNotchedBig;
+            let state = RetailControl::default();
+            widgets::button(parent, &style, node, part, "New Save", state).insert((
+                SaveModalBtn::NewSave.target(menu_id).first(),
+                SaveModalBtn::NewSave,
+            ));
         }
 
         if let Some(asking) = &state.asking {
-            let question = question_id(menu_id);
-            // It covers the whole window, so that nothing behind it is pressed.
-            parent
-                .spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(0.0),
-                        top: Val::Px(0.0),
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(14.0 * scale),
-                        padding: UiRect::all(Val::Px(20.0 * scale)),
-                        ..default()
-                    },
-                    Interaction::default(),
-                    bevy::ui::FocusPolicy::Block,
-                    BackgroundColor(ui_theme::PANEL_BG.with_alpha(0.97)),
+            ask(parent, &style, &question_id(menu_id), asking, slots);
+        }
+    });
+}
+
+/// The row of one slot with its buttons. `first` has the focus at the start.
+#[cfg(feature = "flash_hud")]
+fn slot_row(
+    list: &mut ChildSpawnerCommands,
+    style: &Style,
+    (menu_id, mode): (&str, SaveModalMode),
+    slot: &SaveSlotMeta,
+    first: bool,
+) {
+    let row = Node {
+        width: Val::Percent(100.0),
+        height: style.px(ROW_HEIGHT),
+        align_items: AlignItems::Center,
+        padding: UiRect::axes(style.px(14.0), Val::Px(0.0)),
+        column_gap: style.px(10.0),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let mut row = widgets::panel(list, style, row, Part::SaveRow, Look::Normal);
+    // The row does nothing itself. It only knows that the pointer is on it.
+    row.insert((SaveSlotRow(slot.slot_id.clone()), Interaction::default()));
+    row.with_children(|row| {
+        row.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_width: Val::Px(0.0),
+            row_gap: style.px(3.0),
+            ..default()
+        })
+        .with_children(|info| {
+            // SWTOR's row has one picture for all states. The strip of the
+            // lists in Preferences shows the pointer in its place.
+            let strip = Node {
+                width: Val::Percent(100.0),
+                height: style.px(30.0),
+                padding: UiRect::horizontal(style.px(12.0)),
+                ..default()
+            };
+            let still = RetailControl {
+                pointer: Some(PointerState::Up),
+                ..default()
+            };
+            widgets::list_row(info, style, strip, Part::ListRow, "", still)
+                .insert((
+                    SaveSlotMark(slot.slot_id.clone()),
+                    BackgroundColor(Color::NONE),
                 ))
-                .with_children(|ask| {
+                .with_children(|strip| {
+                    // The strip itself does not cut a long label off, because
+                    // that would cut its glow.
+                    strip
+                        .spawn(Node {
+                            flex_grow: 1.0,
+                            flex_basis: Val::Px(0.0),
+                            min_width: Val::Px(0.0),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        })
+                        .with_child((
+                            Text::new(&slot.label),
+                            crate::flash::ui_theme::text_font(
+                                style.font.as_ref(),
+                                SIZE_HEADING * style.scale,
+                            ),
+                            TextColor(SLOT_NAME),
+                            TextLayout::no_wrap(),
+                        ));
+                });
+            let detail = format!(
+                "Lv {}  |  {} cr  |  {}",
+                slot.level,
+                slot.credits,
+                format_saved_at(slot.saved_at)
+            );
+            let node = Node {
+                margin: UiRect::left(style.px(12.0)),
+                ..default()
+            };
+            widgets::label(info, style, node, &detail, SLOT_DETAIL);
+        });
+
+        let size = |width: f32, height: f32| Node {
+            width: style.px(width),
+            height: style.px(height),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        let action = match mode {
+            SaveModalMode::Save => SaveModalBtn::Overwrite(slot.slot_id.clone()),
+            SaveModalMode::Load => SaveModalBtn::Load(slot.slot_id.clone()),
+        };
+        let target = action.target(menu_id);
+        let target = if first { target.first() } else { target };
+        let (part, state) = (Part::ButtonNotched, RetailControl::default());
+        widgets::button(row, style, size(122.0, 33.0), part, action.verb(), state)
+            .insert((target, action));
+
+        let delete = SaveModalBtn::Delete(slot.slot_id.clone());
+        let (part, state) = (Part::ButtonRed, RetailControl::default());
+        widgets::button(row, style, size(90.0, 33.0), part, delete.verb(), state)
+            .insert((delete.target(menu_id), delete));
+    });
+}
+
+/// The question over the window, as SWTOR's dialogs look.
+#[cfg(feature = "flash_hud")]
+fn ask(
+    parent: &mut ChildSpawnerCommands,
+    style: &Style,
+    question: &str,
+    asking: &SaveModalBtn,
+    slots: &[SaveSlotMeta],
+) {
+    // The dark sheet covers the whole window, so that nothing behind it is
+    // pressed.
+    parent
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(style.px(20.0)),
+                ..default()
+            },
+            Interaction::default(),
+            bevy::ui::FocusPolicy::Block,
+            BackgroundColor(Color::BLACK.with_alpha(0.6)),
+        ))
+        .with_children(|cover| {
+            let node = Node {
+                width: style.px(420.0),
+                max_width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: style.px(14.0),
+                // The title stands in the bar of the frame.
+                padding: UiRect {
+                    left: style.px(12.0),
+                    top: style.px(48.0),
+                    right: style.px(12.0),
+                    bottom: style.px(18.0),
+                },
+                ..default()
+            };
+            widgets::panel(cover, style, node, Part::FrameDialog, Look::Normal).with_children(
+                |ask| {
+                    let title = Node {
+                        position_type: PositionType::Absolute,
+                        left: style.px(12.0),
+                        top: style.px(13.0),
+                        ..default()
+                    };
+                    let small = Style {
+                        scale: style.scale * SIZE_HEADING / retail::SIZE_TITLE,
+                        ..style.clone()
+                    };
+                    widgets::title(ask, &small, title, question_title(asking));
                     ask.spawn((
                         Text::new(question_text(asking, slots)),
-                        ui_theme::text_font(font.as_ref(), 12.5 * scale),
-                        TextColor(ui_theme::TEXT_HEADER_GOLD),
+                        crate::flash::ui_theme::text_font(
+                            style.font.as_ref(),
+                            SIZE_BODY * style.scale,
+                        ),
+                        TextColor(TEXT),
+                        TextLayout::justify(Justify::Center),
                     ));
                     ask.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(12.0 * scale),
+                        justify_content: JustifyContent::SpaceBetween,
                         ..default()
                     })
                     .with_children(|row| {
                         // Cancel is the safe answer, so the focus starts there.
-                        for (btn, label, kind) in [
-                            (SaveModalBtn::Cancel, "Cancel", ButtonKind::Secondary),
-                            (SaveModalBtn::Confirm, asking.verb(), ButtonKind::Danger),
+                        for (btn, label, part) in [
+                            (SaveModalBtn::Cancel, "Cancel", Part::ButtonPlain),
+                            (SaveModalBtn::Confirm, asking.verb(), Part::ButtonRed),
                         ] {
-                            let (bg, border, text) = ui_theme::button_colors(kind, true);
-                            let target = btn.target(&question).click(label);
-                            row.spawn((
-                                Button,
-                                if btn == SaveModalBtn::Cancel {
-                                    target.first()
-                                } else {
-                                    target
-                                },
-                                btn,
-                                Node {
-                                    padding: UiRect::axes(
-                                        Val::Px(14.0 * scale),
-                                        Val::Px(6.0 * scale),
-                                    ),
-                                    border: UiRect::all(Val::Px(1.0)),
-                                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
-                                    ..default()
-                                },
-                                BackgroundColor(bg),
-                                ui_theme::button_gradient(kind),
-                                BorderColor::all(border),
-                            ))
-                            .with_child((
-                                Text::new(label),
-                                ui_theme::text_font(font.as_ref(), 12.0 * scale),
-                                TextColor(text),
-                            ));
+                            let target = btn.target(question).click(label);
+                            let target = if btn == SaveModalBtn::Cancel {
+                                target.first()
+                            } else {
+                                target
+                            };
+                            let node = Node {
+                                width: style.px(130.0),
+                                height: style.px(33.0),
+                                ..default()
+                            };
+                            let state = RetailControl::default();
+                            widgets::button(row, style, node, part, label, state)
+                                .insert((target, btn));
                         }
                     });
-                });
-        }
-    });
+                },
+            );
+        });
 }
 
 /// Flushes active character state to `saves/<char_id>/` and snapshots it to `slot_id`.
@@ -1217,7 +1410,8 @@ mod tests {
                     asking: asking.clone(),
                     ..default()
                 };
-                let parts = laid_out(UVec2::new(700, 460), |commands| {
+                // The inside of the window on a 1080p screen.
+                let parts = laid_out(UVec2::new(724, 620), |commands| {
                     let root = commands
                         .spawn(Node {
                             width: Val::Percent(100.0),
@@ -1229,7 +1423,7 @@ mod tests {
                             ..default()
                         })
                         .id();
-                    rebuild_modal_ui(commands, root, mode, &state, None, 1.0);
+                    rebuild_modal_ui(commands, root, mode, &state, (None, None), 1.0);
                 });
                 let (window, first) = match asking {
                     None => (window.to_string(), first),
@@ -1237,6 +1431,73 @@ mod tests {
                 };
                 let start = assert_all_reached(&window, &window, &parts);
                 assert_eq!(start, Some(TargetId::from(first)));
+            }
+        }
+    }
+
+    #[cfg(feature = "flash_hud")]
+    #[test]
+    fn the_scroll_bar_follows_the_mouse() {
+        let bar = RetailScroll {
+            at: 0.5,
+            shown: 0.5,
+        };
+        // The thumb goes from a quarter to three quarters of the track, and it
+        // stays where it is when the mouse takes it.
+        let held = bar.hold(0.3);
+        assert!((bar.dragged(held, 0.3) - 0.5).abs() < 1e-4);
+        assert!((bar.dragged(held, 0.55) - 1.0).abs() < 1e-4);
+        assert_eq!(bar.dragged(held, -1.0), 0.0);
+        // Beside the thumb, its middle jumps to the mouse.
+        assert_eq!(bar.hold(0.9), 0.25);
+        assert_eq!(RetailScroll::FITS.dragged(0.2, 0.9), 0.0);
+    }
+
+    #[cfg(feature = "flash_hud")]
+    #[test]
+    fn the_buttons_of_a_slot_stay_inside_its_row_and_the_window() {
+        use crate::flash::window_frame::pad_tests::drawn;
+
+        let size = UVec2::new(724, 620);
+        for mode in [SaveModalMode::Save, SaveModalMode::Load] {
+            let long = "a very long name of a place ".repeat(8);
+            let state = SaveMenuState {
+                modal: Some(mode),
+                slots: vec![slot(&long), slot("2")],
+                asking: Some(SaveModalBtn::Overwrite(long)),
+                ..default()
+            };
+            let mut app = drawn(size, |commands| {
+                let root = commands
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(8.0),
+                        padding: UiRect::all(Val::Px(12.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .id();
+                rebuild_modal_ui(commands, root, mode, &state, (None, None), 1.0);
+            });
+            let world = app.world_mut();
+            let rows: Vec<Rect> = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SaveSlotRow>>()
+                .iter(world)
+                .map(|(node, at)| Rect::from_center_size(at.translation, node.size()))
+                .collect();
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.height() == ROW_HEIGHT));
+            let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+            let mut buttons = world.query::<(&SaveModalBtn, &ComputedNode, &UiGlobalTransform)>();
+            for (btn, node, at) in buttons.iter(world) {
+                let place = Rect::from_center_size(at.translation, node.size());
+                let fits = |room: &Rect| room.contains(place.min) && room.contains(place.max);
+                assert!(fits(&window), "{btn:?}: {place:?}");
+                if btn.slot().is_some() {
+                    assert!(rows.iter().any(fits), "{btn:?}: {place:?}");
+                }
             }
         }
     }
