@@ -722,8 +722,7 @@ impl Profile {
     /// D-pad left swaps bars and D-pad right swaps the camera's shoulder.
     /// Both bumpers held together open the ability wheel. Select switches the
     /// action camera, and opens the inventory while the left bumper is held.
-    /// Start opens the menu. The left bumper opens the ring of windows when it
-    /// is held by itself.
+    /// Start opens the menu, and the ring of windows when it is held.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -850,6 +849,14 @@ impl Profile {
             }
             self.chord_triggers.lb = true;
             self.chord_triggers.rb = true;
+            // Reading the file put the ring of windows on the left bumper, which
+            // begins chords from now on.
+            let held = plain(PadButton::LeftBumper).held();
+            if let Some(held) = held.filter(|b| self.binds.get(b) == Some(&Action::WindowRing)) {
+                self.binds.remove(&held);
+                self.ring_button = false;
+                self.add_ring_button();
+            }
             for (when, chords) in [(Modifiers::RB, RB_CHORDS), (Modifiers::LB, LB_CHORDS)] {
                 for (button, action) in chords {
                     self.bind_unused(Source::Pad(button), when, action);
@@ -987,6 +994,8 @@ impl Profile {
     /// Gives a gamepad profile saved before the button of the ring of windows
     /// could be chosen its default, once: the hold of the left bumper. If that
     /// has no room for a hold, it is the hold of the button that opens the menu.
+    /// A bumper that begins chords has no room, because a player often holds it
+    /// before they press the second button.
     /// A profile in which a button opens the ring already keeps that one.
     /// [`Profile::parse`] calls it.
     fn add_ring_button(&mut self) {
@@ -1001,7 +1010,8 @@ impl Profile {
             source: Source::Pad(PadButton::LeftBumper),
             when: Modifiers::NONE,
         };
-        let has_room = !self.binds.get(&bumper).is_some_and(|a| a.lasts());
+        let has_room =
+            !self.chord_triggers.lb && !self.binds.get(&bumper).is_some_and(|a| a.lasts());
         if let Some(hold) = bumper.held().filter(|_| has_room)
             && !self.binds.contains_key(&hold)
         {
@@ -2974,6 +2984,36 @@ mod tests {
         p
     }
 
+    /// The action style's controls with the ring of windows on the hold of the
+    /// left bumper, which a player can choose.
+    fn action_ring_on_bumper() -> Profile {
+        let mut p = Profile::gamepad_action();
+        p.binds.retain(|_, a| *a != Action::WindowRing);
+        p.bind(
+            Source::PadHold(LeftBumper),
+            Modifiers::NONE,
+            Action::WindowRing,
+        );
+        p
+    }
+
+    #[test]
+    fn the_left_bumper_opens_no_ring_in_the_action_style() {
+        let mut m = Mapper::new(vec![Profile::gamepad_action()]);
+        m.press(Source::Pad(LeftBumper));
+        assert!(after(&mut m, 0.016).pressed.is_empty());
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+        // A slow chord still does what it does.
+        m.press(Source::Pad(West));
+        let slot = Action::Slot { bar: 0, slot: 7 };
+        assert_eq!(after(&mut m, 0.0).pressed, [slot]);
+        m.release_all();
+        after(&mut m, 0.016);
+        m.press(Source::Pad(Start));
+        after(&mut m, 0.016);
+        assert_eq!(after(&mut m, HOLD_SECONDS).pressed, [Action::WindowRing]);
+    }
+
     #[test]
     fn a_hold_of_the_left_bumper_opens_the_ring_unless_it_is_part_of_a_chord() {
         let (lb, rb) = (Source::Pad(LeftBumper), Source::Pad(RightBumper));
@@ -2981,7 +3021,7 @@ mod tests {
         for (p, tap) in [
             (Profile::gamepad(), Some(Action::TargetPrevious)),
             (Profile::gamepad_tactical(), Some(Action::TargetPrevious)),
-            (Profile::gamepad_action(), None),
+            (action_ring_on_bumper(), None),
         ] {
             let mut m = Mapper::new(vec![p]);
             m.press(lb.clone());
@@ -3002,7 +3042,7 @@ mod tests {
         // order, and the left one goes with other buttons too. A tap of it
         // would use the fourth slot here.
         let slot = |slot| Action::Slot { bar: 0, slot };
-        let mut p = Profile::gamepad_action();
+        let mut p = action_ring_on_bumper();
         p.bind(lb.clone(), Modifiers::NONE, slot(3));
         for (second, does) in [
             (rb.clone(), Action::AbilityWheel),
@@ -3207,8 +3247,18 @@ mod tests {
             Profile::gamepad_tactical(),
             Profile::gamepad_action(),
         ] {
-            assert_eq!(p.binds.get(&hold(LeftBumper)), Some(&Action::WindowRing));
-            assert!(p.to_text().contains("bind hold:lb = window_ring\n"));
+            // The left bumper begins chords in the action style.
+            let (button, name) = if p.chord_triggers.lb {
+                (Start, "start")
+            } else {
+                (LeftBumper, "lb")
+            };
+            assert_eq!(p.binds.get(&hold(button)), Some(&Action::WindowRing));
+            assert_eq!(p.ring_buttons().len(), 1);
+            assert!(
+                p.to_text()
+                    .contains(&format!("bind hold:{name} = window_ring\n"))
+            );
             assert_eq!(Profile::parse(&p.to_text()).unwrap().binds, p.binds);
 
             let mut old = p.clone();
