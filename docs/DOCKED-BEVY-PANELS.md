@@ -187,6 +187,18 @@ Top-bar categories and dropdown entries are managed by `MenubarRegistry` and `Me
 - Built-in `MenuBarPulldownOption` objects are snapshotted once on `as.Menubar` with their original `on*PulldownSelect` handler name (`__openhero_orig_handler`), so moving an item between categories preserves its original action.
 - Custom items are registered at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)`. When selected in the HUD, `ExternalInterface` emits `cmdOpenHeroMenubarSelect` with the item `id`, which `crates/openhero/src/flash/commands.rs` routes to built-in custom menus, `WindowRegistry::toggle`, or `onMenubarSelect`.
 
+## Windows that flicker
+
+A window that moves must not draw its content anew. The place of a window on the screen has small rounding errors, so a scale that is computed from it changes a little in every frame. Pass each such scale through `window_frame::steady` before you draw with it or put it into the value that decides whether the window is redrawn. Never put the place of the window into that value.
+
+The kit gives new nodes their art before Bevy sorts the nodes from back to front. A system of your own that spawns nodes in `PostUpdate` must run before `UiSystems::Prepare` and before `UiSystems::Stack`. Otherwise its nodes lie behind everything else for one frame.
+
+## Tabs need something to stand on
+
+SWTOR's top tabs (`TabTop`, `TabVendor`, `TabSub`) have no lower edge. Place them so that their lower edge touches the upper edge of the panel whose page they choose. `TabBottom` hangs from a line in the same way. Use buttons for choices that change no page.
+
+The mark of a checkbox is a plain square in SWTOR's colours, because SWTOR's own picture is too coarse. `widgets::checkbox` draws it, and `widgets::check_mark` draws it into a box that a window places itself.
+
 ## Two traps of Bevy's layout
 
 - A text node must not have `min_width: Val::Px(0.0)` unless it also grows with `flex_grow`. Bevy takes the least width as the width, so the text disappears. Put the text inside a node with that setting instead.

@@ -78,6 +78,10 @@ fn add_systems(app: &mut App) {
                 // The windows redraw in `Update`. Their new nodes get their art
                 // before anything of them shows.
                 .before(UiSystems::Prepare)
+                // Bevy does not say when this runs. A picture that came after it
+                // would lie behind everything else for one frame, and the window
+                // would flicker.
+                .before(UiSystems::Stack)
                 .before(VisibilitySystems::VisibilityPropagate)
                 .before(bevy::asset::AssetEventSystems),
         );

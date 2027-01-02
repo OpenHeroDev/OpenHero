@@ -42,7 +42,9 @@ pub(crate) enum RustFrameChrome {
 /// logical pixels.
 struct FrameLook {
     part: Part,
-    /// The left upper corner of the title, and the size of its letters.
+    /// The left upper corner of the title, and the size of its letters. SWTOR's
+    /// text fields have some room above their letters and Bevy's have none, so
+    /// the corner is 2.4 pixels lower than that of SWTOR's field.
     title: Vec2,
     title_size: f32,
     /// The height of the bar at the top that moves the window.
@@ -51,6 +53,17 @@ struct FrameLook {
     /// How far the close button's hit area is from the right and the upper
     /// edge.
     close_at: Vec2,
+}
+
+/// The scale of a window's content without the rounding errors that come from
+/// the window's place on the screen. Otherwise a window that moves would get a
+/// slightly different scale in every frame, and would draw its content anew each
+/// time.
+pub(crate) fn steady(scale: f32) -> f32 {
+    /// A step is so small that the content of a window as wide as a 4K screen
+    /// changes by less than half a pixel.
+    const STEPS: f32 = 8192.0;
+    (scale * STEPS).round() / STEPS
 }
 
 /// The side of the hit area of every close button.
@@ -65,7 +78,7 @@ impl RustFrameChrome {
         match self {
             Self::DockedPanel => FrameLook {
                 part: Part::FrameSmall,
-                title: Vec2::new(21.9, 29.0),
+                title: Vec2::new(21.9, 31.4),
                 title_size: 22.0,
                 drag: 62.0,
                 close: Part::FrameClose,
@@ -73,7 +86,7 @@ impl RustFrameChrome {
             },
             Self::ModernWindow => FrameLook {
                 part: Part::FrameLarge,
-                title: Vec2::new(28.0, 38.0),
+                title: Vec2::new(28.0, 40.4),
                 title_size: 18.0,
                 drag: 74.0,
                 close: Part::FrameClose,
@@ -81,7 +94,7 @@ impl RustFrameChrome {
             },
             Self::Dialog => FrameLook {
                 part: Part::FrameDialog,
-                title: Vec2::new(12.0, 13.0),
+                title: Vec2::new(12.0, 15.4),
                 title_size: 16.0,
                 drag: 34.0,
                 close: Part::FrameCloseOld,
@@ -89,7 +102,7 @@ impl RustFrameChrome {
             },
             Self::Standard => FrameLook {
                 part: Part::FrameStandard,
-                title: Vec2::new(18.0, 25.0),
+                title: Vec2::new(18.0, 27.4),
                 title_size: 20.0,
                 drag: 54.0,
                 close: Part::FrameCloseOld,
@@ -1575,6 +1588,31 @@ mod tests {
             );
             assert!(look.title.y + look.title_size <= top + 4.0, "{chrome:?}");
         }
+    }
+
+    #[test]
+    fn a_window_keeps_its_scale_while_it_moves() {
+        let stage = Vec2::new(2194.29, 1158.29);
+        let mut frames = RustWindowFrames::default();
+        frames.register(RustFrameSpec {
+            id: "moved".into(),
+            title: "MOVED".into(),
+            chrome: RustFrameChrome::DockedPanel,
+            width: 713.7,
+            height: 519.3,
+            anchor: RustFrameAnchor::Center,
+            close_on_escape: true,
+        });
+        frames.open("moved", stage);
+        let mut scales = std::collections::HashSet::new();
+        for step in 0..400 {
+            let at = step as f32;
+            frames.set_position("moved", at * 1.37, at * 0.71, stage);
+            let place = frames.content_frac("moved", stage, [20.0; 4]).unwrap();
+            let width = (place[2] - place[0]) * stage.x;
+            scales.insert(steady(width / 640.0).to_bits());
+        }
+        assert_eq!(scales.len(), 1);
     }
 
     #[test]
