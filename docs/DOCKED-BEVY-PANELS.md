@@ -147,6 +147,7 @@ SWTOR has two generations of controls. A window should keep to one of them.
 | Button | `ButtonPlain` | `ButtonNotched`, `ButtonNotchedBig` |
 | Confirm, destroy, pay | `ButtonPlain`, `ButtonRed` | `ButtonGold`, `ButtonRed`, `ButtonGreen` |
 | Tabs | `TabBottom` | `TabTop` for the main tabs, `TabSub` inside the window |
+| Lines | `DividerRow` between rows | `Divider` and `DividerFade` |
 | Scroll bar | `ScrollTrack` and `ScrollThumb` | `ScrollTrackThin` and `ScrollThumbThin` |
 | List row | `ListRow` | `ListRowWide` |
 
@@ -185,3 +186,8 @@ Top-bar categories and dropdown entries are managed by `MenubarRegistry` and `Me
 - Categories (`MenubarCategory`) include `Character`, `Content`, `Exploration`, `Social`, `Options`, and `Cartel`. Disabled categories are hidden and excluded from `as.Menubar.doLayout()`.
 - Built-in `MenuBarPulldownOption` objects are snapshotted once on `as.Menubar` with their original `on*PulldownSelect` handler name (`__openhero_orig_handler`), so moving an item between categories preserves its original action.
 - Custom items are registered at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)`. When selected in the HUD, `ExternalInterface` emits `cmdOpenHeroMenubarSelect` with the item `id`, which `crates/openhero/src/flash/commands.rs` routes to built-in custom menus, `WindowRegistry::toggle`, or `onMenubarSelect`.
+
+## Two traps of Bevy's layout
+
+- A text node must not have `min_width: Val::Px(0.0)` unless it also grows with `flex_grow`. Bevy takes the least width as the width, so the text disappears. Put the text inside a node with that setting instead.
+- A stretched node with margins gets a width below zero while its window has no size yet, and Bevy stops the game for that. Give the node `min_width: Val::ZERO`, or use padding. A text node always uses padding.
