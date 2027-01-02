@@ -6430,9 +6430,12 @@ fn trace_29_the_keys_send_each_lightsaber_their_way() {
 fn trace_30_each_click_fires_one_shot() {
     use viewer_bodies::SkinnedBody;
     use viewer_bodies::driven::{Wait, play_player_shot, set_body_weapon};
+    use viewer_bodies::fx::Blow;
     use viewer_bodies::{animate_skinned_bodies, attach_drivers};
     const DT: f32 = 1.0 / 60.0;
     const FOE: EntityId = EntityId(3002);
+    // The bursts have at most this many blows, and a shot has one.
+    const BLOWS: u16 = 4;
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
     let me = viewer::PLAYER;
@@ -6495,6 +6498,8 @@ fn trace_30_each_click_fires_one_shot() {
         let mut game = empty_game();
         let mut unit = sim::Unit::new(me, 1_000_000, [0; 3], false);
         unit.target = Some(FOE);
+        // The scripts of two pistols ask for this, as the game sets it.
+        unit.dual_wielding = weapon == Weapon::DualPistol;
         game.world.units.push(unit);
         game.world
             .units
@@ -6512,24 +6517,38 @@ fn trace_30_each_click_fires_one_shot() {
         spawn_actor(&mut app, FOE, Vec3::new(0.0, 1.2, -10.0));
         app.insert_resource(game);
         spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+        step_app(&mut app, DT);
+        // The weapon is out before the first shot.
+        let fight = (me, Ask::Fight, Wait::Seconds(0.0));
+        app.world_mut().resource_mut::<Asks>().0.push(fight);
         for _ in 0..90 {
             step_app(&mut app, DT);
         }
+        let mut event = 3_000_000;
         // One ask, and what it brings in the time until `frames` have passed: the
         // bolts, and the clip with the least and the greatest time it was at.
         let mut ask = |shot: Option<u32>, frames: usize| {
             play_player_shot(shot.map(|n| (abl, n)));
             let world = app.world_mut();
-            world.resource_mut::<FxCues>().0.push(FxCue {
+            // A use begins the attack, and each shot lands as an event of its own.
+            // The scripts of a landing send the bolts.
+            event += 1;
+            let of = if shot.is_some() { 1 } else { BLOWS };
+            let cue = |index: Option<u16>| FxCue {
                 caster: me,
                 target: Some(FOE),
                 ability: abl,
-                on_hit: false,
+                on_hit: index.is_some(),
                 ground_pos: None,
-                result: None,
-                part: HitPart::Whole,
-                blow: None,
-            });
+                result: index.map(|_| 1),
+                part: index.map_or(HitPart::Whole, |_| HitPart::Result),
+                blow: index.map(|index| Blow { event, index, of }),
+            };
+            let mut cues = world.resource_mut::<FxCues>();
+            if shot.is_none_or(|n| n == 0) {
+                cues.0.push(cue(None));
+            }
+            cues.0.extend((0..of).map(|index| cue(Some(index))));
             let asked = (me, Ask::Ability(abl), Wait::Seconds(0.0));
             world.resource_mut::<Asks>().0.push(asked);
             let mut bolts = std::collections::BTreeMap::new();
