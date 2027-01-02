@@ -433,6 +433,29 @@ pub struct Game {
     pub action_suspicious_until: u64,
 }
 
+/// Lets the picture show everyone between two steps of the sim
+/// ([`Walk::seen_feet`]).
+pub fn draw_between_steps(app: &mut App) {
+    app.add_systems(FixedFirst, remember_places).add_systems(
+        RunFixedMainLoop,
+        share_of_step.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
+    );
+}
+
+/// Runs before each step of the sim ([`Walk::remember`]).
+fn remember_places(walk: Option<ResMut<Walk>>) {
+    if let Some(mut walk) = walk {
+        walk.bypass_change_detection().remember();
+    }
+}
+
+/// Runs in each frame after the sim's steps and sets [`Walk::share`].
+fn share_of_step(walk: Option<ResMut<Walk>>, steps: Res<Time<Fixed>>) {
+    if let Some(mut walk) = walk {
+        walk.bypass_change_detection().share = steps.overstep_fraction();
+    }
+}
+
 /// The area's collision, and the player's capsule in it. With no geometry
 /// (the practice arena, or an area that did not load) the sim's own place is
 /// where the player walks.
@@ -444,7 +467,18 @@ pub struct Walk {
     /// Each hostile unit placed in the area walks on its own capsule, the
     /// same way the player does.
     pub foes: std::collections::HashMap<EntityId, FoeWalk>,
+    /// Where the player's feet were before the last step of the sim.
+    pub before: Option<Vec3>,
+    /// How long the platforms had run before the last step, in seconds.
+    pub platforms_before: Option<f64>,
+    /// How far this frame is on its way from the step before the last one to
+    /// the last one. 0 is at the one before, and 1 at the last one.
+    pub share: f32,
 }
+
+/// Who moves further than this in one step of the sim was put there, so the
+/// picture shows nothing in between. It is 80 m/s.
+const PUT_THERE_M: f32 = 2.0;
 
 /// One hostile unit's capsule, and whether it moved on the last tick.
 #[derive(Clone)]
@@ -455,6 +489,8 @@ pub struct FoeWalk {
     pub facing_yaw: Option<f32>,
     /// Whether this foe participates in walk interpolation and avoidance.
     pub active: bool,
+    /// Where its feet were before the last step of the sim.
+    pub before: Option<Vec3>,
 }
 
 impl Default for FoeWalk {
@@ -465,6 +501,7 @@ impl Default for FoeWalk {
             walking: false,
             facing_yaw: None,
             active: true,
+            before: None,
         }
     }
 }
@@ -478,6 +515,49 @@ impl Walk {
         } else {
             Some(area_to_bevy(self.motion.feet))
         }
+    }
+
+    /// Remembers where everyone stands, before the sim moves them. This runs
+    /// before every step, also before one that moves nobody.
+    pub fn remember(&mut self) {
+        self.before = Some(area_to_bevy(self.motion.feet));
+        self.platforms_before = Some(self.collision.platform_secs());
+        for foe in self.foes.values_mut() {
+            foe.before = Some(area_to_bevy(foe.motion.feet));
+        }
+    }
+
+    fn on_the_way(&self, before: Option<Vec3>, now: Vec3) -> Vec3 {
+        let moved = before.filter(|b| b.distance_squared(now) < PUT_THERE_M * PUT_THERE_M);
+        moved.map_or(now, |before| before.lerp(now, self.share))
+    }
+
+    /// The player's feet in the picture. The sim moves everyone in 40 steps a
+    /// second, and the ability wheel can slow that to 10. A frame seldom comes
+    /// exactly at a step, so it shows everyone on the way from the step before
+    /// to the last one. Without that they would jump from step to step.
+    pub fn seen_feet(&self, world: &World) -> Option<Vec3> {
+        let feet = self.feet(world)?;
+        if self.collision.is_empty() {
+            return Some(feet);
+        }
+        Some(self.on_the_way(self.before, feet))
+    }
+
+    /// The feet of a unit that walks on its own capsule in the picture, as
+    /// [`Self::seen_feet`] has the player's.
+    pub fn seen_foe(&self, id: EntityId) -> Option<Vec3> {
+        let foe = self.foes.get(&id)?;
+        Some(self.on_the_way(foe.before, area_to_bevy(foe.motion.feet)))
+    }
+
+    /// How long the platforms have run in the picture, in seconds.
+    pub fn seen_platform_secs(&self) -> f64 {
+        let now = self.collision.platform_secs();
+        let before = self
+            .platforms_before
+            .filter(|b| (0.0..1.0).contains(&(now - b)));
+        before.map_or(now, |b| b + (now - b) * f64::from(self.share))
     }
 
     /// One tick of walking: the step the sim took, made real by the area.
@@ -1088,6 +1168,110 @@ pub struct OverlayRequest {
     pub overlay: swtor_story::overlays::OverlayScreen,
     pub on: bool,
     pub seconds: f32,
+}
+
+#[cfg(test)]
+mod between_steps_tests {
+    use super::*;
+    use crate::collision::{Collision, Triangle};
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+    use std::time::Duration;
+
+    const FOE: EntityId = EntityId(7);
+
+    /// A walk over a floor, because without one the sim's own place counts.
+    fn on_a_floor() -> Walk {
+        let v = |x: f32, z: f32| bevy_to_area(Vec3::new(x, 0.0, z));
+        let floor = Triangle::new(v(-9.0, -9.0), v(9.0, 9.0), v(9.0, -9.0));
+        let mut walk = Walk {
+            collision: std::sync::Arc::new(Collision::from_triangles([floor])),
+            ..default()
+        };
+        walk.foes.insert(FOE, FoeWalk::default());
+        walk
+    }
+
+    fn world() -> World {
+        World::default()
+    }
+
+    #[test]
+    fn a_frame_shows_everyone_between_the_last_two_steps() {
+        let world = world();
+        let mut walk = on_a_floor();
+        let now = Vec3::new(0.2, 0.0, 0.4);
+        // Nothing is known of a step before the first one.
+        assert_eq!(walk.seen_feet(&world), Some(Vec3::ZERO));
+        walk.remember();
+        walk.motion.feet = bevy_to_area(now);
+        walk.foes.get_mut(&FOE).unwrap().motion.feet = bevy_to_area(now * 2.0);
+        for share in [0.0, 0.25, 1.0] {
+            walk.share = share;
+            let apart = walk.seen_feet(&world).unwrap().distance(now * share);
+            assert!(apart < 1e-5, "{share}: {apart}");
+            let apart = walk.seen_foe(FOE).unwrap().distance(now * 2.0 * share);
+            assert!(apart < 1e-5, "{share}: {apart}");
+        }
+        // After a step that moves nobody they stand still.
+        walk.remember();
+        for share in [0.0, 0.5] {
+            walk.share = share;
+            assert!(walk.seen_feet(&world).unwrap().distance(now) < 1e-5);
+        }
+        // Who was put somewhere else is there at once.
+        walk.motion.feet = bevy_to_area(now + Vec3::X * 3.0);
+        let apart = walk.seen_feet(&world).unwrap() - now;
+        assert!((apart.x - 3.0).abs() < 1e-5);
+        assert_eq!(walk.seen_foe(EntityId(8)), None);
+    }
+
+    #[test]
+    fn platforms_move_between_the_steps_too_and_jump_with_a_new_clock() {
+        let mut walk = on_a_floor();
+        walk.collision.set_platform_secs(10.0);
+        walk.remember();
+        walk.collision.set_platform_secs(10.1);
+        walk.share = 0.5;
+        assert!((walk.seen_platform_secs() - 10.05).abs() < 1e-6);
+        walk.collision.set_platform_secs(500.0);
+        assert_eq!(walk.seen_platform_secs(), 500.0);
+        walk.collision.set_platform_secs(2.0);
+        assert_eq!(walk.seen_platform_secs(), 2.0);
+    }
+
+    #[test]
+    fn a_character_moves_by_the_same_way_in_every_frame_also_in_slow_motion() {
+        // 4 m/s in steps of 25 ms, and a frame every 10 ms.
+        for speed in [1.0, 0.25] {
+            let mut app = App::new();
+            app.add_plugins(TimePlugin)
+                .insert_resource(Time::<Fixed>::from_duration(Duration::from_millis(25)))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    10,
+                )))
+                .insert_resource(on_a_floor())
+                .add_systems(FixedUpdate, |mut walk: ResMut<Walk>| {
+                    let to = area_to_bevy(walk.motion.feet) + Vec3::X * 0.1;
+                    walk.motion.feet = bevy_to_area(to);
+                });
+            draw_between_steps(&mut app);
+            app.world_mut()
+                .resource_mut::<Time<Virtual>>()
+                .set_relative_speed(speed);
+            let world = world();
+            let mut last = None;
+            for frame in 0..80 {
+                app.update();
+                let x = app.world().resource::<Walk>().seen_feet(&world).unwrap().x;
+                // The first steps have to come before there is a way.
+                if let Some(last) = last.filter(|_| frame > 25) {
+                    let moved: f32 = x - last;
+                    assert!((moved - 0.04 * speed).abs() < 1e-4, "{frame}: {moved}");
+                }
+                last = Some(x);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

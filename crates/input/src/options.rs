@@ -1454,6 +1454,14 @@ pub struct Gameplay {
     pub action_dynamic_fov: bool,
     /// When true, out-of-combat movement turns the character while standing still orbits.
     pub action_free_orbit_ooc: bool,
+    /// When true, the player looks through the character's eyes.
+    pub first_person: bool,
+    /// How far the player sees from left to right then, in degrees
+    /// ([`FIRST_PERSON_FOV`]).
+    pub first_person_fov: f32,
+    /// How much of the motion of the character's head the camera takes then: 0
+    /// is none, and 1 is all of it ([`FIRST_PERSON_BOB`]).
+    pub first_person_bob: f32,
     /// Ground-targeted ability placement mode in Action Mode.
     pub quick_cast_ground: QuickCastGround,
     /// Whether damage and healing show as floating combat text.
@@ -1575,6 +1583,9 @@ impl Default for Gameplay {
             action_shoulder_left: false,
             action_dynamic_fov: true,
             action_free_orbit_ooc: false,
+            first_person: false,
+            first_person_fov: 90.0,
+            first_person_bob: 0.5,
             quick_cast_ground: QuickCastGround::Off,
             flytext: true,
             flytext_scale: 1.0,
@@ -2007,6 +2018,12 @@ impl Gameplay {
             "window_size_bars {}\n",
             u8::from(self.window_size_bars)
         ));
+        rules.push_str(&format!(
+            "first_person {}\nfirst_person_fov {}\nfirst_person_bob {:.2}\n",
+            u8::from(self.first_person),
+            first_person_fov(self.first_person_fov),
+            menu_number(self.first_person_bob, FIRST_PERSON_BOB)
+        ));
         if self.look_choice > 0 {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
@@ -2255,6 +2272,21 @@ impl Gameplay {
                 }
                 "action_free_orbit_ooc" => {
                     out.action_free_orbit_ooc = value == "1" || value == "true";
+                }
+                "first_person" => out.first_person = value == "1" || value == "true",
+                "first_person_fov" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.first_person_fov = first_person_fov(v);
+                    }
+                }
+                "first_person_bob" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.first_person_bob = menu_number(v, FIRST_PERSON_BOB);
+                    }
                 }
                 "quick_cast_ground" => {
                     if let Some(q) = QuickCastGround::from_key(value) {
@@ -2558,6 +2590,19 @@ impl CombatStyle {
             Self::Tactical => ["keyboard_tactical.txt", "gamepad_tactical.txt"],
         }
     }
+}
+
+/// The lowest and the highest field of view of the first person view, from left
+/// to right in degrees.
+pub const FIRST_PERSON_FOV: (f32, f32) = (60.0, 110.0);
+
+/// The lowest and the highest head bob of the first person view.
+pub const FIRST_PERSON_BOB: (f32, f32) = (0.0, 2.0);
+
+/// `degrees` as that slider allows it, in whole degrees.
+pub fn first_person_fov(degrees: f32) -> f32 {
+    let (lowest, highest) = FIRST_PERSON_FOV;
+    degrees.round().clamp(lowest, highest)
 }
 
 /// The window scale's range, in percent.
@@ -4607,6 +4652,9 @@ mod tests {
             action_shoulder_left: true,
             action_dynamic_fov: false,
             action_free_orbit_ooc: true,
+            first_person: true,
+            first_person_fov: 75.0,
+            first_person_bob: 1.3,
             quick_cast_ground: QuickCastGround::Automatic,
             flytext: false,
             flytext_scale: 1.35,

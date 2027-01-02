@@ -482,6 +482,7 @@ pub(super) enum BoolId {
     ActionShoulderLeft,
     ActionDynamicFov,
     ActionFreeOrbitOoc,
+    FirstPerson,
     ActionDoubleTapDodge,
     ActionOneSwingPerPress,
     ActionOneShotPerPress,
@@ -535,6 +536,8 @@ pub(crate) enum SliderId {
     ActionVerticalOffset,
     CameraSideOffset,
     CameraVerticalOffset,
+    FirstPersonFov,
+    FirstPersonBob,
     ActionReticleOpacity,
     HudScale,
     MenuScale,
@@ -1763,6 +1766,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::ActionShoulderLeft => gp.action_shoulder_left,
         BoolId::ActionDynamicFov => gp.action_dynamic_fov,
         BoolId::ActionFreeOrbitOoc => gp.action_free_orbit_ooc,
+        BoolId::FirstPerson => gp.first_person,
         BoolId::ActionDoubleTapDodge => gp.action_double_tap_dodge,
         BoolId::ActionOneSwingPerPress => gp.action_one_swing_per_press,
         BoolId::ActionOneShotPerPress => gp.action_one_shot_per_press,
@@ -1891,6 +1895,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ActionShoulderLeft => s.gameplay.action_shoulder_left = next,
         BoolId::ActionDynamicFov => s.gameplay.action_dynamic_fov = next,
         BoolId::ActionFreeOrbitOoc => s.gameplay.action_free_orbit_ooc = next,
+        BoolId::FirstPerson => s.gameplay.first_person = next,
         BoolId::ActionDoubleTapDodge => s.gameplay.action_double_tap_dodge = next,
         BoolId::ActionOneSwingPerPress => s.gameplay.action_one_swing_per_press = next,
         BoolId::ActionOneShotPerPress => s.gameplay.action_one_shot_per_press = next,
@@ -1975,6 +1980,8 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::ActionShoulderOffset => (0.0, 1.0, 0.05),
         SliderId::ActionVerticalOffset | SliderId::CameraVerticalOffset => (-0.5, 0.5, 0.05),
         SliderId::CameraSideOffset => (-1.0, 1.0, 0.05),
+        SliderId::FirstPersonFov => (opts::FIRST_PERSON_FOV.0, opts::FIRST_PERSON_FOV.1, 5.0),
+        SliderId::FirstPersonBob => (opts::FIRST_PERSON_BOB.0, opts::FIRST_PERSON_BOB.1, 0.1),
         SliderId::ActionReticleOpacity => (0.1, 1.0, 0.05),
         SliderId::HudScale => (0.5, 1.5, 0.05),
         SliderId::MenuScale => (
@@ -2030,6 +2037,8 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::ActionVerticalOffset => gp.action_vertical_offset,
         SliderId::CameraSideOffset => gp.camera_side_offset,
         SliderId::CameraVerticalOffset => gp.camera_vertical_offset,
+        SliderId::FirstPersonFov => gp.first_person_fov,
+        SliderId::FirstPersonBob => gp.first_person_bob,
         SliderId::ActionReticleOpacity => gp.action_reticle_opacity,
         SliderId::HudScale => s.hud_scale,
         SliderId::MenuScale if gp.menu_scale == 0 => s.hud_scale,
@@ -2079,6 +2088,8 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         | SliderId::ActionVerticalOffset
         | SliderId::CameraSideOffset
         | SliderId::CameraVerticalOffset => format!("{val:.2} m"),
+        SliderId::FirstPersonFov => format!("{} degrees", val.round() as i32),
+        SliderId::FirstPersonBob => format!("{}%", (val * 100.0).round() as i32),
         SliderId::ActionReticleOpacity
         | SliderId::HudScale
         | SliderId::MenuScale
@@ -2150,6 +2161,10 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         }
         SliderId::CameraVerticalOffset => {
             s.gameplay.camera_vertical_offset = (v * 100.0).round() / 100.0;
+        }
+        SliderId::FirstPersonFov => s.gameplay.first_person_fov = opts::first_person_fov(v),
+        SliderId::FirstPersonBob => {
+            s.gameplay.first_person_bob = opts::menu_number(v, opts::FIRST_PERSON_BOB);
         }
         SliderId::ActionReticleOpacity => {
             s.gameplay.action_reticle_opacity = (v * 100.0).round() / 100.0;

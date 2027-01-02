@@ -375,8 +375,7 @@ pub(crate) fn update_flytext(
     let unit_pos = |id: play::EntityId| -> Option<[f32; 3]> {
         let feet = if id != crate::PLAYER {
             walk.as_deref()
-                .and_then(|w| w.foes.get(&id))
-                .map(|fw| viewer::area_to_bevy(fw.motion.feet))
+                .and_then(|w| w.seen_foe(id))
                 .or_else(|| game.world.unit(id).map(|u| crate::to_bevy(u.position)))
         } else {
             game.world.unit(id).map(|u| crate::to_bevy(u.position))

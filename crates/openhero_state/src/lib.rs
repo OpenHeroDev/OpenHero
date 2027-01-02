@@ -534,7 +534,6 @@ pub struct OpenHeroHooks {
     pub complete_mission_reward:
         fn(&mut Game, &swtor_story::quests::Mission, &swtor_story::quests::Missions, (i64, i64)),
     pub grant_for_kill: fn(&mut Game, &mut QuestIndex, play::EntityId),
-    pub set_player_first_person: fn(bool),
     pub charselect_lens: fn() -> f32,
     pub aura_slot_id: fn(play::AbilityId, play::EntityId, play::EntityId) -> u32,
     pub refusal_message: fn(sim::Refusal, swtor_combat_data::arsenal::Resource) -> &'static str,
@@ -575,7 +574,6 @@ impl Default for OpenHeroHooks {
             use_taxi_pad: |_| {},
             complete_mission_reward: |_, _, _, _| {},
             grant_for_kill: |_, _, _| {},
-            set_player_first_person: |_| {},
             charselect_lens: || 0.75,
             aura_slot_id: |_, _, _| 0,
             refusal_message: |_, _| "",

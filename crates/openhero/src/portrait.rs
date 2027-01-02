@@ -31,6 +31,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 use viewer::look_swap::{self, HeldLook, LookSwap, Retire};
 use viewer::{AreaMaterials, Stage};
+use viewer_bodies::own_body::{self, HeadParts, OwnBody};
 use viewer_bodies::{
     Body, DrawnForShow, SkinnedBody, TestBodyBuilder, TestPlayers, animate_skinned_bodies,
     dress_player, head_joint,
@@ -44,25 +45,20 @@ use crate::Game;
 /// drawing them.
 pub const PORTRAIT_LAYER: usize = 1;
 
-/// Whether the world's camera is in the player's head (zoomed all the way
-/// in, or pushed there by a wall): their body leaves the world's layers
-/// then, and stays on [`PORTRAIT_LAYER`] for the sheet's preview and the
-/// portrait. Hiding the whole body instead emptied the preview.
-static PLAYER_FIRST_PERSON: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_player_first_person(on: bool) {
-    PLAYER_FIRST_PERSON.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The layers the player's pieces are drawn on: the world's (0, and 2 for
-/// its lights and decals) and the portraits', or the portraits' alone in
-/// first person.
-fn player_layers(first_person: bool) -> RenderLayers {
-    if first_person {
-        RenderLayers::layer(PORTRAIT_LAYER)
-    } else {
+/// The layers that a piece of the player is drawn on: the world's (0, and 2 for
+/// its lights and decals) and the portrait's. In first person a piece that the
+/// world's camera does not show leaves the world's layers and only throws its
+/// shadow there. The portrait keeps it.
+fn player_layers(shown: OwnBody, on_head: bool) -> RenderLayers {
+    let seen = match shown {
+        OwnBody::Whole => true,
+        OwnBody::NoHead => !on_head,
+        OwnBody::OnlyShadow => false,
+    };
+    if seen {
         RenderLayers::from_layers(&[0, PORTRAIT_LAYER, 2])
+    } else {
+        RenderLayers::from_layers(&[PORTRAIT_LAYER, viewer_lighting::SHADOW_ONLY_RENDER_LAYER])
     }
 }
 
@@ -786,13 +782,15 @@ fn mark_pieces(
         ),
     >,
     children: Query<&Children>,
+    head_parts: Query<&HeadParts>,
     meshes: Query<(Entity, Has<viewer_bodies::fx::FxNode>), (With<Mesh3d>, Without<RenderLayers>)>,
 ) {
     if meshes.is_empty() {
         return;
     }
-    let player_layers =
-        player_layers(PLAYER_FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed));
+    let shown = own_body::shown();
+    let player_head_layers = player_layers(shown, true);
+    let player_layers = player_layers(shown, false);
     let preview_layers = RenderLayers::layer(PREVIEW_LAYER);
     let companion_id = game.world.unit(viewer::PLAYER).and_then(|me| me.companion);
     let companion_layers = RenderLayers::from_layers(&[0, 2, TARGET_LAYER, COMPANION_LAYER]);
@@ -811,6 +809,7 @@ fn mark_pieces(
         } else {
             &other_layers
         };
+        let head = head_parts.get(root).ok().filter(|_| is_player);
         let mut added = false;
         stack.clear();
         stack.push(root);
@@ -818,6 +817,8 @@ fn mark_pieces(
             if let Ok((_, is_fx)) = meshes.get(e)
                 && (is_preview || !is_fx)
             {
+                let on_head = head.is_some_and(|head| head.0.contains(&e));
+                let layers = if on_head { &player_head_layers } else { layers };
                 commands.entity(e).insert(layers.clone());
                 added = true;
             }
@@ -847,28 +848,36 @@ fn mark_pieces(
 }
 
 /// Moves the player's pieces off the world's layers when the camera goes
-/// into first person, and back when it leaves.
+/// into first person, and back when it leaves. An effect on the player keeps
+/// the layers that it has.
 fn follow_first_person(
     mut commands: Commands,
-    mut was: Local<bool>,
-    bodies: Query<(Entity, &Body)>,
+    mut was: Local<OwnBody>,
+    bodies: Query<(Entity, &Body, Option<&HeadParts>)>,
     children: Query<&Children>,
-    meshes: Query<(), (With<Mesh3d>, With<RenderLayers>)>,
+    meshes: Query<
+        (),
+        (
+            With<Mesh3d>,
+            With<RenderLayers>,
+            Without<viewer_bodies::fx::FxNode>,
+        ),
+    >,
 ) {
-    let now = PLAYER_FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed);
+    let now = own_body::shown();
     if now == *was {
         return;
     }
     *was = now;
-    let layers = player_layers(now);
-    for (root, body) in &bodies {
+    for (root, body, head) in &bodies {
         if body.0 != viewer::PLAYER {
             continue;
         }
         let mut stack = vec![root];
         while let Some(e) = stack.pop() {
             if meshes.get(e).is_ok() {
-                commands.entity(e).insert(layers.clone());
+                let on_head = head.is_some_and(|head| head.0.contains(&e));
+                commands.entity(e).insert(player_layers(now, on_head));
             }
             if let Ok(ch) = children.get(e) {
                 stack.extend(ch.iter());
@@ -1017,8 +1026,10 @@ fn aim(
         }
         let head = head_joint(body).and_then(|joint| joints.get(joint).ok());
         // In a conversation the figures act, and the HUD is away. The picture
-        // is taken when it is over.
-        if *frames_left == 0 || (game.talk.is_some() && *kind != Portrait::Target) {
+        // is taken when it is over. In the first person view a hood that is part
+        // of the clothes is gone with the head, so it waits for that too.
+        let no_hood = *kind == Portrait::Player && own_body::shown() == OwnBody::NoHead;
+        if *frames_left == 0 || (game.talk.is_some() && *kind != Portrait::Target) || no_hood {
             camera.is_active = false;
             continue;
         }
@@ -1228,12 +1239,23 @@ mod tests {
     #[test]
     fn in_first_person_the_player_leaves_the_worlds_layers_only() {
         let world = RenderLayers::from_layers(&[0, 2]);
-        let preview = RenderLayers::layer(PORTRAIT_LAYER);
-        assert!(player_layers(false).intersects(&world));
-        assert!(player_layers(false).intersects(&preview));
-        // The sheet's preview and the portrait still draw the body.
-        assert!(!player_layers(true).intersects(&world));
-        assert!(player_layers(true).intersects(&preview));
+        let portrait = RenderLayers::layer(PORTRAIT_LAYER);
+        let shadows = RenderLayers::layer(viewer_lighting::SHADOW_ONLY_RENDER_LAYER);
+        for (shown, on_head, seen) in [
+            (OwnBody::Whole, false, true),
+            (OwnBody::Whole, true, true),
+            (OwnBody::NoHead, false, true),
+            (OwnBody::NoHead, true, false),
+            (OwnBody::OnlyShadow, false, false),
+            (OwnBody::OnlyShadow, true, false),
+        ] {
+            let layers = player_layers(shown, on_head);
+            assert_eq!(layers.intersects(&world), seen, "{shown:?} {on_head}");
+            // A piece that the world's camera does not show keeps its shadow.
+            assert_eq!(layers.intersects(&shadows), !seen, "{shown:?} {on_head}");
+            // The portrait still draws the body.
+            assert!(layers.intersects(&portrait), "{shown:?} {on_head}");
+        }
     }
 
     #[test]

@@ -64,6 +64,7 @@ pub mod combat_input;
 pub mod exhaustion;
 pub mod loot;
 pub mod loot_tables;
+pub mod own_eyes;
 pub mod script_requests;
 pub mod spawn_ledger;
 pub mod staged_show;
