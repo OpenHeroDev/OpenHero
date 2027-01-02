@@ -28,10 +28,13 @@ pub mod grass;
 pub mod hair;
 pub mod hologram;
 pub mod ice;
+pub mod image_uploads;
 pub mod lamp_buffer;
 pub mod loaders;
 pub mod look_swap;
 pub mod materials;
+#[cfg(test)]
+mod mesh_packing_tests;
 pub mod mips;
 pub mod model;
 pub mod opacity_fade;
@@ -39,6 +42,8 @@ pub mod options;
 pub mod piece_ready;
 pub mod piece_watch;
 pub mod run_env;
+#[cfg(test)]
+mod schedule_tests;
 pub mod setup;
 pub mod shader_threads;
 pub mod skin;

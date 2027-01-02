@@ -63,6 +63,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## bevy_ecs (folder `third_party/bevy_ecs`), a part of the Bevy engine
+
+OpenHero carries a copy of the `bevy_ecs` 0.19.1 crate with one change.
+`third_party/bevy_ecs/README.md` describes it. Bevy is available under either
+the MIT licence or the Apache License 2.0, at the user's choice. The full texts
+are in `third_party/bevy_ecs/LICENSE-MIT` and
+`third_party/bevy_ecs/LICENSE-APACHE`.
+
+## bevy_mesh (folder `third_party/bevy_mesh`), a part of the Bevy engine
+
+OpenHero carries a copy of the `bevy_mesh` 0.19.1 crate with one change.
+`third_party/bevy_mesh/README.md` describes it. Bevy is available under either
+the MIT licence or the Apache License 2.0, at the user's choice. The full texts
+are in `third_party/bevy_mesh/LICENSE-MIT` and
+`third_party/bevy_mesh/LICENSE-APACHE`.
+
 ## bevy_pbr (folder `third_party/bevy_pbr`), a part of the Bevy engine
 
 OpenHero carries a copy of the `bevy_pbr` 0.19.1 crate with one fix.
@@ -76,6 +92,14 @@ full texts are in `third_party/bevy_pbr/LICENSE-MIT` and
 OpenHero carries a copy of the `cpal` 0.17.3 crate with a few fixes.
 `third_party/cpal/OPENHERO.md` describes them. cpal is available under the
 Apache License 2.0. The full text is in `third_party/cpal/LICENSE`.
+
+## wgpu-core (folder `third_party/wgpu-core`), used to draw on the graphics card
+
+OpenHero carries a copy of the `wgpu-core` 29.0.4 crate with a few changes.
+`third_party/wgpu-core/README.md` describes them. wgpu-core is available under
+either the MIT licence or the Apache License 2.0, at the user's choice. The
+full texts are in `third_party/wgpu-core/LICENSE.MIT` and
+`third_party/wgpu-core/LICENSE.APACHE`.
 
 ## Ruffle (folder `third_party/ruffle`), used to run SWTOR's own interface movies
 

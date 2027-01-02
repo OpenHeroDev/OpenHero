@@ -621,6 +621,7 @@ fn main() {
     .add_plugins(viewer::tune::TuningPlugin)
     .add_plugins(StagesPlugin)
     .add_plugins(viewer::drawn::DrawnFramesPlugin)
+    .add_plugins(viewer::image_uploads::ImageUploadsPlugin)
     .add_plugins(LightingPlugin)
     .add_plugins(MusicPlugin)
     .add_plugins(BodiesPlugin)
