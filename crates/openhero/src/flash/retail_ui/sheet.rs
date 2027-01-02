@@ -275,6 +275,16 @@ fn ink(library: &Library, ops: &[DrawOp]) -> Option<Rect> {
         .reduce(|all, one| all.union(one))
 }
 
+/// A step that draws somewhere else.
+fn carried(mut op: DrawOp, by: Affine2) -> DrawOp {
+    match &mut op {
+        DrawOp::Shape { at, .. } | DrawOp::Pixels { at, .. } => *at = by * *at,
+        DrawOp::BeginLayer { area } | DrawOp::BeginCut { area } => *area = moved(by, *area),
+        _ => {}
+    }
+    op
+}
+
 /// Lay out a group and collect everything that its sheet draws.
 pub(super) fn draw_group(
     library: Arc<Library>,
@@ -340,18 +350,21 @@ pub(super) fn draw_group(
             let list = stage.draw(fonts);
             let pieces = art.pieces();
             for (from, to) in &pieces {
-                stage.set_position(clip, corner / layout.step - area + *to - from.min);
-                let start = corner + *to * layout.step;
-                let area = Rect::from_corners(start, start + from.size() * layout.step);
-                ops.push(DrawOp::BeginCut { area });
-                ops.extend(stage.draw(fonts).ops);
+                let place = |at: Vec2| corner + at * layout.step;
+                let squeeze = Affine2::from_translation(place(to.min))
+                    * Affine2::from_scale(to.size() / from.size())
+                    * Affine2::from_translation(-place(from.min));
+                ops.push(DrawOp::BeginCut {
+                    area: Rect::from_corners(place(to.min), place(to.max)),
+                });
+                ops.extend(list.ops.iter().cloned().map(|op| carried(op, squeeze)));
                 ops.push(DrawOp::EndCut);
             }
             stage.remove(clip);
             cell.fade = ticks as f32 / FRAMES_A_SECOND;
             if let Some(ink) = ink(&library, &list.ops) {
                 cell.blank = false;
-                // With a cut, it is there already, piece by piece.
+                // Squeezed art is there already, piece by piece.
                 if pieces.is_empty() {
                     // The smooth edge of a shape may use the gap. Anything
                     // larger is cut off, so that it does not reach the next

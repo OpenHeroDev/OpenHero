@@ -487,7 +487,7 @@ fn the_bar_of_a_frame_keeps_its_height_in_the_smallest_windows() {
 }
 
 #[test]
-fn the_pieces_around_a_cut_fill_the_picture() {
+fn the_pieces_of_squeezed_art_fill_the_picture() {
     for part in Part::all() {
         for look in part.looks() {
             let art = part.art(look);
@@ -498,17 +498,30 @@ fn the_pieces_around_a_cut_fill_the_picture() {
                 assert_eq!(size, art.size());
                 continue;
             }
-            let covered: f32 = pieces
-                .iter()
-                .map(|(from, _)| from.size().element_product())
-                .sum();
-            assert!((covered - size.element_product()).abs() < 0.5, "{part:?}");
+            let area = |rect: &Rect| rect.size().element_product();
+            let covered: f32 = pieces.iter().map(|(_, to)| area(to)).sum();
+            assert!((covered - area(&Rect::from_corners(Vec2::ZERO, size))).abs() < 0.5);
+            let used: f32 = pieces.iter().map(|(from, _)| area(from)).sum();
+            assert!(
+                (used - art.size().element_product()).abs() < 0.5,
+                "{part:?}"
+            );
+            // Only the part that stretches is squeezed.
+            let [left, top, right, bottom] = art.insets;
+            let whole = art.size();
             for (from, to) in pieces {
-                let end = to + from.size();
-                assert!(end.x <= size.x + 0.01 && end.y <= size.y + 0.01, "{part:?}");
-                // A nine-slice corner is never cut.
-                let [left, top, right, bottom] = art.insets;
-                assert!(left + right < size.x && top + bottom < size.y, "{part:?}");
+                if from.width() != to.width() {
+                    assert!(
+                        from.min.x >= left && from.max.x <= whole.x - right,
+                        "{part:?}"
+                    );
+                }
+                if from.height() != to.height() {
+                    assert!(
+                        from.min.y >= top && from.max.y <= whole.y - bottom,
+                        "{part:?}"
+                    );
+                }
             }
         }
     }

@@ -330,10 +330,11 @@ pub(super) struct Art {
     /// How much of each side of `area` keeps its size. Art without any is
     /// stretched as a whole.
     pub(super) insets: Sides,
-    /// A band of `area` that is left out, across and down, each as its start
-    /// and its end. Bevy shrinks the corners of a picture that is larger than
-    /// its node, so the even middle of a large frame must not count.
-    pub(super) cut: [[f32; 2]; 2],
+    /// The bands of `area`, across and down, that are drawn only [`SQUEEZED`]
+    /// pixels long, each as its start and its end. Bevy shrinks the corners of a
+    /// picture that is larger than its node, so the middle of a large frame has
+    /// to be small. It is the part that stretches, so it gets its length back.
+    pub(super) squeeze: [[f32; 2]; 2],
     pub(super) states: States,
     /// Labels for clips inside the part that are the same in every state.
     pub(super) poses: &'static [(&'static str, &'static str)],
@@ -349,6 +350,9 @@ pub(super) struct Art {
     pub(super) group: Group,
 }
 
+/// The length of a squeezed band in the picture.
+const SQUEEZED: f32 = 16.0;
+
 const BASE: Art = Art {
     movie: "",
     export: "",
@@ -356,7 +360,7 @@ const BASE: Art = Art {
     area: [0.0; 4],
     body: [0.0; 4],
     insets: [0.0; 4],
-    cut: [[0.0; 2]; 2],
+    squeeze: [[0.0; 2]; 2],
     states: States::Still(""),
     poses: &[],
     hide: &[],
@@ -376,31 +380,37 @@ impl Art {
         size(self.area)
     }
 
-    /// The size of the picture on the sheet, without the band that is cut out.
+    /// The size of the picture on the sheet, where the squeezed bands are small.
     pub(super) fn drawn_size(&self) -> Vec2 {
-        let [across, down] = self.cut;
-        self.size() - Vec2::new(across[1] - across[0], down[1] - down[0])
+        let less = |[from, to]: [f32; 2]| (to - from - SQUEEZED).max(0.0);
+        self.size() - Vec2::new(less(self.squeeze[0]), less(self.squeeze[1]))
     }
 
-    /// The pieces around the band that is cut out: each one's box in the area,
-    /// measured from the area's corner, and its corner in the picture. Art
-    /// without a cut has none.
-    pub(super) fn pieces(&self) -> Vec<(Rect, Vec2)> {
-        if self.cut == [[0.0; 2]; 2] {
+    /// The pieces that a picture with squeezed bands is made of: each one's box
+    /// in the area, measured from the area's corner, and its box in the
+    /// picture. Other art has none.
+    pub(super) fn pieces(&self) -> Vec<(Rect, Rect)> {
+        if self.squeeze == [[0.0; 2]; 2] {
             return Vec::new();
         }
         let size = self.size();
         let spans = |[from, to]: [f32; 2], end: f32| {
             if to > from {
-                vec![(0.0, from, 0.0), (to, end, from)]
+                let on = from + SQUEEZED;
+                vec![
+                    ([0.0, from], [0.0, from]),
+                    ([from, to], [from, on]),
+                    ([to, end], [on, on + end - to]),
+                ]
             } else {
-                vec![(0.0, end, 0.0)]
+                vec![([0.0, end], [0.0, end])]
             }
         };
         let mut pieces = Vec::new();
-        for (top, bottom, y) in spans(self.cut[1], size.y) {
-            for (left, right, x) in spans(self.cut[0], size.x) {
-                pieces.push((Rect::new(left, top, right, bottom), Vec2::new(x, y)));
+        for (down, y) in spans(self.squeeze[1], size.y) {
+            for (across, x) in spans(self.squeeze[0], size.x) {
+                let shape = |x: [f32; 2], y: [f32; 2]| Rect::new(x[0], y[0], x[1], y[1]);
+                pieces.push((shape(across, down), shape(x, y)));
             }
         }
         pieces
@@ -582,7 +592,7 @@ const WINDOW: Art = Art {
     // The right inset is chosen. The clip's own grid keeps 466 pixels there, but
     // most of them are an even band that can stretch.
     insets: [44.0, 314.0, 180.0, 167.0],
-    cut: [[60.0, 454.0], [330.0, 560.0]],
+    squeeze: [[44.0, 454.0], [314.0, 560.0]],
     states: States::Still("dongle_none"),
     group: Group::Frames,
     ..BASE
@@ -992,7 +1002,7 @@ impl Part {
                 area: [0.0, 0.0, 376.0, 103.0],
                 body: [3.0, 3.0, 373.0, 99.0],
                 insets: [94.0, 53.0, 94.0, 38.0],
-                cut: [[110.0, 282.0], [0.0; 2]],
+                squeeze: [[94.0, 282.0], [0.0; 2]],
                 group: Group::Frames,
                 ..BASE
             },
