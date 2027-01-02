@@ -56,6 +56,18 @@ fn closed_window_toggle(key: &str) -> Option<&'static str> {
     }
 }
 
+/// The event that closes a window which the movie draws itself. Escape and the
+/// window's key send it too. After a click on the X without it, the files of
+/// the window stayed in memory.
+fn closed_event(toggle: &str) -> Option<&'static str> {
+    match toggle {
+        "mission_log" => Some("onChangedMissionLogEnabled"),
+        "ship" => Some("onChangedShipSheetEnabled"),
+        "crew_skills" => Some("onChangedGuiCrewSkillsEnabled"),
+        _ => None,
+    }
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct CommandContext<'w> {
     pub virtual_room: Option<ResMut<'w, crate::portrait::VirtualRoomState>>,
@@ -1678,7 +1690,8 @@ pub(super) fn drain_hud_commands(
                     Some(Value::String(s)) => s.to_ascii_lowercase(),
                     _ => String::new(),
                 };
-                match closed_window_toggle(&key) {
+                let toggle = closed_window_toggle(&key);
+                match toggle {
                     // SWTOR's own movies for these stay closed: the windows
                     // are `sheet_ui`'s and `game_windows`'.
                     Some("char_sheet" | "inventory" | "abilities") => {}
@@ -1695,6 +1708,9 @@ pub(super) fn drain_hud_commands(
                             debug!("SWTOR HUD closed window {key}, which has no host toggle");
                         }
                     }
+                }
+                if let Some(event) = toggle.and_then(closed_event) {
+                    o.thread.invoke(event, vec![Value::Bool(false)]);
                 }
             }
             // Both the world map window and the always-on area map overlay
@@ -2351,6 +2367,18 @@ mod tests {
             game.world.quests.progress(0x42),
             Some(sim::quests::Progress::At(1))
         );
+    }
+
+    #[test]
+    fn the_movie_hears_that_its_own_windows_are_closed() {
+        let event = |window: &str| closed_window_toggle(window).and_then(closed_event);
+        assert_eq!(event("LogWindow"), Some("onChangedMissionLogEnabled"));
+        assert_eq!(event("ShipWindow"), Some("onChangedShipSheetEnabled"));
+        assert_eq!(event("CrewSkills"), Some("onChangedGuiCrewSkillsEnabled"));
+        // OpenHero draws these, or closes them in another way.
+        for other in ["Inventory", "CharacterSheet", "Preferences", "WorldMap"] {
+            assert_eq!(event(other), None, "{other}");
+        }
     }
 
     #[test]

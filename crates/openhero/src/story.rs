@@ -413,8 +413,7 @@ pub(crate) fn spawn_read(
     catalog: Arc<swtor_world::catalog::PrototypeCatalog>,
     class: String,
 ) -> bevy::tasks::Task<Result<FoundStart, String>> {
-    bevy::tasks::AsyncComputeTaskPool::get()
-        .spawn(async move { read_start(&install, &catalog, &class) })
+    viewer::loaders::pool().spawn(async move { read_start(&install, &catalog, &class) })
 }
 
 /// Reads where the class's story starts, with the spawner of the person who
@@ -1627,7 +1626,7 @@ pub(crate) fn follow_conversations(
     apply_nodes(
         &mut game,
         &nodes,
-        conversation.as_ref(),
+        conversation.as_deref(),
         &mut index,
         &mut stories,
         install.as_ref(),
@@ -2361,6 +2360,7 @@ mod tests {
             npc: None,
             npc_position: None,
             faced: None,
+            held: false,
         });
     }
 

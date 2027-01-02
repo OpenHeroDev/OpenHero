@@ -69,7 +69,7 @@ pub(crate) fn setup_base(
     }
     // The run's clips and skeleton likewise (`viewer_bodies::prepare_clips`).
     commands.insert_resource(ClipsBuild(
-        bevy::tasks::AsyncComputeTaskPool::get().spawn(async { viewer_bodies::prepare_clips() }),
+        viewer::loaders::pool().spawn(async { viewer_bodies::prepare_clips() }),
     ));
     let art = hud::uiart::load_with_install(install.as_deref(), &mut images);
     info!(

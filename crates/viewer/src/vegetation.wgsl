@@ -38,13 +38,15 @@
 }
 #import viewer::swtor_foliage_lighting::{SwtorLeaf, swtor_vegetation_lighting}
 #import viewer::swtor_tex::tex_sample
+#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_SPEED_TREE,
     swtor_eval_diffuse_local_light_one,
+    swtor_cell_count,
+    swtor_cell_light,
     swtor_light_cell,
-    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_near,
+    swtor_listed_light_reaches,
     swtor_set_surface_room,
 }
 #endif
@@ -242,21 +244,29 @@ fn fragment(
     let geom_N = normalize(vertex_output.world_normal);
     if !fog.fully_fogged {
         swtor_set_surface_room(ramp_texture);
-        let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
-        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-            let near = swtor_listed_light_near(
-                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_SPEED_TREE,
-            );
-            if !near.reaches {
-                continue;
+        let cell = swtor_light_cell(
+            swtor_local_lights, pbr_input.world_position.xyz, pbr_input.frag_coord.xy,
+        );
+        loop {
+            let now = one_at_a_time(cell);
+            if now == cell {
+                let count = swtor_cell_count(swtor_local_lights, now);
+                for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                    let li = swtor_cell_light(swtor_local_lights, now, ci);
+                    if !swtor_listed_light_reaches(
+                        swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_SPEED_TREE,
+                    ) {
+                        continue;
+                    }
+                    lamps = lamps + swtor_eval_diffuse_local_light_one(
+                        pbr_input, leaf.normal, geom_N, diffuse_srgb, view_z,
+                        true, SWTOR_SURFACE_SPEED_TREE,
+                        swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+                        swtor_falloff_ramp_texture, ramp_sampler,
+                    );
+                }
+                break;
             }
-            lamps = lamps + swtor_eval_diffuse_local_light_one(
-                pbr_input, leaf.normal, geom_N, diffuse_srgb, view_z,
-                true, SWTOR_SURFACE_SPEED_TREE,
-                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
-                swtor_falloff_ramp_texture, ramp_sampler,
-            );
         }
     }
     swtor_set_bloom_numbers(room_lighting);

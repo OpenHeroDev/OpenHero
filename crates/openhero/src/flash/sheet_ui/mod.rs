@@ -12,6 +12,7 @@ mod focus;
 mod layout;
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bevy::input::ButtonState;
@@ -21,6 +22,7 @@ use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::hsl_enums as con;
+use fmt_swtor::dds::Decoded;
 use input::options::WantedSize;
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
@@ -44,7 +46,16 @@ pub(crate) const INVENTORY_ID: &str = "openhero_inventory";
 pub(crate) const IDS: [&str; 2] = [CHARACTER_ID, INVENTORY_ID];
 
 /// The small pictures cut from SWTOR's atlases.
-pub(super) const SPRITES: &str = include_str!("../../../../../data/ui/sheet_icons.txt");
+const SPRITES: &str = include_str!("../../../../../data/ui/sheet_icons.txt");
+
+/// The pixels of each picture in [`SPRITES`]. The character sheet, the other
+/// windows and the character creator share them. To cut them, the game decodes
+/// whole atlases, which takes about 0.1 seconds. A worker does that while
+/// character select is on the screen, so that no window has to wait for it.
+pub(crate) fn small_pictures(install: &tor_vfs::Install) -> &'static [(&'static str, Decoded)] {
+    static CUT: OnceLock<Vec<(&'static str, Decoded)>> = OnceLock::new();
+    CUT.get_or_init(|| viewer_hud::uiart::cut_sprites(install, SPRITES))
+}
 
 /// How far the mouse goes with the button held before an icon comes along,
 /// in physical pixels.
@@ -537,9 +548,8 @@ pub(super) fn update(
         state.tab = Tab::Styles;
     }
     if state.sprites.is_none() {
-        state.sprites = Some(viewer_hud::uiart::load_sprites(
-            &install.0,
-            SPRITES,
+        state.sprites = Some(viewer_hud::uiart::sprites(
+            small_pictures(&install.0),
             &mut images,
         ));
     }

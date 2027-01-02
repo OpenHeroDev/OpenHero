@@ -10,6 +10,7 @@ use bevy_math::{
     Mat4, UVec4, Vec4,
 };
 use bevy_render::{
+    extract_resource::ExtractResource,
     render_resource::{
         BindingResource, BufferBindingType, BufferUsages, RawBufferVec, Texture, TextureAspect,
         TextureId, TextureViewDescriptor, TextureViewDimension,
@@ -63,6 +64,15 @@ impl Default for SpotLightShadowMap {
         Self { size: 2048 }
     }
 }
+
+/// How many layers the texture of the [`SpotLight`](bevy_light::SpotLight)
+/// shadow maps has at least.
+///
+/// The texture is made again for every new number of layers, and all maps are
+/// drawn again into the new one. An application that knows that shadows are
+/// coming can ask for all layers at a time when nobody sees a long frame.
+#[derive(Resource, ExtractResource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpotLightShadowLayers(pub usize);
 
 /// The projection of the shadow map of a [`SpotLight`](bevy_light::SpotLight),
 /// as an optional component beside it.

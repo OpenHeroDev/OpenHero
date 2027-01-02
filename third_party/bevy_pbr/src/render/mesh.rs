@@ -2692,6 +2692,9 @@ pub struct MeshPipeline {
     /// Whether clustered decals are usable on the current render device.
     pub clustered_decals_are_usable: bool,
 
+    /// Whether the views have [`SurfaceLamps`]. (OpenHero change)
+    pub surface_lamps_are_usable: bool,
+
     /// Whether skins will use uniform buffers on account of storage buffers
     /// being unavailable on this platform.
     pub skins_use_uniform_buffers: bool,
@@ -2722,6 +2725,7 @@ fn init_mesh_pipeline(
             &render_device,
             &render_adapter,
         ),
+        surface_lamps_are_usable: surface_lamps_are_usable(&render_device), // OpenHero change
         skins_use_uniform_buffers: skins_use_uniform_buffers(&render_device.limits()),
     };
 
@@ -3598,6 +3602,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
             if cfg!(feature = "pbr_light_textures") {
                 shader_defs.push("LIGHT_TEXTURES".into());
             }
+        }
+
+        // OpenHero change
+        if self.surface_lamps_are_usable {
+            shader_defs.push("SURFACE_LAMPS_ARE_USABLE".into());
         }
 
         let format = key.target_format();

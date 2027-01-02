@@ -17,8 +17,10 @@ use bevy::render::render_resource::{
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use fmt_swtor::fxspec::Curve;
 use swtor_combat_data::appearance_script::ScriptPlan;
-use swtor_combat_data::fx::ResolvedFx;
+use swtor_combat_data::fx::{ParticleTree, ResolvedEmitter, ResolvedFx};
 use viewer::state::SharedInstall;
+
+use super::particle_sim::simulated_kind;
 
 /// Cached `.dds` effect textures (including hue-baked and masked variants) and `.gr2` meshes.
 #[derive(Resource, Default)]
@@ -40,6 +42,8 @@ pub struct FxTextureCache {
     /// The same materials in the colour an effect gives its model, by the
     /// material's name and the colour's bits.
     pub(super) world_tinted: HashMap<(String, [u32; 3]), Handle<StandardMaterial>>,
+    /// The names of the world materials whose files are read, in lower case.
+    surfaces_read: HashSet<String>,
 }
 
 /// How many decoded texels the effects' world materials keep in system memory
@@ -63,7 +67,9 @@ const KEY_CLAMP: u64 = 0x43_4c41_4d50u64;
 const KEY_REPEAT_LINEAR: u64 = 0x5245_5045_4154_4c4eu64;
 const KEY_CLAMP_LINEAR: u64 = 0x434c_414d_504c_4e00u64;
 
-enum PrewarmJob {
+/// A file that an effect needs, and what is made of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PrewarmJob {
     TextureOpt {
         path: String,
         key_hash: u64,
@@ -90,8 +96,11 @@ enum PrewarmJob {
 enum PrewarmedAsset {
     Texture((String, u64), Option<Image>),
     Model(String, Option<Vec<(String, Mesh)>>),
-    WorldSurface(Box<viewer::materials::DecodedPropMaterial>),
+    WorldSurface(String, Box<viewer::materials::DecodedPropMaterial>),
 }
+
+/// How many threads read the files of effects.
+const READERS: usize = 3;
 
 #[derive(Default)]
 struct PrewarmInner {
@@ -101,7 +110,49 @@ struct PrewarmInner {
     seen_surfaces: HashSet<String>,
     pending: VecDeque<PrewarmJob>,
     completed: Vec<PrewarmedAsset>,
-    worker_spawned: bool,
+    /// How many threads were started.
+    workers: usize,
+}
+
+impl PrewarmInner {
+    /// Notes that somebody asked for the file. Answers whether nobody did
+    /// before.
+    fn first_asked(&mut self, job: &PrewarmJob) -> bool {
+        match job {
+            PrewarmJob::TextureOpt { path, key_hash }
+            | PrewarmJob::TextureAddressed { path, key_hash, .. }
+            | PrewarmJob::TextureMasked { path, key_hash, .. } => {
+                self.seen_tex.insert((path.clone(), *key_hash))
+            }
+            PrewarmJob::Model { path } => self.seen_models.insert(path.clone()),
+            PrewarmJob::WorldSurface { name } => {
+                self.seen_surfaces.insert(name.to_ascii_lowercase())
+            }
+        }
+    }
+
+    /// Queues the file unless somebody asked for it before.
+    fn push(&mut self, job: PrewarmJob) {
+        if self.first_asked(&job) {
+            self.pending.push_back(job);
+        }
+    }
+
+    /// Has the files read before all others. One that a thread already works
+    /// on, or has read, is not read again.
+    fn read_first(&mut self, files: &[PrewarmJob]) {
+        for job in files.iter().rev() {
+            let next = if self.first_asked(job) {
+                Some(job.clone())
+            } else {
+                let queued = self.pending.iter().position(|other| other == job);
+                queued.and_then(|at| self.pending.remove(at))
+            };
+            if let Some(next) = next {
+                self.pending.push_front(next);
+            }
+        }
+    }
 }
 
 struct PrewarmState {
@@ -119,14 +170,24 @@ fn prewarm_state() -> &'static PrewarmState {
     })
 }
 
-fn spawn_prewarm_worker_locked(inner: &mut PrewarmInner) {
-    if inner.worker_spawned || inner.install.is_none() || inner.pending.is_empty() {
+/// Starts the threads that read the files, as far as there is work for them,
+/// and wakes them.
+fn start_readers(state: &PrewarmState, inner: &mut PrewarmInner) {
+    if inner.install.is_none() || inner.pending.is_empty() {
         return;
     }
-    inner.worker_spawned = true;
+    while inner.workers < READERS.min(inner.pending.len()) {
+        inner.workers += 1;
+        start_reader();
+    }
+    state.wake.notify_all();
+}
+
+fn start_reader() {
     let _ = std::thread::Builder::new()
         .name("fx-prewarm".into())
         .spawn(|| {
+            tor_vfs::priority::background();
             let state = prewarm_state();
             loop {
                 let (job, install) = {
@@ -182,9 +243,11 @@ fn spawn_prewarm_worker_locked(inner: &mut PrewarmInner) {
                             .and_then(|bytes| build_model_meshes(&bytes));
                         PrewarmedAsset::Model(path, meshes)
                     }
-                    PrewarmJob::WorldSurface { name } => PrewarmedAsset::WorldSurface(Box::new(
-                        viewer::materials::decode_named_maps_with_images(&install, &name),
-                    )),
+                    PrewarmJob::WorldSurface { name } => {
+                        let made =
+                            viewer::materials::decode_named_maps_with_images(&install, &name);
+                        PrewarmedAsset::WorldSurface(name.to_ascii_lowercase(), Box::new(made))
+                    }
                 };
                 let mut guard = state.inner.lock().unwrap();
                 guard.completed.push(asset);
@@ -197,13 +260,10 @@ fn push_tex_opt(inner: &mut PrewarmInner, path: &str) {
     if path.is_empty() {
         return;
     }
-    let key = (path.to_string(), 0);
-    if inner.seen_tex.insert(key.clone()) {
-        inner.pending.push_back(PrewarmJob::TextureOpt {
-            path: key.0,
-            key_hash: 0,
-        });
-    }
+    inner.push(PrewarmJob::TextureOpt {
+        path: path.to_string(),
+        key_hash: 0,
+    });
 }
 
 fn addressed_key_hash(repeat: bool, linear: bool) -> u64 {
@@ -219,16 +279,12 @@ fn push_tex_addressed(inner: &mut PrewarmInner, path: &str, repeat: bool, linear
     if path.is_empty() {
         return;
     }
-    let key_hash = addressed_key_hash(repeat, linear);
-    let key = (path.to_string(), key_hash);
-    if inner.seen_tex.insert(key.clone()) {
-        inner.pending.push_back(PrewarmJob::TextureAddressed {
-            path: key.0,
-            repeat,
-            linear,
-            key_hash,
-        });
-    }
+    inner.push(PrewarmJob::TextureAddressed {
+        path: path.to_string(),
+        repeat,
+        linear,
+        key_hash: addressed_key_hash(repeat, linear),
+    });
 }
 
 /// Whether a projector layer scrolls, tiles or mirrors its picture. Such a
@@ -256,35 +312,27 @@ fn push_tex_masked(inner: &mut PrewarmInner, diffuse: Option<&str>, mask: Option
         push_tex_opt(inner, path);
         return;
     };
-    let key_hash = hash_str_opt(Some(mask_path));
-    let key = (path.to_string(), key_hash);
-    if inner.seen_tex.insert(key.clone()) {
-        inner.pending.push_back(PrewarmJob::TextureMasked {
-            path: key.0,
-            mask_path: mask_path.to_string(),
-            key_hash,
-        });
-    }
+    inner.push(PrewarmJob::TextureMasked {
+        path: path.to_string(),
+        mask_path: mask_path.to_string(),
+        key_hash: hash_str_opt(Some(mask_path)),
+    });
 }
 
 fn push_model(inner: &mut PrewarmInner, path: &str) {
     if path.is_empty() {
         return;
     }
-    if inner.seen_models.insert(path.to_string()) {
-        inner.pending.push_back(PrewarmJob::Model {
-            path: path.to_string(),
-        });
-    }
+    inner.push(PrewarmJob::Model {
+        path: path.to_string(),
+    });
 }
 
 /// Queues a world material that an effect's model wears.
 fn push_world_surface(inner: &mut PrewarmInner, name: &str) {
-    if inner.seen_surfaces.insert(name.to_ascii_lowercase()) {
-        inner.pending.push_back(PrewarmJob::WorldSurface {
-            name: name.to_string(),
-        });
-    }
+    inner.push(PrewarmJob::WorldSurface {
+        name: name.to_string(),
+    });
 }
 
 fn push_anim_vfx_textures(inner: &mut PrewarmInner, vfx: Option<&fmt_swtor::mat::AnimVfx>) {
@@ -326,39 +374,56 @@ fn push_anim_layers_textures(
     }
 }
 
+/// Queues the files of the particles that `tree` emits. Particles can emit
+/// others while they live.
+fn push_particle_files(inner: &mut PrewarmInner, e: &ResolvedEmitter, tree: &ParticleTree) {
+    if simulated_kind(tree).is_none() {
+        return;
+    }
+    let picture =
+        |path: &str| fmt_swtor::fxspec::normalize_fx_path(path, "/resources/art/fx/texture");
+    let mut next = tree.child.as_deref();
+    while let Some(child) = next {
+        next = child.child.as_deref();
+        let p = &child.spec;
+        if let Some(norm) = p.texture.as_deref().and_then(picture) {
+            push_tex_addressed(inner, &norm, false, false);
+        }
+        // The second picture masks the first one.
+        if let Some(norm) = p.texture2.as_deref().and_then(picture) {
+            push_tex_addressed(inner, &norm, false, true);
+        }
+        if p.do_trail {
+            if let Some(norm) = p.trail_texture.as_deref().and_then(picture) {
+                push_tex_addressed(inner, &norm, false, false);
+            }
+            for (_, tex) in &e.weapon_color_trail_textures {
+                push_tex_addressed(inner, tex, false, false);
+            }
+        }
+        if let Some(gr2) = p.granny_file.as_deref()
+            && let Some(norm) = fmt_swtor::fxspec::normalize_fx_path(gr2, "/resources")
+        {
+            push_model(inner, &norm);
+        }
+    }
+}
+
+/// Queues every file that `fx` asks for when its nodes start. An effect that is
+/// started waits for these, so one that is missing here is read on the main
+/// thread.
 fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usize) {
     if depth > 4 {
         return;
     }
     for e in &fx.emitters {
-        if let Some(tree) = &e.tree
-            && let Some(child) = &tree.child
-        {
-            let p = &child.spec;
-            if let Some(tex) = p.texture.as_deref()
-                && let Some(norm) =
-                    fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
-            {
-                push_tex_addressed(inner, &norm, false, false);
+        if let Some(tree) = e.tree.as_ref().filter(|t| simulated_kind(t).is_some()) {
+            push_particle_files(inner, e, tree);
+            if let Some(at_death) = &e.emit_at_death_tree {
+                push_particle_files(inner, e, at_death);
             }
             for (_, tex) in &e.weapon_color_textures {
                 push_tex_addressed(inner, tex, false, false);
-            }
-            if p.do_trail {
-                if let Some(tex) = p.trail_texture.as_deref()
-                    && let Some(norm) =
-                        fmt_swtor::fxspec::normalize_fx_path(tex, "/resources/art/fx/texture")
-                {
-                    push_tex_addressed(inner, &norm, false, false);
-                }
-                for (_, tex) in &e.weapon_color_trail_textures {
-                    push_tex_addressed(inner, tex, false, false);
-                }
-            }
-            if let Some(gr2) = p.granny_file.as_deref()
-                && let Some(norm) = fmt_swtor::fxspec::normalize_fx_path(gr2, "/resources")
-            {
-                push_model(inner, &norm);
             }
             for slot in &e.particle_model_materials {
                 push_tex_masked(
@@ -376,25 +441,33 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
     }
     for m in &fx.models {
         push_model(inner, &m.resource);
+        let as_surface =
+            |slot: &swtor_combat_data::fx::ResolvedModelMaterial| drawn_as_surface(m, slot);
         // A model whose main material is a world surface never draws the
         // colour map by itself.
-        if !main_material(m).is_some_and(|slot| slot.world_surface) {
+        if !main_material(m).is_some_and(as_surface) {
             push_tex_masked(
                 inner,
                 m.diffuse_texture.as_deref(),
                 m.mask_texture.as_deref(),
             );
         }
-        if m.diffuse_texture.is_some() && m.mask_texture.is_some() {
-            // Distortion models request diffuse and mask separately as well.
+        if distorts(m) {
+            // It asks for both of its pictures on their own as well.
             push_tex_opt(inner, m.diffuse_texture.as_deref().unwrap_or(""));
             push_tex_opt(inner, m.mask_texture.as_deref().unwrap_or(""));
+        }
+        // The model itself moves as its first material does, even when that
+        // one is hidden.
+        if let Some(slot) = m.materials.first().filter(|slot| !slot.world_surface) {
+            push_anim_vfx_textures(inner, slot.anim_vfx.as_ref());
+            push_anim_layers_textures(inner, slot.anim_layers.as_ref());
         }
         for slot in &m.materials {
             if slot.hidden {
                 continue;
             }
-            if slot.world_surface {
+            if as_surface(slot) {
                 push_world_surface(inner, &slot.material_name);
                 continue;
             }
@@ -443,10 +516,17 @@ pub(super) fn enqueue_prewarm_plans(plans: &[Arc<ScriptPlan>]) {
             collect_fx_prewarm_jobs(&mut guard, fx, 0);
         }
     }
-    if guard.pending.len() > before && guard.install.is_some() {
-        spawn_prewarm_worker_locked(&mut guard);
-        state.wake.notify_one();
+    if guard.pending.len() > before {
+        start_readers(state, &mut guard);
     }
+}
+
+/// Has the files read before those of every other effect.
+pub(super) fn read_first(files: &[PrewarmJob]) {
+    let state = prewarm_state();
+    let mut guard = state.inner.lock().unwrap();
+    guard.read_first(files);
+    start_readers(state, &mut guard);
 }
 
 /// Decodes a `.dds` texture, routing unmodified `BC1`/`BC3` images through
@@ -722,6 +802,32 @@ pub(super) fn main_material(
         .find(|slot| slot.diffuse_texture.is_some())
 }
 
+/// Whether the model bends what is behind it instead of drawing its picture.
+pub(super) fn distorts(m: &swtor_combat_data::fx::ResolvedModel) -> bool {
+    let file = m.resource.to_ascii_lowercase();
+    ["distort", "refract", "heatwave", "shockwave"]
+        .iter()
+        .any(|kind| file.contains(kind))
+        || m.materials
+            .iter()
+            .any(|s| s.material_name.to_ascii_lowercase().contains("distort"))
+}
+
+/// Whether the model wears the material as a world surface. Models share
+/// these, so one whose colour changes as it plays has a material of its own,
+/// which draws the colour map alone.
+pub(super) fn drawn_as_surface(
+    m: &swtor_combat_data::fx::ResolvedModel,
+    slot: &swtor_combat_data::fx::ResolvedModelMaterial,
+) -> bool {
+    let changes_colour = m.color.as_ref().is_some_and(|c| {
+        c.keys
+            .windows(2)
+            .any(|k| k[0].value[..3] != k[1].value[..3])
+    });
+    slot.world_surface && !changes_colour
+}
+
 /// The meshes of an effect's model, each with the name of its material.
 fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
     let model = fmt_swtor::gr2::read(bytes).ok()?;
@@ -796,6 +902,7 @@ impl FxTextureCache {
         self.billboard_materials.clear();
         self.world = viewer::materials::Library::default();
         self.world_tinted.clear();
+        self.surfaces_read.clear();
         let state = prewarm_state();
         if let Ok(mut guard) = state.inner.lock() {
             guard.seen_tex.clear();
@@ -830,10 +937,7 @@ impl FxTextureCache {
             if !same {
                 guard.install = Some(shared.0.clone());
             }
-            if !guard.pending.is_empty() {
-                spawn_prewarm_worker_locked(&mut guard);
-                state.wake.notify_one();
-            }
+            start_readers(state, &mut guard);
             self.install_attached = true;
         }
         if !PREWARM_READY.swap(false, Ordering::AcqRel) {
@@ -860,12 +964,70 @@ impl FxTextureCache {
                         })
                     });
                 }
-                PrewarmedAsset::WorldSurface(made) => {
+                PrewarmedAsset::WorldSurface(name, made) => {
                     let made = *made;
+                    self.surfaces_read.insert(name);
                     self.world
                         .absorb_with_images(vec![made.library], made.images);
                     self.world.absorb_gpu_images(made.gpu_images);
                 }
+            }
+        }
+    }
+
+    /// Whether the file is read and made into what effects draw.
+    pub(super) fn holds(&self, job: &PrewarmJob) -> bool {
+        match job {
+            PrewarmJob::TextureOpt { path, key_hash }
+            | PrewarmJob::TextureAddressed { path, key_hash, .. }
+            | PrewarmJob::TextureMasked { path, key_hash, .. } => {
+                self.by_key.contains_key(&(path.clone(), *key_hash))
+            }
+            PrewarmJob::Model { path } => self.models.contains_key(path),
+            PrewarmJob::WorldSurface { name } => {
+                self.surfaces_read.contains(&name.to_ascii_lowercase())
+            }
+        }
+    }
+
+    /// The files of `fx` that are still to be read.
+    pub(super) fn missing_files(&self, fx: &ResolvedFx) -> Vec<PrewarmJob> {
+        let mut files = PrewarmInner::default();
+        collect_fx_prewarm_jobs(&mut files, fx, 0);
+        files.pending.retain(|job| !self.holds(job));
+        files.pending.into()
+    }
+
+    /// How many files are read.
+    #[cfg(test)]
+    pub(super) fn files_held(&self) -> usize {
+        self.by_key.len() + self.models.len() + self.surfaces_read.len()
+    }
+
+    /// Puts something in the place of what is made of `file`.
+    #[cfg(test)]
+    pub(super) fn put(
+        &mut self,
+        file: &PrewarmJob,
+        picture: Handle<Image>,
+        mesh: Handle<Mesh>,
+        look: Handle<StandardMaterial>,
+    ) {
+        match file {
+            PrewarmJob::TextureOpt { path, key_hash }
+            | PrewarmJob::TextureAddressed { path, key_hash, .. }
+            | PrewarmJob::TextureMasked { path, key_hash, .. } => {
+                self.by_key.insert((path.clone(), *key_hash), Some(picture));
+            }
+            PrewarmJob::Model { path } => {
+                let parts = vec![(String::new(), mesh)];
+                self.models.insert(path.clone(), Some(parts));
+            }
+            PrewarmJob::WorldSurface { name } => {
+                let name = name.to_ascii_lowercase();
+                let white = [1.0f32; 3].map(f32::to_bits);
+                self.world_tinted.insert((name.clone(), white), look);
+                self.surfaces_read.insert(name);
             }
         }
     }
@@ -1006,6 +1168,7 @@ impl FxTextureCache {
         if let Some(made) = self.world_tinted.get(&key) {
             return Some(made.clone());
         }
+        self.surfaces_read.insert(key.0.clone());
         let shared = self.world.named(&install?.0, name, materials, images)?;
         if self.world.texels() > WORLD_TEXELS_KEPT {
             self.world.release_decoded();
@@ -2121,6 +2284,21 @@ mod tests {
             .filter(|j| matches!(j, PrewarmJob::TextureOpt { path, .. } if path == "/resources/art/fx/prewarm_test_unique.dds"))
             .count();
         assert!(count <= 1, "expected deduplicated prewarm job, got {count}");
+    }
+
+    #[test]
+    fn the_files_of_an_effect_that_has_started_are_read_first() {
+        let file = |name: &str| PrewarmJob::Model { path: name.into() };
+        let mut inner = PrewarmInner::default();
+        for name in ["read", "a", "b", "c"] {
+            inner.push(file(name));
+        }
+        assert_eq!(inner.pending.pop_front(), Some(file("read")));
+        // `c` waits already, `d` is new, and a thread has `read`.
+        inner.read_first(&[file("c"), file("read"), file("d")]);
+        assert_eq!(inner.pending, ["c", "d", "a", "b"].map(file));
+        inner.push(file("d"));
+        assert_eq!(inner.pending.len(), 4);
     }
 
     /// Scrolled, tiled and mirrored layers repeat their picture, and the

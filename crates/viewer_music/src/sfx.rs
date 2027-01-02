@@ -5,6 +5,7 @@
 //! The effects that the appearance scripts start play them, through the
 //! effect sound queue.
 
+use crate::vorbis::VorbisDecoder;
 use bevy::audio::{ChannelCount, Decodable, Sample, SampleRate, Source};
 use bevy::prelude::*;
 
@@ -23,7 +24,7 @@ pub struct ScaledAudio {
 
 /// Sample-scaling wrapper around [`AudioSource`]'s Ogg/Vorbis decoder.
 pub struct ScaledDecoder {
-    inner: <AudioSource as Decodable>::Decoder,
+    inner: VorbisDecoder,
     gain: f32,
 }
 
@@ -58,10 +59,25 @@ impl Decodable for ScaledAudio {
 
     fn decoder(&self) -> Self::Decoder {
         ScaledDecoder {
-            inner: self.source.decoder(),
+            inner: VorbisDecoder::new(&self.source),
             gain: self.gain.clamp(0.0, 1.0),
         }
     }
+}
+
+/// Gives a sound its file, at the volume of its settings. [`ScaledAudio`]
+/// starts faster than the file by itself, so it plays the file when that is
+/// there already.
+pub fn play_file(
+    sound: &mut EntityCommands,
+    file: Handle<AudioSource>,
+    files: &Assets<AudioSource>,
+    scaled: &mut Assets<ScaledAudio>,
+) {
+    match files.get(&file).cloned() {
+        Some(source) => sound.insert(AudioPlayer(scaled.add(ScaledAudio { source, gain: 1.0 }))),
+        None => sound.insert(AudioPlayer(file)),
+    };
 }
 
 /// One sound an ability plays: one of these variants, picked at random.

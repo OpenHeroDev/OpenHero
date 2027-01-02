@@ -198,8 +198,8 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::area_prefetch::SpawnerWalkBuild,
         crate::area_prefetch::LookPrefetch,
         crate::area_prefetch::LookPrefetchBuild,
-        crate::area_prefetch::PendingLookPrefetch,
         crate::area_prefetch::AreaGeometryBuild,
+        crate::area_prefetch::WorkersAhead,
         openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,
         crate::occluder_walls::OccluderWalls,
@@ -228,6 +228,7 @@ pub fn unload_area(world: &mut World) -> usize {
     }
     world.insert_resource(crate::pop::SimPopArea::default());
     world.insert_resource(crate::area_stream::PendingPropMaterials::default());
+    world.insert_resource(crate::area_stream::view_ahead::ViewsAhead::default());
     world.insert_resource(viewer_fx::fx::FxBillboardBatchPool::default());
     // Resources every run keeps that the area filled: emptied, not taken.
     world.insert_resource(viewer::AreaStages(Vec::new()));

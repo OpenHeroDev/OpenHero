@@ -2,8 +2,11 @@
 
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
+use bevy::tasks::{Task, block_on};
 use play::CoverOrder;
 use play::repeat::Asked;
+use std::sync::Arc;
+use swtor_story::item_catalog::ItemCatalog;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer::wheel_places::WheelSlot;
@@ -176,7 +179,7 @@ pub fn read_input(
         // Played to its end it counts as spoken to (the "speak to" task);
         // left part way, it doesn't.
         let ended = t.walk.ended();
-        if closed || keys.just_pressed(KeyCode::Escape) || ended {
+        if closed || ended {
             g.close_talk(!ended);
         }
         return;
@@ -1067,9 +1070,35 @@ pub struct GatheringRuntime {
     pub area: String,
     pub rules_loaded: bool,
     pub rules: swtor_story::crafting::CraftingRules,
-    pub item_catalog: Option<swtor_story::item_catalog::ItemCatalog>,
+    /// The list of all items, once the player has gathered something.
+    items: Option<Arc<ItemCatalog>>,
+    /// The worker that reads it while the player gathers for the first time.
+    reading: Option<Task<Option<Arc<ItemCatalog>>>>,
     pub respawns: Vec<GatheringRespawn>,
     pub seed: u64,
+}
+
+impl GatheringRuntime {
+    /// Has a worker read the list of all items, unless it is there.
+    fn read_items(&mut self, install: &Arc<tor_vfs::Install>) {
+        if self.items.is_none() && self.reading.is_none() {
+            let install = install.clone();
+            self.reading = Some(
+                viewer::loaders::pool().spawn(async move { ItemCatalog::shared(&install).ok() }),
+            );
+        }
+    }
+
+    /// The list of all items. It waits for the worker if that is not done.
+    fn items(&mut self, install: Option<&Arc<tor_vfs::Install>>) -> Arc<ItemCatalog> {
+        if let Some(install) = install {
+            self.read_items(install);
+        }
+        if let Some(reading) = self.reading.take() {
+            self.items = block_on(reading);
+        }
+        self.items.clone().unwrap_or_default()
+    }
 }
 
 pub fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
@@ -1097,7 +1126,7 @@ pub fn harvest_gathering_node(
     skill: swtor_story::crafting::CrewSkill,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
-    items: &swtor_story::item_catalog::ItemCatalog,
+    items: &ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
     // The skill is written to disk at once, and nothing is saved during a
@@ -1582,14 +1611,18 @@ pub fn near_npc(g: &Game) -> Option<&Npc> {
 }
 
 fn near_npc_index(g: &Game) -> Option<usize> {
+    npc_within(g, talk_reach_squared(), g.picked_npc)
+}
+
+/// The nearest NPC to talk to or trade with in `reach`, a squared distance in
+/// centimetres. `first` goes first when it is in reach.
+fn npc_within(g: &Game, reach: i64, first: Option<usize>) -> Option<usize> {
     let me = g.world.unit(PLAYER)?;
-    let reach = talk_reach_squared();
     // The distance goes first, so the units are only looked through for an NPC
     // in reach.
     let there =
         |n: &Npc| apart_squared(n.stands_at(), me.position) <= reach && talks_or_trades(g, n);
-    // The one the player clicked goes first, when it is in reach.
-    if let Some(i) = g.picked_npc
+    if let Some(i) = first
         && g.npcs.get(i).is_some_and(there)
     {
         return Some(i);
@@ -1600,6 +1633,41 @@ fn near_npc_index(g: &Game) -> Option<usize> {
         .filter(|(_, n)| there(n))
         .min_by_key(|(_, n)| apart_squared(n.stands_at(), me.position))
         .map(|(i, _)| i)
+}
+
+/// How near to an NPC the player has to be, in centimetres, for a worker to
+/// read what the NPC says.
+const TALK_AHEAD_REACH: i64 = 1_200;
+
+/// Has a worker read the conversation of the NPC that the player walks up to
+/// or points at, so that the game does not stand still when the talk opens.
+/// It looks 4 times a second.
+pub fn read_talk_ahead(
+    game: Res<Game>,
+    mut ahead: ResMut<viewer_talk::TalkAhead>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    time: Res<Time<Real>>,
+    mut next: Local<f64>,
+) {
+    let now = time.elapsed_secs_f64();
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return;
+    };
+    if now < *next || game.talk.is_some() {
+        return;
+    }
+    *next = now + 0.25;
+    let pointed = match hovered() {
+        Some(Pick::Npc(i)) => Some(i),
+        _ => game.picked_npc,
+    };
+    let reach = TALK_AHEAD_REACH * TALK_AHEAD_REACH;
+    if let Some(npc) = npc_within(&game, reach, pointed).and_then(|i| game.npcs.get(i))
+        && let Some(conversation) = &npc.conversation
+    {
+        ahead.read(&game, conversation, &install.0, &catalog.0);
+    }
 }
 
 /// Whether `id` is a dead enemy with something left to take, as the pointer
@@ -1972,15 +2040,13 @@ pub fn click_target(
         let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
         !walk.collision.segment_blocked(point(origin), point(end))
     };
-    let mut best: Option<(f32, f32, Pick)> = None;
+    // Everything that the pointer is over, with how far along the ray it is.
+    let mut below: Vec<(f32, Pick)> = vec![];
     let mut offer_capsule = |a: Vec3, b: Vec3, radius: f32, pick: Pick| {
         if let Some((dist, along)) = ray_segment(a, b) {
             let hit_radius = radius.max(along * 0.025);
-            if dist <= hit_radius
-                && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-                && in_sight(along, &pick)
-            {
-                best = Some((dist, along, pick));
+            if dist <= hit_radius {
+                below.push((along, pick));
             }
         }
     };
@@ -2043,19 +2109,18 @@ pub fn click_target(
         {
             continue;
         }
-        let pick = Pick::Interactable(i);
-        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array())
-            && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-            && in_sight(along, &pick)
-        {
-            best = Some((0.0, along, pick));
+        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array()) {
+            below.push((along, Pick::Interactable(i)));
         }
     }
+    // The pointer is on the nearest one in sight. A look at a far one takes
+    // long, so the nearer ones are looked at first.
+    let best = nearest_in_sight(below, in_sight);
 
     // Update contextual mouseover cursor hover state every frame.
     let player_pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-    set_hovered(best.map(|(_, _, pick)| pick));
-    g.hover = best.map(|(_, _, pick)| match pick {
+    set_hovered(best);
+    g.hover = best.map(|pick| match pick {
         Pick::Unit(id) => {
             let pos = g
                 .world
@@ -2140,7 +2205,7 @@ pub fn click_target(
         return;
     }
 
-    match best.map(|(_, _, pick)| pick) {
+    match best {
         Some(Pick::Unit(id)) => {
             g.picked_npc = None;
             g.soft.current = Some(id);
@@ -2303,6 +2368,19 @@ pub enum Pick {
     Corpse(EntityId),
     Npc(usize),
     Interactable(usize),
+}
+
+/// The nearest of `below` that is in sight. Each one comes with its distance.
+/// Of two at the same distance, the first one counts.
+fn nearest_in_sight(
+    mut below: Vec<(f32, Pick)>,
+    in_sight: impl Fn(f32, &Pick) -> bool,
+) -> Option<Pick> {
+    below.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, pick) = below
+        .into_iter()
+        .find(|(along, pick)| in_sight(*along, pick))?;
+    Some(pick)
 }
 
 pub use openhero_state::QuestIndex;
@@ -2998,6 +3076,7 @@ pub fn interact(
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     flash_input: Option<Res<openhero_state::FlashInputState>>,
+    mut ahead: Option<ResMut<viewer_talk::TalkAhead>>,
 ) {
     // The holocom takes this in the frame it is set. Without a HUD nobody
     // does, and an old press must not answer a later call.
@@ -3183,12 +3262,13 @@ pub fn interact(
     // The conversation starts from the mission's step before the talk counts:
     // a "speak to" task ticks when it closes (`story::follow_conversations`),
     // or now when there is nothing to say.
-    viewer_talk::open_npc_conversation_with(
+    viewer_talk::open_npc_conversation_ahead(
         &mut game,
         &npc.name,
         npc.conversation.as_deref(),
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
+        ahead.as_deref_mut(),
     );
     if let Some(talk) = &mut game.talk {
         talk.npc_position = Some(npc.stands_at());
@@ -7290,6 +7370,15 @@ pub fn step(
                 toggle_door_at(g, &mut walk, n, door_colliders.as_deref());
             }
             g.used_object = Some(ch.target_id);
+        } else if let Some(install) = shared_install.as_deref()
+            && g.interactables.iter().any(|item| {
+                let ability = item.use_ability.as_ref().map(|(_, name)| name.as_str());
+                item.id == ch.target_id
+                    && swtor_story::placeables::gathering_skill_of(&item.record, ability).is_some()
+            })
+        {
+            // What the player finds comes from the list of all items.
+            gathering.read_items(&install.0);
         }
     }
     use_animation(
@@ -7369,16 +7458,7 @@ pub fn step(
             &record,
             use_ability.as_ref().map(|(_, a)| a.as_str()),
         ) {
-            if gathering.item_catalog.is_none()
-                && let Some(install) = shared_install.as_deref()
-            {
-                gathering.item_catalog =
-                    swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                        &install.0, "default",
-                    )
-                    .ok();
-            }
-            let item_catalog = gathering.item_catalog.take().unwrap_or_default();
+            let items = gathering.items(shared_install.as_deref().map(|s| &s.0));
             let settings_dir = ::input::settings_dir();
             let char_id = (openhero_state::hooks().current_toon)().map_or_else(
                 || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
@@ -7392,10 +7472,9 @@ pub fn step(
                 skill,
                 settings_dir.as_deref(),
                 &char_id,
-                &item_catalog,
+                &items,
                 Some(&mut commands),
             );
-            gathering.item_catalog = Some(item_catalog);
             tick_missions(
                 g,
                 &record,
@@ -10499,6 +10578,22 @@ mod respawn_tests {
     }
 
     #[test]
+    fn what_is_gathered_waits_for_the_worker_that_reads_the_items() {
+        let mut runtime = GatheringRuntime::default();
+        assert!(runtime.items(None).entries.is_empty());
+
+        let read = Arc::new(ItemCatalog::default());
+        let made = read.clone();
+        runtime.reading = Some(viewer::loaders::pool().spawn(async move {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Some(made)
+        }));
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
+        // It is kept for the next time.
+        assert!(Arc::ptr_eq(&runtime.items(None), &read));
+    }
+
+    #[test]
     fn gathering_harvest_grants_materials_increments_skill_and_respawns() {
         use swtor_story::crafting::{CraftingRules, CraftingState, CrewSkill};
         use swtor_story::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory, level_band};
@@ -12455,6 +12550,31 @@ mod interact_target_tests {
         }
         app.world_mut().run_system_once(interact).unwrap();
         app
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_nearest_one_in_sight() {
+        let near_and_hidden = [(4.0, false), (2.0, false)];
+        let in_sight = [(9.0, true), (7.0, true), (7.0, true), (30.0, true)];
+        let all = [&in_sight[..1], &near_and_hidden, &in_sight[1..]].concat();
+        let looks = std::cell::Cell::new(0);
+        let below = (0..all.len()).map(|i| (all[i].0, Pick::Npc(i))).collect();
+        let pick = nearest_in_sight(below, |along, pick| {
+            looks.set(looks.get() + 1);
+            let Pick::Npc(i) = *pick else {
+                panic!("{pick:?} was not there")
+            };
+            assert_eq!(along, all[i].0);
+            all[i].1
+        });
+        // The first one of the two at 7.
+        assert_eq!(pick, Some(Pick::Npc(3)));
+        // Nobody looked at the two that are farther away.
+        assert_eq!(looks.get(), 3);
+        assert_eq!(
+            nearest_in_sight(vec![(1.0, Pick::Npc(0))], |_, _| false),
+            None
+        );
     }
 
     #[test]

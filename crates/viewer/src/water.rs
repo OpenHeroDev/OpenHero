@@ -782,6 +782,10 @@ struct Globals { time: f32 }
 "#,
             ),
             (
+                "bevy_pbr::utils",
+                "fn one_at_a_time(own: u32) -> u32 { return own; }",
+            ),
+            (
                 "bevy_pbr::pbr_types",
                 r#"
 const STANDARD_MATERIAL_FLAGS_UNLIT_BIT: u32 = 1u;
@@ -808,6 +812,9 @@ struct FragmentOutput { @location(0) color: vec4<f32> }
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::pbr_types::PbrInput
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    return pbr_input_from_material_slot(in, is_front, 0u);
+}
+fn pbr_input_from_material_slot(in: VertexOutput, is_front: bool, slot: u32) -> PbrInput {
     var out: PbrInput;
     out.world_position = in.world_position;
     return out;
@@ -906,8 +913,6 @@ const SWTOR_LIGHT_FLAG_DO_SPECULAR: u32 = 2u;
 const SWTOR_LIGHT_TYPE_DIRECTIONAL: u32 = 1u;
 const SWTOR_LIGHT_TYPE_OMNI: u32 = 2u;
 const SWTOR_SURFACE_WATER: u32 = 128u;
-struct SwtorLightCell { cell_idx: i32, count: u32 }
-struct SwtorListedLightNear { reaches: bool, index: i32 }
 struct GpuSwtorLocalLight {
     pos_range: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -916,16 +921,15 @@ struct GpuSwtorLocalLight {
     flags_meta: vec4<u32>,
 }
 fn swtor_set_surface_room(ramp: SwtorTexture) {}
-fn swtor_light_cell(lights: SwtorTexture, p: vec3<f32>) -> SwtorLightCell {
-    return SwtorLightCell(-1, 0u);
+fn swtor_light_cell(lights: SwtorTexture, p: vec3<f32>, frag_coord: vec2<f32>) -> u32 {
+    return 0u;
 }
-fn swtor_light_cell_index(lights: SwtorTexture, cell: SwtorLightCell, slot: u32) -> u32 {
-    return slot;
-}
-fn swtor_listed_light_near(
+fn swtor_cell_count(lights: SwtorTexture, cell: u32) -> u32 { return 0u; }
+fn swtor_cell_light(lights: SwtorTexture, cell: u32, slot: u32) -> u32 { return slot; }
+fn swtor_listed_light_reaches(
     lights: SwtorTexture, index: u32, p: vec3<f32>, surface: u32,
-) -> SwtorListedLightNear { return SwtorListedLightNear(false, 0); }
-fn swtor_listed_light(lights: SwtorTexture, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
+) -> bool { return false; }
+fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
     var light: GpuSwtorLocalLight;
     return light;
 }

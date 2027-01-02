@@ -550,6 +550,54 @@ pub fn decode_named_maps_with_images(install: &Install, name: &str) -> DecodedPr
     }
 }
 
+/// [`decode_named_maps_with_images`] for many materials, on as many threads as
+/// the calling thread may use. Every thread has one library for all of its
+/// materials, so it reads a texture that they share only once.
+pub fn decode_named_materials(install: &Install, names: &[&str]) -> Vec<DecodedPropMaterial> {
+    /// A thread takes this many neighbours from the sorted list at a time. The
+    /// materials of one object have similar names and often share textures.
+    const TOGETHER: usize = 4;
+    let mut paths: Vec<String> = names
+        .iter()
+        .filter_map(|name| fmt_swtor::mat::install_path(swtor_world::areas::split_tint(name).0))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let groups: Vec<&[String]> = paths.chunks(TOGETHER).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let priority = tor_vfs::priority::Inherit::here();
+    let decode = || {
+        tor_vfs::priority::inherit(priority);
+        let mut library = swtor_world::materials::Library::with_budget(TEXEL_BUDGET);
+        library.set_prefer_gpu_textures(true);
+        while let Some(group) = groups.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            for path in *group {
+                library.capped_maps_dyed(
+                    install,
+                    path,
+                    PROP_MAX_SIDE,
+                    swtor_world::materials::Maps::All,
+                    None,
+                );
+            }
+        }
+        DecodedPropMaterial {
+            images: prebuild_prop_images(&library),
+            gpu_images: prebuild_prop_gpu_images(&library),
+            library,
+        }
+    };
+    std::thread::scope(|scope| {
+        let workers = tor_vfs::priority::workers().min(groups.len());
+        let threads: Vec<_> = (0..workers).map(|_| scope.spawn(decode)).collect();
+        threads
+            .into_iter()
+            .filter_map(|thread| thread.join().ok())
+            .collect()
+    })
+}
+
 /// The handles one run has made: each material and each image once, by the
 /// file and cap it came from.
 pub struct Library {
@@ -588,6 +636,8 @@ pub struct Library {
     /// textures. A caller that skips decoding because this library already
     /// holds a look's materials checks it, and decodes again after a release.
     releases: u64,
+    /// How many bytes of images this library has given to the renderer.
+    sent_bytes: usize,
 }
 
 impl Default for Library {
@@ -614,6 +664,7 @@ impl Default for Library {
             animated: Vec::new(),
             upscale_pairs: Vec::new(),
             releases: 0,
+            sent_bytes: 0,
         }
     }
 }
@@ -917,7 +968,6 @@ impl Library {
             }
         }
         self.releases += 1;
-        let image_bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len);
         ReleasedBuilt {
             bytes: textures.bytes + images.iter().map(image_bytes).sum::<usize>(),
             _textures: textures,
@@ -1227,57 +1277,57 @@ impl Library {
                     out.reflectance = (out.reflectance * resolved.reflection_spec).clamp(0.1, 1.0);
                 }
             }
-            if let Some(normal) = &resolved.normal {
+            let normal_key = (resolved.normal.as_ref().map(decoded_key))
+                .or_else(|| resolved.normal_gpu.as_ref().map(gpu_texture_key));
+            if let Some(normal_key) = normal_key {
                 // A scar's bumps are added to a face's own normal map.
                 let scar_path = face
                     .filter(|_| has_skin_choice && !is_hair && !is_eye)
                     .and_then(|face| face.scar.as_deref());
-                let n1 = match scar_path {
+                out.normal_map_texture = match scar_path {
                     Some(path) => {
-                        let key = (decoded_key(normal), path.to_ascii_lowercase());
+                        let key = (normal_key, path.to_ascii_lowercase());
                         match self.scarred.get(&key) {
-                            Some(cached) => cached.clone(),
+                            Some(cached) => Some(cached.clone()),
                             None if prepared.as_ref().is_some_and(|p| p.scarred.is_some()) => {
                                 let scarred = prepared.as_mut().and_then(|p| p.scarred.take()).unwrap();
                                 let handle = add_image(scarred, images, None);
                                 self.scarred.insert(key, handle.clone());
-                                handle
+                                Some(handle)
                             }
                             None => {
                                 let n_at = std::time::Instant::now();
-                                let handle = match self.inner.texture(install, path, max_side) {
-                                    Some(scar) => into_image_with_usages(
-                                        swtor_world::materials::scarred_normal(normal, &scar),
+                                let scar = self.inner.texture(install, path, max_side);
+                                let normal = scar
+                                    .is_some()
+                                    .then(|| self.inner.decoded_normal(install, &resolved))
+                                    .flatten();
+                                let handle = match scar.zip(normal) {
+                                    Some((scar, normal)) => Some(into_image_with_usages(
+                                        swtor_world::materials::scarred_normal(&normal, &scar),
                                         images,
                                         true,
                                         MipPolicy::Normal,
                                         None,
                                         RenderAssetUsages::RENDER_WORLD,
-                                    ),
-                                    None => self.image_with_policy(
-                                        normal,
-                                        images,
-                                        true,
-                                        MipPolicy::Normal,
-                                        None,
-                                    ),
+                                    )),
+                                    None => self.normal_image(&resolved, images),
                                 };
                                 if std::env::var_os("OPENHERO_LOOK_TIMING").is_some() {
                                     eprintln!(
-                                        "head timing: scar {}x{} {:.0} ms",
-                                        normal.width,
-                                        normal.height,
+                                        "head timing: scar {:.0} ms",
                                         n_at.elapsed().as_secs_f64() * 1000.0
                                     );
                                 }
-                                self.scarred.insert(key, handle.clone());
+                                if let Some(handle) = &handle {
+                                    self.scarred.insert(key, handle.clone());
+                                }
                                 handle
                             }
                         }
                     }
-                    None => self.image_with_policy(normal, images, true, MipPolicy::Normal, None),
+                    None => self.normal_image(&resolved, images),
                 };
-                out.normal_map_texture = Some(n1);
             }
             let emissive_color = material_emissive_color();
             if let Some(emissive_gpu) = &resolved.emissive_gpu {
@@ -2015,6 +2065,32 @@ impl Library {
         linear: bool,
         sampler: Option<SamplerSpec>,
     ) -> Handle<Image> {
+        self.gpu_image_aniso(tex, images, linear, sampler, 16)
+    }
+
+    /// The image of `made`'s own normal map, in the form `made` has it.
+    fn normal_image(
+        &mut self,
+        made: &swtor_world::materials::Resolved,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        let policy = MipPolicy::Normal;
+        if let Some(map) = &made.normal_gpu {
+            let aniso = policy.max_anisotropy();
+            return Some(self.gpu_image_aniso(map, images, true, None, aniso));
+        }
+        let map = made.normal.as_ref()?;
+        Some(self.image_with_policy(map, images, true, policy, None))
+    }
+
+    fn gpu_image_aniso(
+        &mut self,
+        tex: &Arc<fmt_swtor::dds::GpuTexture>,
+        images: &mut Assets<Image>,
+        linear: bool,
+        sampler: Option<SamplerSpec>,
+        max_aniso: u16,
+    ) -> Handle<Image> {
         let key = (gpu_texture_key(tex), linear);
         if let Some(cached) = self.gpu_images.get(&key) {
             return cached.clone();
@@ -2023,9 +2099,16 @@ impl Library {
             .prebuilt_gpu
             .remove(&key)
             .unwrap_or_else(|| crate::dds::compressed_image(tex, linear));
-        let made = add_image(built, images, sampler);
+        let max_aniso = crate::capped_anisotropy(max_aniso);
+        self.sent_bytes += image_bytes(&built);
+        let made = add_image_aniso(built, images, sampler, max_aniso);
         self.gpu_images.insert(key, made.clone());
         made
+    }
+
+    /// How many bytes of images this library has given to the renderer so far.
+    pub fn sent_bytes(&self) -> usize {
+        self.sent_bytes
     }
 
     /// Iterates all cached GPU-compressed image handles in this library.
@@ -2104,17 +2187,15 @@ impl Library {
         let max_aniso = crate::capped_anisotropy(policy.max_anisotropy());
         if let Some(mut built) = self.prebuilt.remove(&key) {
             built.asset_usage = usages;
+            self.sent_bytes += image_bytes(&built);
             let made = add_image_aniso(built, images, sampler, max_aniso);
             self.images.insert(key, made.clone());
             return made;
         }
         let at = std::time::Instant::now();
-        let made = add_image_aniso(
-            build_image_with_usages(decoded, linear, policy, usages),
-            images,
-            sampler,
-            max_aniso,
-        );
+        let built = build_image_with_usages(decoded, linear, policy, usages);
+        self.sent_bytes += image_bytes(&built);
+        let made = add_image_aniso(built, images, sampler, max_aniso);
         if std::env::var_os("OPENHERO_LOOK_TIMING").is_some() {
             eprintln!(
                 "image built here: {}x{} linear {linear}, {:.0} ms",
@@ -2198,6 +2279,13 @@ impl Library {
                 }
             }
         }
+    }
+
+    /// Takes the materials of one thread of [`decode_named_materials`], with
+    /// the images of their maps.
+    pub fn absorb_decoded(&mut self, made: DecodedPropMaterial) {
+        self.absorb_gpu_images(made.gpu_images);
+        self.absorb_with_images(vec![made.library], made.images);
     }
 
     /// Registers worker-prebuilt (or tail-sliced) GPU-compressed images so
@@ -2628,12 +2716,14 @@ pub fn prepare_skin(
             None => tinted,
         }
     });
-    let scarred = match (&resolved.normal, face.and_then(|f| f.scar.as_deref())) {
-        (Some(normal), Some(scar)) if !is_hair && !is_eye => inner
-            .texture(install, scar, max_side)
-            .map(|scar| swtor_world::materials::scarred_normal(normal, &scar)),
-        _ => None,
-    };
+    let scarred = face
+        .and_then(|f| f.scar.as_deref())
+        .filter(|_| !is_hair && !is_eye)
+        .and_then(|scar| {
+            let normal = inner.decoded_normal(install, &resolved)?;
+            let scar = inner.texture(install, scar, max_side)?;
+            Some(swtor_world::materials::scarred_normal(&normal, &scar))
+        });
     let gloss = dress
         .skin_palette
         .filter(|_| is_skin)
@@ -2651,15 +2741,15 @@ pub fn prepare_skin(
     let handed_over = for_gpu.filter(|made| needs_cpu_skin(made, &dress, base.is_some()));
     let images = handed_over.as_ref().map_or_else(Vec::new, |made| {
         let brought = swtor_world::materials::drawn_maps(made);
-        let mut maps = swtor_world::materials::drawn_maps(&resolved);
-        maps.retain(|(map, _)| {
+        let mut maps = maps_to_build(&resolved);
+        maps.retain(|(map, ..)| {
             !brought.iter().any(|(other, _)| Arc::ptr_eq(map, other))
                 && !resolved
                     .diffuse
                     .as_ref()
                     .is_some_and(|d| Arc::ptr_eq(map, d))
         });
-        prebuild_images(&maps)
+        prebuild_images_on(&maps, tor_vfs::priority::workers())
     });
     Some(PreparedSkin {
         resolved: handed_over.map(|_| Arc::clone(&resolved)),
@@ -2863,33 +2953,68 @@ fn into_image_with_usages(
     )
 }
 
-/// The images for `maps` (each with whether it holds numbers), by the key
-/// [`Library`] keeps images under: a worker's share of an NPC's texture work,
-/// so the main thread only adds them. The images are shared between as many
+/// The images for every decoded map `libraries` hold, by the key [`Library`]
+/// keeps images under. This is a worker's share of an NPC's texture work, so
+/// the main thread only adds them. The images are shared between as many
 /// threads as a loading job may use ([`tor_vfs::priority::workers`]). Maps of
-/// the same content get one image, and the images keep the order of the maps.
-pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Image)> {
-    prebuild_images_on(maps, tor_vfs::priority::workers())
+/// the same content get one image.
+pub fn prebuild_images<'l>(
+    libraries: impl IntoIterator<Item = &'l swtor_world::materials::Library>,
+) -> Vec<((usize, bool), Image)> {
+    let maps: Vec<_> = libraries
+        .into_iter()
+        .flat_map(|library| library.resolved_materials())
+        .flat_map(maps_to_build)
+        .collect();
+    prebuild_images_on(&maps, tor_vfs::priority::workers())
 }
 
-fn prebuild_images_on(
-    maps: &[(Arc<Decoded>, bool)],
-    workers: usize,
-) -> Vec<((usize, bool), Image)> {
+/// A decoded map, whether it holds numbers and not colour, and how its image
+/// is built.
+type MapToBuild = (Arc<Decoded>, bool, MipPolicy);
+
+/// Every decoded map `made` is drawn with, to be built ahead of time.
+///
+/// A normal map is compressed here, as it is when the main thread builds it.
+/// It then takes a quarter of the memory, and a quarter of the time on its way
+/// to the GPU. Every part of a person has a normal map. Most of the other maps
+/// of a part stay as compressed as they are in the game's files.
+///
+/// The other decoded maps are not compressed. A colour map that had to be
+/// decoded, such as one of hair with cut-out strands, would lose some of its
+/// colour if it were compressed again.
+fn maps_to_build(made: &Arc<swtor_world::materials::Resolved>) -> Vec<MapToBuild> {
+    let is_normal = |map: &Arc<Decoded>| {
+        made.normal
+            .as_ref()
+            .is_some_and(|normal| Arc::ptr_eq(normal, map))
+    };
+    swtor_world::materials::drawn_maps(made)
+        .into_iter()
+        .map(|(map, linear)| {
+            let policy = if is_normal(&map) {
+                MipPolicy::Normal
+            } else if linear {
+                MipPolicy::LinearData
+            } else {
+                MipPolicy::WorldColor
+            };
+            (map, linear, policy)
+        })
+        .collect()
+}
+
+/// [`prebuild_images`] for `maps` on `workers` threads. The images keep the
+/// order of the maps.
+fn prebuild_images_on(maps: &[MapToBuild], workers: usize) -> Vec<((usize, bool), Image)> {
     let mut seen = std::collections::HashSet::new();
-    let wanted: Vec<((usize, bool), &Arc<Decoded>)> = maps
+    let wanted: Vec<((usize, bool), &Arc<Decoded>, MipPolicy)> = maps
         .iter()
-        .map(|(map, linear)| ((decoded_key(map), *linear), map))
-        .filter(|(key, _)| seen.insert(*key))
+        .map(|(map, linear, policy)| ((decoded_key(map), *linear), map, *policy))
+        .filter(|(key, ..)| seen.insert(*key))
         .collect();
-    let build = |&(key, map): &((usize, bool), &Arc<Decoded>)| {
-        let linear = key.1;
-        let policy = if linear {
-            MipPolicy::LinearData
-        } else {
-            MipPolicy::WorldColor
-        };
-        let image = build_image_with_usages(map, linear, policy, RenderAssetUsages::RENDER_WORLD);
+    let build = |&(key, map, policy): &((usize, bool), &Arc<Decoded>, MipPolicy)| {
+        let image = build_image_with_usages(map, key.1, policy, RenderAssetUsages::RENDER_WORLD);
         (key, image)
     };
     let workers = workers.min(wanted.len());
@@ -2965,6 +3090,10 @@ pub(crate) fn gloss_image(decoded: &Decoded, images: &mut Assets<Image>) -> Hand
         None,
         crate::capped_anisotropy(policy.max_anisotropy()),
     )
+}
+
+fn image_bytes(image: &Image) -> usize {
+    image.data.as_ref().map_or(0, Vec::len)
 }
 
 fn add_image_aniso(
@@ -3706,28 +3835,31 @@ mod tests {
                 .collect();
             Arc::new(Decoded::new(side, side, pixels))
         };
-        let mut maps: Vec<(Arc<Decoded>, bool)> = (0..24u8)
-            .map(|i| (map(8 << (i % 4), i), i % 3 == 0))
+        let policies = [
+            (true, MipPolicy::Normal),
+            (false, MipPolicy::WorldColor),
+            (true, MipPolicy::LinearData),
+        ];
+        let mut maps: Vec<MapToBuild> = (0..24u8)
+            .map(|i| {
+                let (linear, policy) = policies[usize::from(i) % 3];
+                (map(8 << (i % 4), i), linear, policy)
+            })
             .collect();
         // The first map again, once under its own use and once under another,
         // and its content in an allocation of its own.
         let first = maps[0].clone();
         maps.push(first.clone());
-        maps.push((first.0, !first.1));
-        maps.push((map(8, 0), maps[0].1));
-        // What the single loop over the maps built before.
+        maps.push((first.0, !first.1, MipPolicy::WorldColor));
+        maps.push((map(8, 0), maps[0].1, maps[0].2));
+        // What a single loop over the maps builds.
         let mut old: Vec<((usize, bool), Image)> = Vec::new();
-        for (map, linear) in &maps {
-            let policy = if *linear {
-                MipPolicy::LinearData
-            } else {
-                MipPolicy::WorldColor
-            };
+        for (map, linear, policy) in &maps {
             let key = (decoded_key(map), *linear);
             if old.iter().all(|(known, _)| *known != key) {
                 old.push((
                     key,
-                    build_image_with_usages(map, *linear, policy, RenderAssetUsages::RENDER_WORLD),
+                    build_image_with_usages(map, *linear, *policy, RenderAssetUsages::RENDER_WORLD),
                 ));
             }
         }
@@ -3743,6 +3875,216 @@ mod tests {
             }
         }
         assert!(prebuild_images_on(&[], 4).is_empty());
+    }
+
+    /// A head's normal map goes to the GPU as its file has it. Only a scar
+    /// needs its pixels, and the worker that paints the scar decodes them.
+    #[test]
+    fn a_compressed_normal_map_is_only_decoded_for_a_scar() {
+        let mut files = character_files("SkinB", true);
+        let mat = files.0.get_mut("resources/art/t.mat").unwrap();
+        let text = String::from_utf8(mat.clone()).unwrap();
+        *mat = text
+            .replace(
+                "</Material>",
+                "<input><semantic>RotationMap1</semantic><type>texture</type>\
+                 <value>\\art\\c_n</value></input></Material>",
+            )
+            .into_bytes();
+        for name in ["c_n", "scar"] {
+            files
+                .0
+                .insert(format!("resources/art/{name}.dds"), red_dds(true));
+        }
+        let path = "resources/art/t.mat";
+        let mut worker = swtor_world::materials::Library::default();
+        worker.set_prefer_gpu_textures(true);
+        let made = worker.at(&files, path).expect("the material");
+        let map = made.normal_gpu.as_ref().expect("its normal map");
+        assert!(made.normal.is_none());
+        let built = prebuild_gpu_images([&worker]);
+        let key = (gpu_texture_key(map), true);
+        let (_, ahead) = built.iter().find(|(had, _)| *had == key).unwrap();
+        assert_eq!(ahead.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+
+        let mut images = Assets::<Image>::default();
+        let mut library = Library::default();
+        let drawn = library.normal_image(&made, &mut images).unwrap();
+        let drawn = images.get(&drawn).unwrap();
+        assert_eq!(drawn.data, ahead.data);
+        let ImageSampler::Descriptor(sampler) = &drawn.sampler else {
+            panic!("the map has a sampler of its own");
+        };
+        let most = crate::capped_anisotropy(MipPolicy::Normal.max_anisotropy());
+        assert_eq!(sampler.anisotropy_clamp, most);
+
+        let paint = |worker: &mut _, scar: Option<&str>| {
+            let face = FaceLayers {
+                complexion: Some("resources/art/c_d.dds".into()),
+                scar: scar.map(str::to_string),
+                ..Default::default()
+            };
+            let dress = Dress {
+                skin: Some([63, 106, 109]),
+                face: Some(&face),
+                ..PLAIN_DRESS
+            };
+            prepare_skin(worker, &files, path, dress).expect("a painted skin")
+        };
+        assert!(paint(&mut worker, None).scarred.is_none());
+        let scarred = paint(&mut worker, Some("resources/art/scar.dds")).scarred;
+        let plain = worker.decoded_normal(&files, &made).unwrap();
+        let scar = worker.texture(&files, "resources/art/scar.dds", HEAD_MAX_SIDE);
+        let expected = build_image_with_policy(
+            &swtor_world::materials::scarred_normal(&plain, &scar.unwrap()),
+            true,
+            MipPolicy::Normal,
+        );
+        assert_eq!(scarred.expect("its scarred normal map").data, expected.data);
+    }
+
+    #[test]
+    fn a_normal_map_built_ahead_is_the_one_the_main_thread_builds() {
+        for derived in ["Garment", "HairC", "SkinB", "Eye", "Creature"] {
+            let mut files = character_files(derived, true);
+            let mat = files.0.get_mut("resources/art/t.mat").unwrap();
+            let text = String::from_utf8(mat.clone()).unwrap();
+            *mat = text
+                .replace(
+                    "</Material>",
+                    "<input><semantic>RotationMap1</semantic><type>texture</type>\
+                     <value>\\art\\c_n</value></input></Material>",
+                )
+                .into_bytes();
+            // A compressed map would stay as it is, so this one is not.
+            files
+                .0
+                .insert("resources/art/c_n.dds".to_string(), red_dds(false));
+            let mut worker = swtor_world::materials::Library::default();
+            worker.set_prefer_gpu_textures(true);
+            let made = worker.named(&files, r"\art\t").expect("the material");
+            let normal = made.normal.as_ref().expect(derived);
+            let built = prebuild_images([&worker]);
+            // Every map that the material is drawn with is built ahead.
+            for (map, linear) in swtor_world::materials::drawn_maps(&made) {
+                let key = (decoded_key(&map), linear);
+                assert!(built.iter().any(|(had, _)| *had == key), "{derived}");
+            }
+
+            let mut images = Assets::<Image>::default();
+            let mut picture = |library: &mut Library| {
+                let image =
+                    library.image_with_policy(normal, &mut images, true, MipPolicy::Normal, None);
+                images.get(&image).unwrap().clone()
+            };
+            let on_main = picture(&mut Library::default());
+            let mut library = Library::default();
+            library.absorb_with_images(vec![worker], built);
+            let ahead = picture(&mut library);
+            assert_eq!(library.sent_bytes(), image_bytes(&ahead));
+            picture(&mut library);
+            assert_eq!(library.sent_bytes(), image_bytes(&ahead), "it is sent once");
+            assert_eq!(
+                ahead.texture_descriptor.format,
+                TextureFormat::Bc5RgUnorm,
+                "{derived}"
+            );
+            assert_eq!(ahead.texture_descriptor, on_main.texture_descriptor);
+            assert_eq!(ahead.data, on_main.data, "{derived}");
+        }
+    }
+
+    /// An install with `count` prop materials that share two normal maps.
+    fn install_with_props(count: usize) -> (std::path::PathBuf, Install) {
+        let mut files = Vec::new();
+        for n in 0..count {
+            let input = |name: &str, value: &str| {
+                format!(
+                    "<input><semantic>{name}</semantic><type>texture</type>\
+                     <value>\\art\\{value}</value></input>"
+                )
+            };
+            let mat = [
+                format!("<Material><Name>m{n}</Name><Derived>Uber</Derived>"),
+                format!("<AlphaMode>{}</AlphaMode>", ["None", "Test"][n % 2]),
+                input("DiffuseMap", &format!("m{n}_d")),
+                input("RotationMap1", ["shared_n", "other_n"][n % 2]),
+                "</Material>".to_string(),
+            ];
+            files.push((format!("m{n}.mat"), mat.concat().into_bytes()));
+            // A part of them is not compressed. Each has a colour of its own.
+            let compressed = n % 3 != 0;
+            let mut picture = red_dds(compressed);
+            let colour = 128 + if compressed { 8 } else { 0 };
+            picture[colour..colour + 2].copy_from_slice(&(n as u16).to_le_bytes());
+            files.push((format!("m{n}_d.dds"), picture));
+        }
+        files.push(("shared_n.dds".to_string(), red_dds(true)));
+        files.push(("other_n.dds".to_string(), red_dds(false)));
+        let root = std::env::temp_dir().join(format!("openhero-props-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let hash = |name: &str| tor_vfs::hash::file_hash(&format!("/resources/art/{name}"));
+        let entries: Vec<(u64, &[u8], bool)> = files
+            .iter()
+            .map(|(name, bytes)| (hash(name), bytes.as_slice(), false))
+            .collect();
+        let archive = root.join("Assets/swtor_main_art_1.tor");
+        std::fs::write(archive, tor_vfs::myp::build(&entries)).unwrap();
+        let install = Install::open(&root).unwrap();
+        install.set_override_dir(None);
+        (root, install)
+    }
+
+    /// The materials of a loading screen's objects are the same, whether many
+    /// threads read them or the main thread does.
+    #[test]
+    fn materials_read_on_several_threads_are_the_ones_read_in_a_row() {
+        // More than all threads take in one go.
+        const PROPS: usize = 300;
+        let (root, install) = install_with_props(PROPS);
+        let mut names: Vec<String> = (1..PROPS).map(|n| format!(r"\art\m{n}")).collect();
+        let tint = Some([1.0, 0.5, 0.25, 1.0]);
+        names.push(swtor_world::areas::tinted_material(r"\art\m0", tint));
+        names.push(r"\art\m4".to_string());
+        names.push(r"\art\missing".to_string());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+
+        let build = |library: &mut Library| {
+            let mut materials = Assets::<StandardMaterial>::default();
+            let mut images = Assets::<Image>::default();
+            let mut looks = Vec::new();
+            for name in &names {
+                let made = library.named(&install, name, &mut materials, &mut images);
+                let made = made.and_then(|made| materials.get(&made));
+                looks.push(made.map(|made| {
+                    let textures = [&made.base_color_texture, &made.normal_map_texture];
+                    let pictures = textures.map(|texture| {
+                        let image = images.get(texture.as_ref().expect("a texture")).unwrap();
+                        (image.data.clone(), image.texture_descriptor.format)
+                    });
+                    (pictures, made.base_color, made.alpha_mode)
+                }));
+            }
+            (looks, materials.len(), images.len())
+        };
+        let in_a_row = build(&mut Library::default());
+        let found = in_a_row.0.iter().flatten().count();
+        assert_eq!(found, PROPS + 1, "one is there twice and one is missing");
+        assert_ne!(in_a_row.0[0], in_a_row.0[2]);
+        assert_eq!(in_a_row.2, PROPS + 2, "two maps are shared");
+
+        let mut library = Library::default();
+        for made in decode_named_materials(&install, &names) {
+            library.absorb_decoded(made);
+        }
+        let ahead = |library: &Library| library.prebuilt.len() + library.prebuilt_gpu.len();
+        assert_eq!(ahead(&library), PROPS + 2, "every image is made");
+        let read = library.textures_read();
+        assert_eq!(build(&mut library), in_a_row);
+        assert_eq!(library.textures_read(), read, "nothing is read again");
+        assert_eq!(ahead(&library), 0, "every image is used");
+        assert!(decode_named_materials(&install, &[]).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

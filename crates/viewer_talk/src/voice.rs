@@ -7,6 +7,7 @@ use bevy::audio::{AudioSource, ChannelCount, Decodable, Sample, SampleRate, Sour
 use bevy::prelude::*;
 use swtor_story::voice_effects::{self, Processor, Settings, Speaker, VoiceEffects};
 use swtor_world::catalog::PrototypeCatalog;
+use viewer_music::vorbis::VorbisDecoder;
 
 /// A voice that is played with an effect. A clean voice is a plain
 /// [`AudioSource`].
@@ -21,7 +22,7 @@ pub struct VoiceAudio {
 /// Decodes a [`VoiceAudio`]. The effects run on each sample as it is played,
 /// so the line keeps its length and stays in step with the face.
 pub struct VoiceDecoder {
-    inner: <AudioSource as Decodable>::Decoder,
+    inner: VorbisDecoder,
     processor: Processor,
     gain: f32,
 }
@@ -57,7 +58,7 @@ impl Decodable for VoiceAudio {
     type Decoder = VoiceDecoder;
 
     fn decoder(&self) -> Self::Decoder {
-        let inner = self.source.decoder();
+        let inner = VorbisDecoder::new(&self.source);
         let processor = Processor::new(
             &self.effect,
             inner.channels().get(),

@@ -392,21 +392,23 @@ pub struct NullExternalInterfaceProvider;
 #[derive(Collect, Clone)]
 #[collect(no_drop)]
 struct RttBitmapEntry<'gc> {
-    bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
+    /// The movie keeps the bitmap, and this list only finds it.
+    bitmap: crate::bitmap::bitmap_data::BitmapDataWeak<'gc>,
     owner: Option<crate::display_object::DisplayObject<'gc>>,
 }
 
 impl<'gc> RttBitmapEntry<'gc> {
-    fn is_alive(&self) -> bool {
-        if self.bitmap.disposed() {
-            return false;
-        }
+    /// The bitmap, if the movie still has it.
+    fn live_bitmap(
+        &self,
+        mc: &gc_arena::Mutation<'gc>,
+    ) -> Option<crate::bitmap::bitmap_data::BitmapData<'gc>> {
         if let Some(owner) = self.owner {
             if owner.avm1_removed() || owner.parent().is_none() {
-                return false;
+                return None;
             }
         }
-        true
+        self.bitmap.upgrade(mc).filter(|bitmap| !bitmap.disposed())
     }
 }
 
@@ -472,19 +474,21 @@ impl<'gc> ExternalInterface<'gc> {
 
     pub fn register_rtt_bitmap(
         &mut self,
+        mc: &gc_arena::Mutation<'gc>,
         base_address: String,
         bitmap: crate::bitmap::bitmap_data::BitmapData<'gc>,
         owner: Option<crate::display_object::DisplayObject<'gc>>,
     ) {
         let entry = self.rtt_bitmaps.entry(base_address).or_default();
-        entry.retain(|e| e.is_alive());
+        entry.retain(|e| e.live_bitmap(mc).is_some());
+        let bitmap = bitmap.downgrade();
         entry.push(RttBitmapEntry { bitmap, owner });
     }
 
     /// Prune disposed or unloaded-owner `img://rtt_*` bitmap entries (FA-18).
-    pub fn prune_rtt_bitmaps(&mut self) {
+    pub fn prune_rtt_bitmaps(&mut self, mc: &gc_arena::Mutation<'gc>) {
         self.rtt_bitmaps.retain(|_, list| {
-            list.retain(|e| e.is_alive());
+            list.retain(|e| e.live_bitmap(mc).is_some());
             !list.is_empty()
         });
     }
@@ -515,10 +519,12 @@ impl<'gc> ExternalInterface<'gc> {
                 if let Some(owner) = e.owner
                     && is_descendant_or_self(owner, root_clip)
                 {
-                    e.bitmap.dispose(mc);
+                    if let Some(bitmap) = e.bitmap.upgrade(mc) {
+                        bitmap.dispose(mc);
+                    }
                     return false;
                 }
-                e.is_alive()
+                e.live_bitmap(mc).is_some()
             });
             !list.is_empty()
         });
@@ -578,13 +584,17 @@ impl<'gc> ExternalInterface<'gc> {
     /// host that writes their textures on the GPU itself.
     pub fn rtt_bitmap_list(
         &mut self,
+        mc: &gc_arena::Mutation<'gc>,
         base_address: &str,
     ) -> Vec<crate::bitmap::bitmap_data::BitmapData<'gc>> {
         let Some(list) = self.rtt_bitmaps.get_mut(&Self::rtt_key(base_address)) else {
             return Vec::new();
         };
-        list.retain(|e| e.is_alive());
-        list.iter().map(|e| e.bitmap).collect()
+        let bitmaps: Vec<_> = list.iter().filter_map(|e| e.live_bitmap(mc)).collect();
+        if bitmaps.len() < list.len() {
+            list.retain(|e| e.live_bitmap(mc).is_some());
+        }
+        bitmaps
     }
 
     pub fn update_rtt_bitmap(
@@ -595,16 +605,11 @@ impl<'gc> ExternalInterface<'gc> {
         height: u32,
         rgba: &[u8],
     ) -> bool {
-        let key = Self::rtt_key(base_address);
-        let Some(list) = self.rtt_bitmaps.get_mut(&key) else {
-            return false;
-        };
-        list.retain(|e| e.is_alive());
-        if list.is_empty() {
+        let bitmaps = self.rtt_bitmap_list(mc, base_address);
+        if bitmaps.is_empty() {
             return false;
         }
-        for entry in list.iter() {
-            let bmp = entry.bitmap;
+        for bmp in bitmaps {
             let dst_w = bmp.width();
             let dst_h = bmp.height();
             if dst_w == width && dst_h == height {
@@ -2382,6 +2387,23 @@ fn panel_window_on_close<'gc>(
     Ok(Avm1Value::Undefined)
 }
 
+/// `value` as a script of the movie would have it in a variable. A clip that a
+/// script has in a variable still goes when its window closes. A clip that is
+/// set here as it is would stay in memory, and the whole window with it.
+/// (OpenHero patch.)
+fn script_variable<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    value: Avm1Value<'gc>,
+) -> Avm1Value<'gc> {
+    match value {
+        Avm1Value::Object(clip) => {
+            crate::avm1::MovieClipReference::try_from_stage_object(activation, clip)
+                .map_or(value, Avm1Value::MovieClip)
+        }
+        _ => value,
+    }
+}
+
 /// Reveal any loaded `PanelWindow` (`CharacterSheet`, `Inventory`, `LogWindow`,
 /// `AbilitiesWindow`) whose `windowContainer.window` stayed at `alpha == 0`
 /// waiting for `onWindowConfigForm`.
@@ -2498,6 +2520,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             && let Ok(pg_val) = c.get(pg_key, &mut activation)
             && pg_val.as_object(&mut activation).is_some()
         {
+            let pg_val = script_variable(&mut activation, pg_val);
             let _ = win.set(pg_key, pg_val, &mut activation);
         }
         if !matches!(
@@ -2506,6 +2529,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
         ) && let Ok(btn_val) = c.get(btn_close_key, &mut activation)
             && let Some(btn_obj) = btn_val.as_object(&mut activation)
         {
+            let btn_val = script_variable(&mut activation, btn_val);
             let _ = win.set(btn_close_key, btn_val, &mut activation);
             let _ = btn_obj.call_method(
                 add_ev_key,
@@ -2524,6 +2548,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
             && let Ok(hit_val) = c.get(hit_key, &mut activation)
             && hit_val.as_object(&mut activation).is_some()
         {
+            let hit_val = script_variable(&mut activation, hit_val);
             let _ = win.set(hit_key, hit_val, &mut activation);
         }
     }
@@ -2625,6 +2650,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                     && let Ok(hit_val) = c.get(hit_key, &mut activation)
                     && hit_val.as_object(&mut activation).is_some()
                 {
+                    let hit_val = script_variable(&mut activation, hit_val);
                     let _ = w.set(drag_area_key, hit_val, &mut activation);
                     let _ = w.call_method(
                         update_drag_key,
@@ -2803,6 +2829,7 @@ pub fn reveal_loaded_panel_windows(context: &mut UpdateContext<'_>) -> usize {
                         && let Ok(pg_val) = c.get(pg_key, &mut activation)
                         && pg_val.as_object(&mut activation).is_some()
                     {
+                        let pg_val = script_variable(&mut activation, pg_val);
                         let _ = win.set(pg_key, pg_val, &mut activation);
                     }
                     let _ = w.set(win_flag_key, Avm1Value::Bool(true), &mut activation);
@@ -4167,6 +4194,7 @@ pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str)
     if let Ok(hit_val) = content.get(hit_key, &mut activation)
         && hit_val.as_object(&mut activation).is_some()
     {
+        let hit_val = script_variable(&mut activation, hit_val);
         let _ = w.set(drag_area_key, hit_val, &mut activation);
         let _ = w.call_method(
             update_drag_key,
@@ -4178,6 +4206,7 @@ pub fn register_panel_window(context: &mut UpdateContext<'_>, window_path: &str)
     if let Ok(btn_val) = content.get(btn_close_key, &mut activation)
         && let Some(btn_obj) = btn_val.as_object(&mut activation)
     {
+        let btn_val = script_variable(&mut activation, btn_val);
         let _ = win.set(btn_close_key, btn_val, &mut activation);
         let _ = btn_obj.call_method(
             add_ev_key,

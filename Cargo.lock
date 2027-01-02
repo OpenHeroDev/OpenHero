@@ -7248,6 +7248,8 @@ name = "viewer_music"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "lewton",
+ "ogg",
  "play",
  "swtor_combat_data",
  "swtor_world",

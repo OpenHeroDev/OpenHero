@@ -19,12 +19,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use bevy::audio::{AudioPlayer, AudioSink, AudioSource, PlaybackSettings, Volume};
+use bevy::audio::{AudioSink, AudioSource, PlaybackSettings, Volume};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use swtor_world::sfx::{EventLayer, Gap, Repeat, SoundBanks, SoundRef, StopTarget};
 use viewer::tune::Tunable;
-use viewer_music::sfx::SfxBanks;
+use viewer_music::sfx::{ScaledAudio, SfxBanks};
 
 /// How long a request waits for the banks before it is dropped. This is our
 /// choice.
@@ -188,7 +188,7 @@ impl UiSounds {
 /// Starts reading the sound banks on a worker.
 pub(crate) fn start_ui_banks(mut commands: Commands, shared: Option<Res<viewer::SharedInstall>>) {
     let install = crate::armory::open_or_shared_install(&mut commands, shared.as_deref());
-    let task = AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let install = install.ok_or_else(|| "no game install found".to_string())?;
         SoundBanks::load_from_install(install)
     });
@@ -271,6 +271,8 @@ fn logging() -> bool {
 /// Spawns one play of a layer's variant.
 fn spawn_sound(
     commands: &mut Commands,
+    files: &Assets<AudioSource>,
+    scaled: &mut Assets<ScaledAudio>,
     handle: Handle<AudioSource>,
     path: &[u32],
     volume: f32,
@@ -288,9 +290,9 @@ fn spawn_sound(
         UiVoice {
             path: path.to_vec(),
         },
-        AudioPlayer(handle),
         settings.with_volume(Volume::Linear(start)),
     ));
+    viewer_music::sfx::play_file(&mut e, handle, files, scaled);
     if fade_in > 0.02 {
         e.insert(UiFade {
             elapsed: 0.0,
@@ -306,7 +308,14 @@ fn spawn_sound(
 /// Starts each layer of an event: at once when it plays once without a
 /// delay, or through a driver otherwise. Returns how many sounds started
 /// now.
-fn play_layers(commands: &mut Commands, layers: &[CachedLayer], volume: f32, now: f64) -> usize {
+fn play_layers(
+    commands: &mut Commands,
+    files: &Assets<AudioSource>,
+    scaled: &mut Assets<ScaledAudio>,
+    layers: &[CachedLayer],
+    volume: f32,
+    now: f64,
+) -> usize {
     let mut started = 0;
     for layer in layers {
         if layer.choices.is_empty() {
@@ -318,6 +327,8 @@ fn play_layers(commands: &mut Commands, layers: &[CachedLayer], volume: f32, now
             let pick = viewer_music::sfx::fastrand_index(layer.choices.len());
             spawn_sound(
                 commands,
+                files,
+                scaled,
                 layer.choices[pick].clone(),
                 &layer.path,
                 volume,
@@ -371,6 +382,7 @@ fn start_decode(
                 choices
                     .into_iter()
                     .filter_map(|s| banks.ogg(&install, s).ok())
+                    .map(viewer_music::vorbis::with_tables_read)
                     .collect::<Decoded>()
             })
             .collect::<Vec<Decoded>>()
@@ -418,6 +430,7 @@ pub(crate) fn play_ui_sounds(
     banks: Option<Res<SfxBanks>>,
     install: Option<Res<viewer::SharedInstall>>,
     mut audio: ResMut<Assets<AudioSource>>,
+    mut scaled: ResMut<Assets<ScaledAudio>>,
     playing: Query<(), With<UiSound>>,
     voices: Query<(Entity, &UiVoice, Has<UiLayerDriver>, Option<&AudioSink>)>,
     loading: Query<(), With<crate::LoadingScreen>>,
@@ -432,6 +445,7 @@ pub(crate) fn play_ui_sounds(
     finish_decodes(
         &mut sounds,
         &mut audio,
+        &mut scaled,
         &mut commands,
         volume,
         now,
@@ -478,7 +492,7 @@ pub(crate) fn play_ui_sounds(
             }
             let layers = layers.clone();
             sounds.touch_event(&key);
-            count += play_layers(&mut commands, &layers, volume, app_now);
+            count += play_layers(&mut commands, &audio, &mut scaled, &layers, volume, app_now);
             sounds.last_played.insert(key, now);
             continue;
         }
@@ -501,6 +515,7 @@ pub(crate) fn play_ui_sounds(
 fn finish_decodes(
     sounds: &mut UiSounds,
     audio: &mut Assets<AudioSource>,
+    scaled: &mut Assets<ScaledAudio>,
     commands: &mut Commands,
     volume: f32,
     now: Instant,
@@ -547,7 +562,7 @@ fn finish_decodes(
             && !throttled(sounds.last_played.get(&key).copied(), now)
             && *count < MOST_UI_SOUNDS
         {
-            *count += play_layers(commands, &layers, volume, app_now);
+            *count += play_layers(commands, audio, scaled, &layers, volume, app_now);
             sounds.last_played.insert(key.clone(), now);
         }
         sounds.insert_event(key, layers);
@@ -559,6 +574,8 @@ fn finish_decodes(
 pub(crate) fn drive_ui_layers(
     mut commands: Commands,
     time: Res<Time>,
+    files: Res<Assets<AudioSource>>,
+    mut scaled: ResMut<Assets<ScaledAudio>>,
     mut drivers: Query<(Entity, &UiVoice, &mut UiLayerDriver)>,
     alive: Query<(), With<UiSound>>,
 ) {
@@ -605,6 +622,8 @@ pub(crate) fn drive_ui_layers(
         let pick = viewer_music::sfx::fastrand_index(d.choices.len());
         let sound = spawn_sound(
             &mut commands,
+            &files,
+            &mut scaled,
             d.choices[pick].clone(),
             &voice.path,
             d.volume,

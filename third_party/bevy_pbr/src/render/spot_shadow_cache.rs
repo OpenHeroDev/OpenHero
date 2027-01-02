@@ -12,7 +12,8 @@ use std::{
 };
 
 use bevy_camera::visibility::ViewVisibility;
-use bevy_ecs::{entity::EntityHashSet, prelude::*, system::SystemParam};
+use bevy_core_pipeline::schedule::RootNonCameraView;
+use bevy_ecs::{entity::EntityHashSet, prelude::*, schedule::ScheduleLabel, system::SystemParam};
 use bevy_light::SpotLight;
 use bevy_material::descriptor::CachedRenderPipelineId;
 use bevy_mesh::Mesh3d;
@@ -165,6 +166,11 @@ impl<K: Copy + PartialEq> KeptMaps<K> {
     }
 }
 
+/// What the view of a lamp runs in a frame that keeps its shadow map. It has no systems.
+/// `Core3d` would sort every mesh for the view and build its draw commands for nothing.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeptSpotShadow;
+
 /// The casters of one light, as they were when they were last looked at.
 struct KnownCasters {
     revision: u64,
@@ -257,6 +263,7 @@ pub fn choose_spot_shadow_maps_to_draw(
     mut cache: ResMut<SpotShadowCache>,
     revisions: Res<RenderSpotShadowRevisions>,
     views: Query<(Entity, &LightEntity, &ExtractedView, &SpotShadowSlot)>,
+    mut roots: Query<&mut RootNonCameraView>,
     casters: CasterParams,
     dirty: Res<DirtySpecializations>,
     (preprocess_pipelines, preprocessing_support): (
@@ -336,6 +343,12 @@ pub fn choose_spot_shadow_maps_to_draw(
         let entities: Vec<Entity> = maps.iter().map(|(_, entity, _)| *entity).collect();
         if cache.maps.keeps(layer, maps) {
             cache.keep.extend(entities);
+        }
+    }
+    // `prepare_lights` gives every view its usual schedule again in the next frame.
+    for view in &cache.keep {
+        if let Ok(mut root) = roots.get_mut(*view) {
+            root.0 = KeptSpotShadow.intern();
         }
     }
     if let Some(counts) = counts {

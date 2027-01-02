@@ -13,8 +13,9 @@
     mesh_view_types,
     pbr_functions,
     pbr_functions::alpha_discard,
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_from_material_slot,
     shadows,
+    utils::one_at_a_time,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -30,13 +31,14 @@
 }
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_CHARACTER,
+    swtor_cell_count,
+    swtor_cell_light,
     swtor_light_cell,
-    swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_near,
-    swtor_read_lighting,
+    swtor_listed_light_reaches,
+    swtor_read_bloom_params,
+    swtor_set_character_room,
     SWTOR_MIN_RETURN_COLOR,
-    SwtorLightingUniform,
     swtor_fetch_directional_shadow_ex,
     swtor_sample_cloud_shadow,
     swtor_linear_to_srgb,
@@ -63,11 +65,6 @@ struct EyeMaterialUniform {
     _pad1: u32,
     reflection_params: vec4<f32>,
 }
-
-#ifndef PREPASS_PIPELINE
-/// The room's lighting, read once for the pixel.
-var<private> swtor_lighting: SwtorLightingUniform;
-#endif
 
 #ifdef BINDLESS
 // Every material of a batch shares these; a mesh's slot picks its own row of
@@ -123,8 +120,7 @@ var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
 
 /// Picks the material of the mesh being drawn.
-fn bind_material(instance_index: u32) {
-    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+fn bind_material(slot: u32) {
     let bound = bound_indices[slot];
     eye_ext = bound_materials[bound.material];
     ramp_texture = bound.ramp_texture;
@@ -174,7 +170,7 @@ var swtor_falloff_ramp_texture: texture_2d<f32>;
 #endif
 
 /// A material with a bind group of its own has nothing to pick.
-fn bind_material(instance_index: u32) {}
+fn bind_material(slot: u32) {}
 #endif
 
 fn cotangent_frame(N: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
@@ -197,14 +193,29 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    bind_material(vertex_output.instance_index);
-#ifndef PREPASS_PIPELINE
-    swtor_lighting = swtor_read_lighting(swtor_lighting_texels);
+    var out: FragmentOutput;
+#ifdef BINDLESS
+    // One material at a time (see `one_at_a_time`).
+    let own = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            out = shade(vertex_output, is_front, slot);
+            break;
+        }
+    }
+#else
+    out = shade(vertex_output, is_front, 0u);
 #endif
+    return out;
+}
+
+fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutput {
+    bind_material(slot);
     let in = vertex_output;
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
 
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    var pbr_input = pbr_input_from_material_slot(in, is_front, slot);
     // The diffuse's own alpha weighs the environment reflection. The alpha
     // test overwrites it on an opaque surface.
     let refl_mask = pbr_input.material.base_color.a;
@@ -229,7 +240,7 @@ fn fragment(
                 pbr_input.material.base_color.a,
                 0.0,
                 0.0,
-                swtor_lighting,
+                swtor_lighting_texels,
                 vec2<f32>(1.0, 0.0),
                 1.0,
             ),
@@ -273,7 +284,7 @@ fn fragment(
     // The game's `Eye` shader has no ambient-occlusion variant.
     let ao = 1.0;
 
-    let room_params = swtor_read_room_params(swtor_lighting);
+    let room_params = swtor_read_room_params(swtor_lighting_texels);
     let view_z = dot(vec4<f32>(
         view_bindings::view.view_from_world[0].z,
         view_bindings::view.view_from_world[1].z,
@@ -291,7 +302,7 @@ fn fragment(
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
         let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let resolved = swtor_resolve_character_light(swtor_lighting, normalize((*key).direction_to_light), global_shadows);
+        let resolved = swtor_resolve_character_light(swtor_lighting_texels, normalize((*key).direction_to_light), global_shadows);
         L = resolved.xyz;
         let ndotl_inv_raw = dot(N_inv, L);
         let ndotl_inv_pre = mix(ndotl_inv_raw, ndotl_inv_raw * 0.5 + 0.5, 0.35);
@@ -301,11 +312,11 @@ fn fragment(
         {
             shadow_vis = swtor_fetch_directional_shadow_ex(
                 key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy,
-                swtor_lighting, disable_self, shadow_id,
+                swtor_lighting_texels, disable_self, shadow_id,
             );
         }
         if room_params.w > 0.5 {
-            key_col = swtor_read_diffuse_tint(swtor_lighting) * max(room_params.z, 0.25);
+            key_col = swtor_read_diffuse_tint(swtor_lighting_texels) * max(room_params.z, 0.25);
         } else {
             key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
         }
@@ -319,7 +330,7 @@ fn fragment(
     let ndotl_inv = mix(ndotl_inv_raw, ndotl_inv_raw * 0.5 + 0.5, 0.35);
     let term = clamp((ndotl_inv + 0.1) * 6.0, 0.0, 1.0);
     let cloud_shadow = swtor_sample_cloud_shadow(
-        swtor_lighting, pbr_input.world_position.xyz,
+        swtor_lighting_texels, pbr_input.world_position.xyz,
         swtor_cloud_texture, swtor_cloud_sampler, swtor_cloud_mask_texture,
     );
     let shadow_term = shadow_vis * term * cloud_shadow * ao;
@@ -327,7 +338,7 @@ fn fragment(
     let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl_inv, shadow_term);
     let base_light = ramp_col * key_col;
     // `Eye` omits `cssKeyLight` and includes `cssAmbient` in both diffuse and specular light.
-    let css = swtor_eval_css_lighting(swtor_lighting, N_fwd, false);
+    let css = swtor_eval_css_lighting(swtor_lighting_texels, N_fwd, false);
     let eff_eye_light = base_light * css.base_weight + css.amb_rgb * ao;
 
     // +0.3 diffuse lift and +0.2 specular lift.
@@ -370,19 +381,28 @@ fn fragment(
     var lit_srgb = env_diffuse * diff_light
         + spec_light * (iris_spec + vec3<f32>(cornea_glint))
         + env_sample.rgb;
-    let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
-    for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
-        let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-        let near = swtor_listed_light_near(
-            swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-        );
-        if !near.reaches {
-            continue;
+    swtor_set_character_room(swtor_lighting_texels);
+    let cell = swtor_light_cell(
+        swtor_local_lights, pbr_input.world_position.xyz, pbr_input.frag_coord.xy,
+    );
+    loop {
+        let now = one_at_a_time(cell);
+        if now == cell {
+            let count = swtor_cell_count(swtor_local_lights, now);
+            for (var ci: u32 = 0u; ci < count; ci = ci + 1u) {
+                let li = swtor_cell_light(swtor_local_lights, now, ci);
+                if !swtor_listed_light_reaches(
+                    swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
+                ) {
+                    continue;
+                }
+                lit_srgb = lit_srgb + swtor_eval_eye_local_light_one(
+                    pbr_input, N_fwd, N_inv, geom_N, V, diffuse_srgb, gloss_rgb, iris_mask, view_z,
+                    swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+                );
+            }
+            break;
         }
-        lit_srgb = lit_srgb + swtor_eval_eye_local_light_one(
-            pbr_input, N_fwd, N_inv, geom_N, V, diffuse_srgb, gloss_rgb, iris_mask, view_z,
-            swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
-        );
     }
     let emissive_srgb = pbr_input.material.emissive.rgb;
     let diff_max = max(diffuse_srgb.r, max(diffuse_srgb.g, diffuse_srgb.b));
@@ -390,7 +410,7 @@ fn fragment(
     let emissive_mask = select(0.0, clamp(emis_max / max(diff_max, 0.001), 0.0, 1.0), emis_max > 0.0001);
     lit_srgb = lit_srgb * (1.0 - emissive_mask);
 
-    let fogged = swtor_apply_character_fog(lit_srgb, pbr_input.world_position.xyz, swtor_lighting);
+    let fogged = swtor_apply_character_fog(lit_srgb, pbr_input.world_position.xyz, swtor_lighting_texels);
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0))
         + emissive_srgb * emissive_atten;
@@ -399,14 +419,14 @@ fn fragment(
         gloss_rgb,
         shadow_term,
         clamp(cornea_glint, 0.0, 1.0),
-        swtor_lighting.bloom_params.zw,
+        swtor_read_bloom_params(swtor_lighting_texels).zw,
     );
     let out_alpha = swtor_output_bloom_alpha(
         pbr_input.material.flags,
         pbr_input.material.base_color.a,
         spec_bloom,
         emissive_mask * emissive_atten,
-        swtor_lighting,
+        swtor_lighting_texels,
         vec2<f32>(1.0, 0.0),
         1.0,
     );

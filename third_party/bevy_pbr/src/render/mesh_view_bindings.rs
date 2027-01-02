@@ -54,12 +54,13 @@ use crate::{
     },
     prepass,
     resources::{AtmosphereBuffer, AtmosphereSampler, AtmosphereTextures, GpuAtmosphere},
-    Bluenoise, ExtractedAtmosphere, FogMeta, GlobalClusterableObjectMeta, GpuClusteredLights,
-    GpuFog, GpuLights, LightMeta, LightProbesBuffer, LightProbesUniform, MeshPipeline,
-    MeshPipelineKey, RenderViewLightProbes, ScreenSpaceAmbientOcclusionResources,
+    surface_lamps_are_usable, Bluenoise, ExtractedAtmosphere, FogMeta, GlobalClusterableObjectMeta,
+    GpuClusteredLights, GpuFog, GpuLights, LightMeta, LightProbesBuffer, LightProbesUniform,
+    MeshPipeline, MeshPipelineKey, RenderViewLightProbes, ScreenSpaceAmbientOcclusionResources,
     ScreenSpaceReflectionsBuffer, ScreenSpaceReflectionsUniform, ShadowSamplers, SpotShadowMeta,
-    ViewClusterBindings, ViewShadowBindings, ViewTransmissionTexture,
+    SurfaceLamps, ViewClusterBindings, ViewShadowBindings, ViewTransmissionTexture,
     CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT, SPOT_SHADOW_STORAGE_BUFFER_COUNT,
+    SURFACE_LAMPS_MIN_SIZE,
 };
 
 #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
@@ -243,6 +244,7 @@ fn layout_entries(
         clustered_forward_buffer_binding_type,
         visibility_ranges_buffer_binding_type,
         spot_shadow_buffer_binding_type,
+        surface_lamps_are_usable,
         environment_map_entries,
         irradiance_volume_entries,
         clustered_decal_entries,
@@ -381,6 +383,14 @@ fn layout_entries(
             ),
         ),
     ));
+
+    // OpenHero change: the application's own list of lamps.
+    if surface_lamps_are_usable {
+        entries = entries.extend_with_indices(((
+            41,
+            storage_buffer_read_only_sized(false, Some(SURFACE_LAMPS_MIN_SIZE)),
+        ),));
+    }
 
     if layout_key.contains(MeshPipelineViewLayoutKey::DISTANCE_FOG) {
         entries = entries.extend_with_indices((
@@ -553,6 +563,7 @@ struct MeshPipelineViewLayoutParams {
     clustered_forward_buffer_binding_type: BufferBindingType,
     visibility_ranges_buffer_binding_type: BufferBindingType,
     spot_shadow_buffer_binding_type: BufferBindingType, // OpenHero change
+    surface_lamps_are_usable: bool,                     // OpenHero change
     environment_map_entries: [BindGroupLayoutEntryBuilder; 3],
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
@@ -583,6 +594,7 @@ pub fn init_mesh_pipeline_view_layouts(
             clustered_forward_buffer_binding_type,
             visibility_ranges_buffer_binding_type,
             spot_shadow_buffer_binding_type,
+            surface_lamps_are_usable: surface_lamps_are_usable(&render_device), // OpenHero change
             environment_map_entries: environment_map::get_bind_group_layout_entries(
                 &render_device,
                 &render_adapter,
@@ -666,10 +678,18 @@ pub fn prepare_mesh_view_bind_groups(
     ),
     mesh_pipeline: Res<MeshPipeline>,
     shadow_samplers: Res<ShadowSamplers>,
-    (light_meta, global_clusterable_object_meta, spot_shadow_meta, fog_meta, view_uniforms): (
+    (
+        light_meta,
+        global_clusterable_object_meta,
+        spot_shadow_meta,
+        surface_lamps,
+        fog_meta,
+        view_uniforms,
+    ): (
         Res<LightMeta>,
         Res<GlobalClusterableObjectMeta>,
         Res<SpotShadowMeta>, // OpenHero change
+        Res<SurfaceLamps>,   // OpenHero change
         Res<FogMeta>,
         Res<ViewUniforms>,
     ),
@@ -834,6 +854,10 @@ pub fn prepare_mesh_view_bind_groups(
                 (39, &shadow_bindings.spot_light_depth_texture_view),
                 (40, spot_shadow_views_binding.clone()),
             ));
+            // OpenHero change: the application's own list of lamps.
+            if let Some(buffer) = &surface_lamps.buffer {
+                entries = entries.extend_with_indices(((41, buffer.as_entire_binding()),));
+            }
 
             if let Some(view_fog_offset) = view_fog_offset {
                 layout_key |= MeshPipelineViewLayoutKey::DISTANCE_FOG;

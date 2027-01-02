@@ -30,6 +30,7 @@ mod script;
 mod sparks;
 mod spawn_nodes;
 mod step;
+mod waits;
 
 pub use action_fx::{
     ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events, step_action_fx,

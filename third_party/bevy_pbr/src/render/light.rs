@@ -1135,12 +1135,14 @@ pub fn prepare_lights(
     // OpenHero change: the state of the separate spot shadow texture.
     (
         spot_light_shadow_map,
+        spot_light_shadow_layers,
         spot_shadow_projections,
         spot_shadow_slots,
         mut spot_shadow_meta,
         mut spot_shadow_attachments,
     ): (
         Res<SpotLightShadowMap>,
+        Res<SpotLightShadowLayers>,
         Query<&SpotLightShadowProjection>,
         Query<&SpotShadowSlot>,
         ResMut<SpotShadowMeta>,
@@ -1551,7 +1553,9 @@ pub fn prepare_lights(
     // OpenHero change: the separate texture of the spot shadow maps. Without any map it is a
     // single texel, which is never drawn into and reads as lit.
     // Layers that no light uses any more stay for a while.
-    let spot_shadow_layer_count = spot_shadow_attachments.layers_to_keep(spot_shadow_layer_count);
+    let spot_shadow_layer_count = spot_shadow_attachments.layers_to_keep(
+        spot_shadow_layer_count.max(spot_light_shadow_layers.0.min(max_texture_array_layers)),
+    );
     let spot_shadow_layer_size = if spot_shadow_layer_count == 0 {
         1
     } else {

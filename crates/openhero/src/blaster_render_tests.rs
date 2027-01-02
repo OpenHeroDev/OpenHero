@@ -14,8 +14,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::time::TimeUpdateStrategy;
 use viewer::MainCamera;
 
-const WIDE: u32 = 640;
-const TALL: u32 = 360;
+pub(crate) const WIDE: u32 = 640;
+pub(crate) const TALL: u32 = 360;
 
 /// SWTOR's standard muzzle flash, bolt and impact.
 const EFFECTS: [&str; 3] = [

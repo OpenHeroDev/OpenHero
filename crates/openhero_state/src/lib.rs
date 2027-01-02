@@ -66,6 +66,17 @@ impl QuestIndex {
         self.missions.as_ref()
     }
 
+    /// The missions that decide what stands in the area `area_id`, waiting for
+    /// the background read like [`Self::missions`]. No mission plays in the
+    /// front end, so nothing waits for them there.
+    pub fn for_area(&mut self, area_id: &str) -> Option<&swtor_story::quests::Missions> {
+        if area_id == FRONT_END_AREA {
+            self.loaded()
+        } else {
+            self.missions()
+        }
+    }
+
     /// Starts reading the install's missions on a worker thread, once.
     pub fn start(
         &mut self,
@@ -84,6 +95,10 @@ impl QuestIndex {
         self.pending = Some(std::sync::Mutex::new(waiting));
     }
 }
+
+/// SWTOR's front-end area, "Character Selection": the class ships' rooms,
+/// and the creator's backdrops and stages.
+pub const FRONT_END_AREA: &str = "livecontent/systemgenerated/3758002374";
 
 /// Asks for the player's weapon and ability bar to be rebuilt for the
 /// loadout the options screen chose.
@@ -605,16 +620,19 @@ pub struct CatalogBuild(
 );
 
 pub fn start_catalog_build(commands: &mut Commands, install: std::sync::Arc<tor_vfs::Install>) {
-    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+    let task = viewer::loaders::pool().spawn(async move {
         let started = std::time::Instant::now();
-        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
-            &install,
-        ));
+        let catalog = swtor_world::catalog::PrototypeCatalog::for_game(&install);
         info!(
-            "perf: PrototypeCatalog::with_abilities took {:.1} ms (on a worker)",
-            started.elapsed().as_secs_f64() * 1000.0
+            "perf: the list of the game's records took {:.1} ms on a worker, from {}",
+            started.elapsed().as_secs_f64() * 1000.0,
+            if catalog.from_cache_folder() {
+                "the cache folder"
+            } else {
+                "the archives"
+            }
         );
-        catalog
+        std::sync::Arc::new(catalog)
     });
     commands.insert_resource(CatalogBuild(task));
 }
@@ -1011,6 +1029,13 @@ pub const FOE_LOOKS_MELEE: [&str; 2] = [
 pub const FOE_LOOKS_RANGED: [&str; 1] =
     ["npc.location.flashpoint.imperial.revan.enemy.foundry_trooper_ranged_v01"];
 
+/// Whether a setting asks for the practice foes in areas. They always stand in
+/// the practice arena, and areas have none by default.
+pub fn practice_foes_in_areas() -> bool {
+    std::env::var("OPENHERO_PRACTICE_FOES").is_ok_and(|v| v == "1")
+        || std::env::var("OPENHERO_FOES_AT_START").is_ok()
+}
+
 /// A record's last name part in words: `prison_sith_warrior` becomes
 /// "Prison Sith Warrior", and a version suffix such as `_v01` is dropped.
 pub fn foe_label(record: &str) -> String {
@@ -1203,4 +1228,34 @@ pub fn place_foes(game: &mut Game, walk: &mut Walk, centre: Vec3) -> Vec<play::E
         }
     }
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Missions that a worker hands over after a moment.
+    fn being_read() -> QuestIndex {
+        let (send, waiting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = send.send(swtor_story::quests::Missions::default());
+        });
+        QuestIndex {
+            pending: Some(std::sync::Mutex::new(waiting)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn character_selection_does_not_wait_for_the_missions() {
+        let mut quests = being_read();
+        assert!(quests.for_area(FRONT_END_AREA).is_none());
+        assert!(quests.pending.is_some(), "the worker still reads them");
+        assert!(quests.for_area("4611686019802843831").is_some(), "a planet");
+        assert!(
+            quests.for_area(FRONT_END_AREA).is_some(),
+            "once they are read"
+        );
+    }
 }
