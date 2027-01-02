@@ -29,6 +29,9 @@ pub(crate) enum Part {
     TabVendor,
     /// A tab at the bottom of an older window.
     TabBottom,
+    /// The light over a [`Part::TabBottom`]. It stretches as a whole, and the tab
+    /// below it does not.
+    TabBottomLight,
     Checkbox,
     Radio,
     SliderTrack,
@@ -522,10 +525,18 @@ fn old_button_state(face: Face) -> ClipLabels {
 
 fn old_tab(face: Face) -> ClipLabels {
     let back = if face.selected { "selected" } else { "default" };
-    vec![
-        ("m_background", back),
-        ("mc_stateGraphics", face.old_state()),
-    ]
+    vec![("m_background", back)]
+}
+
+/// The light over a tab. SWTOR has no picture of its own for a selected tab. It
+/// keeps the one that the tab has under the pointer.
+fn old_tab_light(face: Face) -> ClipLabels {
+    let state = if face.selected && !face.disabled {
+        "hoverState"
+    } else {
+        face.old_state()
+    };
+    vec![("mc_stateGraphics", state)]
 }
 
 fn old_choice(face: Face) -> ClipLabels {
@@ -535,6 +546,15 @@ fn old_choice(face: Face) -> ClipLabels {
         "defaultFrame"
     };
     vec![("mc_background", back), ("mc_states", face.old_state())]
+}
+
+/// The checkbox without its mark. SWTOR's picture with the mark is so small and
+/// coarse that it shows blocks, so `widgets::checkbox` draws the mark.
+fn old_checkbox(face: Face) -> ClipLabels {
+    vec![
+        ("mc_background", "defaultFrame"),
+        ("mc_states", face.old_state()),
+    ]
 }
 
 fn old_slider(face: Face) -> ClipLabels {
@@ -609,7 +629,7 @@ const SLIDER_HIDES: &[&str] = &[
 ];
 
 /// Every part without the glyphs.
-const PARTS: [Part; 53] = [
+const PARTS: [Part; 54] = [
     Part::ButtonPlain,
     Part::ButtonNotched,
     Part::ButtonNotchedBig,
@@ -621,6 +641,7 @@ const PARTS: [Part; 53] = [
     Part::TabSub,
     Part::TabVendor,
     Part::TabBottom,
+    Part::TabBottomLight,
     Part::Checkbox,
     Part::Radio,
     Part::SliderTrack,
@@ -796,7 +817,16 @@ impl Part {
                 body: [4.0, 0.0, 22.0, 28.0],
                 insets: [11.0, 4.1, 14.0, 10.9],
                 states: States::Clips(old_tab),
-                hide: &["m_hotspot"],
+                hide: &["m_hotspot", "mc_stateGraphics"],
+                ..BASE
+            },
+            Part::TabBottomLight => Art {
+                movie: "bwaui_tabs",
+                export: "DefaultTab",
+                area: [0.0, 0.0, 26.0, 32.0],
+                body: [4.0, 0.0, 22.0, 28.0],
+                states: States::Clips(old_tab_light),
+                hide: &["m_hotspot", "m_background"],
                 fits: &[("mc_stateGraphics", [0.0, 0.0, 26.0, 32.0])],
                 ..BASE
             },
@@ -806,7 +836,7 @@ impl Part {
                 // The picture of a disabled box is larger than the others.
                 area: [-2.0, -4.0, 26.0, 24.0],
                 body: [0.0, 0.0, 24.0, 22.0],
-                states: States::Clips(old_choice),
+                states: States::Clips(old_checkbox),
                 hide: &["mc_hotspot"],
                 ..BASE
             },

@@ -191,8 +191,30 @@ pub(crate) fn tab<'a>(
     let fallback = ui_theme::pill_colors(state.selected).0;
     let glows = part != Part::TabSub;
     let bold = part == Part::TabBottom || (glows && state.selected);
+    let light = (part == Part::TabBottom).then(|| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                right: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                ..default()
+            },
+            style.part(Part::TabBottomLight),
+            RetailControl {
+                pointer: Some(state.face(None).pointer),
+                sound: Default::default(),
+                ..state.clone()
+            },
+            RetailFollows,
+        )
+    });
     let mut made = control(to, style, centred(node), part, fallback, state);
     made.with_children(|tab| {
+        if let Some(light) = light {
+            tab.spawn(light);
+        }
         // The glow lies behind the text, so both share a node.
         tab.spawn(Node::default()).with_children(|stack| {
             if glows {
@@ -210,7 +232,8 @@ pub(crate) fn tab<'a>(
 
 /// The glow around the letters of a selected tab. SWTOR blurs the text by 1.5
 /// pixels and makes that six times as strong, which gives an even rim. Copies of
-/// the text around its place look the same.
+/// the text around its place look much the same. They are a little clear, so that
+/// the rim stays soft.
 fn glow(to: &mut Parent, style: &Style, text: &str, bold: bool) {
     const REACH: f32 = 1.2;
     to.spawn((
@@ -225,7 +248,7 @@ fn glow(to: &mut Parent, style: &Style, text: &str, bold: bool) {
         for step in 0..8 {
             let at = Vec2::from_angle(step as f32 * std::f32::consts::FRAC_PI_4) * REACH;
             rim.spawn((
-                style.text(text, SIZE_BODY, GLOW_TAB_SELECTED, bold),
+                style.text(text, SIZE_BODY, GLOW_TAB_SELECTED.with_alpha(0.55), bold),
                 Node {
                     position_type: PositionType::Absolute,
                     left: style.px(at.x),
@@ -235,6 +258,34 @@ fn glow(to: &mut Parent, style: &Style, text: &str, bold: bool) {
             ));
         }
     });
+}
+
+/// The mark of a [`Part::Checkbox`], for the node of the box. It shows while the
+/// box is selected and has its art. It is a plain square in the place and the
+/// colours of SWTOR's.
+pub(crate) fn check_mark(to: &mut Parent, style: &Style, disabled: bool) {
+    /// The mark's left and upper edge in the box, its width and its height.
+    const PLACE: [f32; 4] = [6.25, 5.5, 11.5, 11.0];
+    let light = if disabled { 0.35 } else { 1.0 };
+    let tone = |red: u8, green: u8, blue: u8| Color::srgb_u8(red, green, blue).with_alpha(light);
+    to.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: style.px(PLACE[0]),
+            top: style.px(PLACE[1]),
+            width: style.px(PLACE[2]),
+            height: style.px(PLACE[3]),
+            border_radius: BorderRadius::all(style.px(1.5)),
+            ..default()
+        },
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+            ColorStop::percent(tone(0xF2, 0xE4, 0xD0), 0.0),
+            ColorStop::percent(tone(0xD6, 0xAF, 0x62), 50.0),
+            ColorStop::percent(tone(0xBA, 0x82, 0x0C), 100.0),
+        ])),
+        RetailGlow,
+        Visibility::Hidden,
+    ));
 }
 
 /// A box with a text beside it. The whole row takes the pointer.
@@ -266,7 +317,7 @@ fn choice<'a>(
         made.insert(Button);
     }
     made.with_children(|row| {
-        row.spawn((
+        let mut made = row.spawn((
             style.natural(part),
             style.part(part),
             BackgroundColor(fallback),
@@ -277,6 +328,9 @@ fn choice<'a>(
             RetailFollows,
             RetailPiece::Box,
         ));
+        if part == Part::Checkbox {
+            made.with_children(|square| check_mark(square, style, face.disabled));
+        }
         if !text.is_empty() {
             row.spawn((
                 style.text(text, SIZE_BODY, label_colour(None, face, false), false),
