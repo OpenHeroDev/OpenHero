@@ -2902,6 +2902,7 @@ mod tests {
                 let size = size.to_array();
                 let spec = rust_frame_spec_at(PREFERENCES_ID, "", chrome, size, None);
                 frames.register(spec);
+                frames.open(PREFERENCES_ID, stage);
                 frames.set_position(PREFERENCES_ID, x, y, stage);
                 let place = frames.content_frac(PREFERENCES_ID, stage, insets);
                 let scale = compute_ui_scale(stage, ui_scale, place.unwrap());

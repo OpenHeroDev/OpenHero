@@ -153,6 +153,8 @@ fn laid(state: &SaberBench, pad: Option<Family>, scale: f32) -> App {
         let whole = Node {
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),
+            // That of `draw::spawn_root`.
+            padding: UiRect::all(Val::Px(2.0)),
             ..default()
         };
         let mut root = commands.entity(root);

@@ -535,6 +535,8 @@ fn may_be_blank(part: Part, face: Face) -> bool {
     match part {
         Part::ListRowWide | Part::SlotHover => rests,
         Part::SlotSelected => !face.selected,
+        // The light of a tab without its background.
+        Part::TabBottomLight => rests && !face.selected,
         _ => false,
     }
 }

@@ -151,7 +151,7 @@ SWTOR has two generations of controls. A window should keep to one of them.
 | Scroll bar | `ScrollTrack` and `ScrollThumb` | `ScrollTrackThin` and `ScrollThumbThin` |
 | List row | `ListRow` | `ListRowWide` |
 
-Both use the same checkboxes, radio buttons, sliders, dropdowns, text boxes, slots, tooltips and dividers. `ContentFrame` is the normal box for a group of controls.
+Both use the same checkboxes, radio buttons, dropdowns, text boxes, slots and dividers. `ContentFrame` is the normal box for a group of controls.
 
 ### Rules
 

@@ -11537,7 +11537,11 @@ mod action_control_tests {
             let mut g = two_bars(6);
             let mut pad = input::Profile::gamepad_action();
             pad.binds.retain(|_, a| *a != Action::AbilityWheel);
-            pad.binds.retain(|_, a| hold || *a != Action::WindowRing);
+            pad.binds.retain(|_, a| *a != Action::WindowRing);
+            if hold {
+                let held = input::Source::PadHold(L1);
+                pad.bind(held, Modifiers::NONE, Action::WindowRing);
+            }
             for (button, number) in buttons {
                 pad.bind(input::Source::Pad(button), Modifiers::NONE, slot(number));
             }
