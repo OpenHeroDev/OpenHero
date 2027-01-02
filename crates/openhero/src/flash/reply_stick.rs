@@ -13,8 +13,9 @@
 //!
 //! SWTOR lights the piece of the wheel that the mouse is on. The HUD has only one
 //! mouse, which the gamepad has while it is used ([`Put`]). It stays on the reply
-//! that is lit, so the wheel always shows which reply A takes. The HUD gives that
-//! piece the dot's colour (`FlashHud::dress_replies`).
+//! that is lit, so the wheel always shows which reply A takes. On a light or dark
+//! side reply the HUD gives that piece the dot's colour
+//! (`FlashHud::dress_replies`).
 
 use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;

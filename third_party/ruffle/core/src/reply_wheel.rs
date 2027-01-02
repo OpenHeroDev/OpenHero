@@ -181,14 +181,15 @@ pub struct Dressed {
 /// dark side into the middle of the wheel's hollow.
 ///
 /// `pieces` has the colour of each reply's piece of the wheel, which shows while
-/// that is lit. `words` is the colour of the words. Without it they keep the one
-/// that SWTOR gives them. Each has red, green and blue from 0 to 1.
+/// that is lit. A piece without one keeps SWTOR's own light. `words` is the colour
+/// of the words. Without it they keep the one that SWTOR gives them. Each has red,
+/// green and blue from 0 to 1.
 ///
 /// The movie makes the lit piece anew each time, so this has to run whenever the
 /// movie may have changed the replies.
 pub fn dress_replies(
     context: &mut UpdateContext<'_>,
-    pieces: &[[f32; 3]],
+    pieces: &[Option<[f32; 3]>],
     words: Option<[f32; 3]>,
 ) -> Dressed {
     let Some(base_clip) = context.stage.root_clip() else {
@@ -293,9 +294,10 @@ fn color_words<'gc>(
 
 /// SWTOR lights a piece with a white picture that is added to the wheel, for
 /// every reply. This keeps the picture's shape and gives the wheel below it this
-/// colour. The other looks of a piece, such as the pressed one, are not added to
-/// the wheel and stay as they are. Says whether it was not so before.
-fn color_lit_piece(look: DisplayObject<'_>, color: [f32; 3]) -> bool {
+/// colour. Without a colour the piece has SWTOR's own light. The other looks of a
+/// piece, such as the pressed one, are not added to the wheel and stay as they
+/// are. Says whether it was not so before.
+fn color_lit_piece(look: DisplayObject<'_>, color: Option<[f32; 3]>) -> bool {
     /// The lit piece goes dim and bright again. It keeps its colour when it is
     /// dim if it covers more of the wheel than SWTOR's own picture.
     const COVER: f32 = 1.35;
@@ -307,6 +309,16 @@ fn color_lit_piece(look: DisplayObject<'_>, color: [f32; 3]) -> bool {
     ) {
         return false;
     }
+    let Some(color) = color else {
+        // Only a piece that had a colour before needs a change.
+        let colored = look.blend_mode() == ExtendedBlendMode::HardLight;
+        if colored {
+            look.set_blend_mode(ExtendedBlendMode::Add);
+            look.set_color_transform(ColorTransform::IDENTITY);
+            look.invalidate_cached_bitmap();
+        }
+        return colored;
+    };
     let [r, g, b] = color.map(|c| (c * BRIGHTER * 255.0).round().clamp(0.0, 255.0) as i16);
     let wanted = ColorTransform {
         r_multiply: Fixed8::ZERO,
