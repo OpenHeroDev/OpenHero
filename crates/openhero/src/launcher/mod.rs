@@ -6,6 +6,10 @@
 //! closes it and starts the chosen build as a new program, because Bevy's
 //! event loop cannot run twice in one.
 //!
+//! The controls are SWTOR's own, from [`crate::flash::retail_ui`]. The launcher
+//! also runs on a computer without SWTOR, so every control has plain colours
+//! and a border of its own, which show while there is no art.
+//!
 //! A gamepad uses it through [`crate::menu_focus`]. The D-pad reaches every
 //! button and every line of the changelog, LB and RB change the tab, and the
 //! right stick scrolls. B and Start do nothing, so they cannot end the
@@ -24,15 +28,20 @@ use bevy::input::mouse::MouseScrollUnit;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, RenderCreation, WgpuSettings};
+use bevy::ui::RelativeCursorPosition;
 use bevy::window::{CompositeAlphaMode, PrimaryWindow, WindowFocused};
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::addon_runtime::{AddonCatalog, AddonView, catalog_of};
 use crate::flash::preferences_ui::addons_page::format_metadata_line;
+use crate::flash::retail_ui::{
+    CANNOT_PAY, HEADING, Look, Part, PointerState, RetailControl, RetailPiece, RetailScroll,
+    SIZE_BODY, SIZE_HEADING, SIZE_SMALL, Style, TEXT, TEXT_BRIGHT, widgets,
+};
 use crate::flash::ui_theme::{self, ButtonKind};
 use crate::flash::window_frame::{
-    RustFrameAnchor, RustFrameChrome, RustFrameDragZone, RustFrameSpec, RustWindowFrames,
-    scrolled_into_view, sync_rust_window_frames,
+    RustFrameAnchor, RustFrameChrome, RustFrameDragZone, RustFrameRoot, RustFrameSpec,
+    RustWindowFrames, scrolled_into_view, sync_rust_window_frames,
 };
 use crate::flash::{GameUiFont, GameUiFontBold, StandaloneFramePlugin};
 use crate::menu_focus::{
@@ -64,6 +73,16 @@ const WITH_PAD: Duration = Duration::from_millis(16);
 /// How much of the list shows beyond a line that a gamepad scrolls into view.
 /// An addon's button then comes with its name.
 const SCROLL_ROOM: f32 = 30.0;
+
+/// How much larger than SWTOR's other buttons Play is.
+const PLAY_SCALE: f32 = 1.5;
+const TAB_SIZE: Vec2 = Vec2::new(130.0, 32.0);
+/// The height of a checkbox or a radio button with its text.
+const CHOICE_HEIGHT: f32 = 24.0;
+/// The width of an addon's checkbox. It is the same for ON and OFF.
+const SWITCH_WIDTH: f32 = 64.0;
+/// The thin scroll bar's width in SWTOR's windows.
+const BAR_WIDTH: f32 = 11.0;
 
 /// What Play chose, for `run` to start once the window has closed.
 static PLAY: Mutex<Option<Start>> = Mutex::new(None);
@@ -189,7 +208,10 @@ pub(crate) fn run() {
                 draw,
                 show_progress,
                 hover,
+                drag_bar,
                 scroll,
+                place_bar,
+                clear_page,
             )
                 .chain(),
         ),
@@ -711,9 +733,21 @@ struct ProgressBar;
 #[derive(Component)]
 struct StatusText;
 
-/// A button's border while the mouse is not on it.
+/// The scroll bar of the list.
+#[derive(Component)]
+struct ListBar;
+
+/// The border that a control without art has while the mouse is not on it.
 #[derive(Component)]
 struct Border(Color);
+
+/// Where the list was before the page was drawn again.
+#[derive(Default)]
+struct Scrolled {
+    at: ScrollPosition,
+    /// What the scroll bar showed. It is none before the first layout.
+    bar: Option<RetailScroll>,
+}
 
 /// What a button does, and what the menu focus knows about it.
 struct Act {
@@ -850,42 +884,126 @@ impl Fonts {
         )
     }
 
+    fn style(&self, scale: f32) -> Style {
+        Style::new(scale, self.plain.clone(), self.bold.clone())
+    }
+
     /// A button. One that cannot be used now is dimmed and does nothing.
     fn button(
         &self,
         to: &mut ChildSpawnerCommands,
         label: &str,
         kind: ButtonKind,
-        size: f32,
+        scale: f32,
         act: Act,
     ) {
-        let (fill, border, tone) = ui_theme::button_colors(kind, act.on);
-        let mut button = to.spawn((
-            Node {
-                padding: UiRect::axes(Val::Px(size), Val::Px(size * 0.45)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(fill),
-            BorderColor::all(border),
-        ));
+        let part = match kind {
+            ButtonKind::Gold => Part::ButtonGold,
+            ButtonKind::Danger => Part::ButtonRed,
+            _ => Part::ButtonNotched,
+        };
+        let size = part.natural_size() * scale;
+        let node = Node {
+            min_width: Val::Px(size.x),
+            height: Val::Px(size.y),
+            padding: UiRect::horizontal(Val::Px(14.0 * scale)),
+            ..plain_node()
+        };
+        let state = RetailControl {
+            disabled: !act.on,
+            // A button that cannot be used does not watch the mouse.
+            pointer: (!act.on).then_some(PointerState::Up),
+            ..default()
+        };
+        let mut button = widgets::button(to, &self.style(scale), node, part, label, state);
+        plain_look(&mut button, kind, act.on);
         if act.on {
-            button.insert((
-                Button,
-                act.press,
-                act.target,
-                Border(border),
-                ui_theme::button_gradient(kind),
-            ));
+            button.insert((act.press, act.target));
         } else {
             button.insert(act.target.no_click());
         }
-        button.with_child(self.text(label, size, tone));
     }
+
+    fn tab(&self, to: &mut ChildSpawnerCommands, label: &str, shown: bool, act: Act) {
+        let node = Node {
+            width: Val::Px(TAB_SIZE.x),
+            height: Val::Px(TAB_SIZE.y),
+            ..plain_node()
+        };
+        let state = RetailControl::selected(shown);
+        let mut tab = widgets::tab(to, &self.style(1.0), node, Part::TabVendor, label, state);
+        let kind = if shown {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Ghost
+        };
+        plain_look(&mut tab, kind, true);
+        tab.insert((act.press, act.target));
+    }
+
+    /// SWTOR's box for a group of controls.
+    fn frame<'a>(&self, to: &'a mut ChildSpawnerCommands, node: Node) -> EntityCommands<'a> {
+        let node = Node {
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+            ..node
+        };
+        let style = self.style(1.0);
+        let mut frame = widgets::panel(to, &style, node, Part::ContentFrame, Look::Normal);
+        frame.insert((
+            BackgroundColor(ui_theme::CARD_BG),
+            ui_theme::card_gradient(),
+            BorderColor::all(ui_theme::BORDER_PANEL),
+        ));
+        frame
+    }
+}
+
+/// The shape of a button or a tab. Its border and its round corners only show
+/// without art.
+fn plain_node() -> Node {
+    Node {
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// How a button or a tab looks without art. The shared controls take these
+/// colours away once the art is there.
+fn plain_look(made: &mut EntityCommands, kind: ButtonKind, on: bool) {
+    let (fill, border, _) = ui_theme::button_colors(kind, on);
+    made.insert((BackgroundColor(fill), BorderColor::all(border)));
+    if on {
+        made.insert((Border(border), ui_theme::button_gradient(kind)));
+    }
+}
+
+/// Gives the box of a checkbox or a radio button a border for the time without
+/// art. An empty box would hardly show without one.
+fn outline_box(made: &mut EntityCommands, radius: f32) {
+    made.queue(move |mut control: EntityWorldMut| {
+        let inside: Vec<Entity> = control
+            .get::<Children>()
+            .map(|children| children.iter().collect())
+            .unwrap_or_default();
+        control.world_scope(|world| {
+            for child in inside {
+                if world.get::<RetailPiece>(child) != Some(&RetailPiece::Box) {
+                    continue;
+                }
+                if let Some(mut node) = world.get_mut::<Node>(child) {
+                    node.border = UiRect::all(Val::Px(1.0));
+                    node.border_radius = ui_theme::radius(radius);
+                }
+                let border = ui_theme::BORDER_PANEL;
+                world
+                    .entity_mut(child)
+                    .insert((BorderColor::all(border), Border(border)));
+            }
+        });
+    });
 }
 
 fn row(gap: f32) -> Node {
@@ -896,24 +1014,6 @@ fn row(gap: f32) -> Node {
         flex_shrink: 0.0,
         ..default()
     }
-}
-
-fn card() -> impl Bundle {
-    (
-        Node {
-            width: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            padding: UiRect::all(Val::Px(12.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BackgroundColor(ui_theme::CARD_BG),
-        ui_theme::card_gradient(),
-        BorderColor::all(ui_theme::BORDER_PANEL),
-    )
 }
 
 /// Takes up the room between what is on the left and what is on the right.
@@ -933,6 +1033,7 @@ fn draw(
     bold: Res<GameUiFontBold>,
     old: Query<Entity, With<Content>>,
     list: Query<(&ScrollPosition, &TabList)>,
+    bars: Query<&RetailScroll, With<ListBar>>,
 ) {
     if !launcher.dirty {
         return;
@@ -947,7 +1048,10 @@ fn draw(
     let scrolled = list
         .iter()
         .find(|(_, shown)| shown.0 == launcher.tab())
-        .map(|(at, _)| at.clone())
+        .map(|(at, _)| Scrolled {
+            at: at.clone(),
+            bar: bars.iter().next().copied(),
+        })
         .unwrap_or_default();
     for entity in &old {
         commands.entity(entity).despawn();
@@ -965,7 +1069,7 @@ fn spawn_page(
     commands: &mut Commands,
     launcher: &Launcher,
     fonts: &Fonts,
-    scrolled: ScrollPosition,
+    scrolled: Scrolled,
     z: i32,
 ) {
     commands
@@ -982,6 +1086,7 @@ fn spawn_page(
                 padding: UiRect::all(Val::Px(12.0)),
                 ..default()
             },
+            // `clear_page` takes this away once the frame has its art.
             ui_theme::panel_gradient(),
             GlobalZIndex(z),
         ))
@@ -1007,27 +1112,35 @@ fn draw_play(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts
             .to(Dir::Right, "check".into())
             .to(Dir::Down, "check".into());
         act.target = act.target.first().click("Play");
-        fonts.button(line, "PLAY", ButtonKind::Gold, 30.0, act);
+        fonts.button(line, "PLAY", ButtonKind::Gold, PLAY_SCALE, act);
         let text = if launcher.installing.is_some() {
             "You can play when the update is done.".to_string()
         } else {
             format!("Play starts {}.", build_name(launcher.current.as_deref()))
         };
-        line.spawn(fonts.text(text, 15.0, ui_theme::TEXT_PRIMARY));
+        line.spawn(fonts.text(text, SIZE_HEADING, TEXT));
     });
 }
 
 fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
     let idle = !launcher.checking && launcher.installing.is_none();
-    page.spawn(card()).with_children(|card| {
+    let card = Node {
+        width: Val::Percent(100.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(8.0),
+        padding: UiRect::axes(Val::Px(12.0), Val::Px(10.0)),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    fonts.frame(page, card).with_children(|card| {
         card.spawn(row(8.0)).with_children(|line| {
-            line.spawn(fonts.heading("UPDATE", 16.0, ui_theme::TEXT_HEADER_GOLD));
+            line.spawn(fonts.heading("UPDATE", SIZE_HEADING, HEADING));
             line.spawn(spacer());
             fonts.button(
                 line,
                 "Check again",
                 ButtonKind::Ghost,
-                13.0,
+                1.0,
                 Act::new(Press::Check)
                     .when(idle)
                     .to(Dir::Up, "play".into())
@@ -1047,7 +1160,7 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
                     line,
                     &label,
                     ButtonKind::Primary,
-                    13.0,
+                    1.0,
                     Act::new(Press::Update)
                         .when(idle)
                         .to(Dir::Up, "play".into())
@@ -1060,48 +1173,37 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
             StatusText,
             fonts.text(
                 status.text,
-                13.5,
-                if status.bad {
-                    ui_theme::TEXT_DANGER
-                } else {
-                    ui_theme::TEXT_COUNT
-                },
+                SIZE_BODY,
+                if status.bad { CANNOT_PAY } else { TEXT },
             ),
         ));
         if launcher.installing.is_some() {
-            card.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Px(8.0),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                    ..default()
-                },
-                BackgroundColor(ui_theme::INPUT_BG),
-            ))
-            .with_child((
-                ProgressBar,
-                Node {
-                    width: Val::Percent(0.0),
-                    height: Val::Percent(100.0),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                    ..default()
-                },
-                BackgroundColor(ui_theme::BORDER_ACCENT),
-            ));
+            let bar = Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(14.0),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                flex_shrink: 0.0,
+                ..default()
+            };
+            widgets::progress_bar(card, &fonts.style(1.0), bar, 0.0).insert(ProgressBar);
         } else if launcher.lists_builds() {
-            card.spawn(row(8.0)).with_children(|line| {
-                line.spawn(fonts.text("Play starts", 13.0, ui_theme::TEXT_MUTED));
+            card.spawn(row(18.0)).with_children(|line| {
+                line.spawn(fonts.text("Play starts", SIZE_BODY, TEXT));
                 let copies = launcher.tags.iter().map(|t| Some(t.as_str()));
                 for tag in copies.chain([None]) {
-                    let kind = if tag == launcher.current.as_deref() {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Ghost
-                    };
                     let act = Act::new(Press::Choose(tag.map(str::to_string)))
                         .to(Dir::Up, "check".into())
                         .to(Dir::Down, tab_id(launcher.tab()));
-                    fonts.button(line, &build_name(tag), kind, 12.5, act);
+                    let node = Node {
+                        height: Val::Px(CHOICE_HEIGHT),
+                        flex_shrink: 0.0,
+                        ..default()
+                    };
+                    let state = RetailControl::selected(tag == launcher.current.as_deref());
+                    let style = fonts.style(1.0);
+                    let mut choice = widgets::radio(line, &style, node, &build_name(tag), state);
+                    choice.insert((act.press, act.target));
+                    outline_box(&mut choice, CHOICE_HEIGHT * 0.5);
                 }
             });
         }
@@ -1112,8 +1214,30 @@ fn draw_tabs(
     page: &mut ChildSpawnerCommands,
     launcher: &Launcher,
     fonts: &Fonts,
-    scrolled: ScrollPosition,
+    scrolled: Scrolled,
 ) {
+    // The tabs stand close to the box that they belong to.
+    page.spawn(Node {
+        width: Val::Percent(100.0),
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_height: Val::Px(0.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(3.0),
+        ..default()
+    })
+    .with_children(|below| {
+        draw_tab_row(below, launcher, fonts);
+        if launcher.tab() == Tab::Addons
+            && let Some(error) = &launcher.addons_error
+        {
+            below.spawn(fonts.text(error.as_str(), SIZE_BODY, CANNOT_PAY));
+        }
+        draw_list(below, launcher, fonts, scrolled);
+    });
+}
+
+fn draw_tab_row(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
     page.spawn(row(8.0)).with_children(|line| {
         let shown = launcher.tab();
         let act = |press: Press| {
@@ -1124,12 +1248,7 @@ fn draw_tabs(
             }
         };
         let mut tab = |label: &str, tab: Tab| {
-            let kind = if tab == shown {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Ghost
-            };
-            fonts.button(line, label, kind, 14.0, act(Press::Show(tab)));
+            fonts.tab(line, label, tab == shown, act(Press::Show(tab)));
         };
         tab("CHANGELOG", Tab::Changelog);
         if !shows_addons(launcher.addons.as_ref()) {
@@ -1143,8 +1262,8 @@ fn draw_tabs(
             let on = catalog.entries.iter().filter(|e| e.enabled).count();
             line.spawn(fonts.text(
                 format!("{on} of {} are on", catalog.entries.len()),
-                13.0,
-                ui_theme::TEXT_MUTED,
+                SIZE_BODY,
+                TEXT,
             ));
         }
         line.spawn(spacer());
@@ -1152,69 +1271,100 @@ fn draw_tabs(
             line,
             "Open folder",
             ButtonKind::Ghost,
-            13.0,
+            1.0,
             act(Press::AddonFolder),
         );
         let read = act(Press::ReadAddons).when(launcher.addons.is_some());
-        fonts.button(line, "Refresh", ButtonKind::Ghost, 13.0, read);
+        fonts.button(line, "Refresh", ButtonKind::Ghost, 1.0, read);
     });
-    if launcher.tab() == Tab::Addons
-        && let Some(error) = &launcher.addons_error
-    {
-        page.spawn(fonts.text(error.as_str(), 13.0, ui_theme::TEXT_DANGER));
-    }
-    page.spawn((
-        TabList(launcher.tab()),
-        scrolled,
-        Node {
-            width: Val::Percent(100.0),
-            flex_grow: 1.0,
-            flex_basis: Val::Px(0.0),
-            min_height: Val::Px(0.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            overflow: Overflow::scroll_y(),
+}
+
+fn draw_list(
+    page: &mut ChildSpawnerCommands,
+    launcher: &Launcher,
+    fonts: &Fonts,
+    scrolled: Scrolled,
+) {
+    let frame = Node {
+        width: Val::Percent(100.0),
+        flex_grow: 1.0,
+        flex_basis: Val::Px(0.0),
+        min_height: Val::Px(0.0),
+        column_gap: Val::Px(6.0),
+        padding: UiRect::all(Val::Px(7.0)),
+        ..default()
+    };
+    fonts.frame(page, frame).with_children(|frame| {
+        let list = (
+            TabList(launcher.tab()),
+            scrolled.at,
+            Node {
+                height: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+        );
+        frame
+            .spawn(list)
+            .with_children(|list| draw_rows(list, launcher, fonts));
+        let node = Node {
+            width: Val::Px(BAR_WIDTH),
+            height: Val::Percent(100.0),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+            flex_shrink: 0.0,
             ..default()
-        },
-    ))
-    .with_children(|list| {
-        if launcher.tab() == Tab::Changelog {
-            draw_changes(list, launcher, fonts);
-            return;
-        }
-        let Some(catalog) = &launcher.addons else {
-            list.spawn(fonts.text(
-                "The SWTOR folder could not be opened, so the addons cannot be listed.",
-                13.5,
-                ui_theme::TEXT_DANGER,
-            ));
-            return;
         };
-        if catalog.entries.is_empty() {
-            list.spawn(fonts.text(
-                "No addon could be read. The reasons are below.",
-                13.5,
-                ui_theme::TEXT_COUNT,
-            ));
-        }
-        for entry in &catalog.entries {
-            draw_addon(list, entry, fonts);
-        }
-        // An addon that was left out has no row, so its reason stands here.
-        for (n, notice) in unplaced(catalog).enumerate() {
-            list.spawn((
-                fonts.text(notice, 12.0, ui_theme::TEXT_DANGER),
-                line_target(notice_id(n)),
-            ));
-        }
+        let bar = scrolled.bar.unwrap_or(NOTHING_TO_SCROLL);
+        widgets::scroll_bar(frame, &fonts.style(1.0), node, true, bar).insert((
+            ListBar,
+            RelativeCursorPosition::default(),
+            bar_shows(bar),
+        ));
     });
+}
+
+fn draw_rows(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
+    if launcher.tab() == Tab::Changelog {
+        draw_changes(list, launcher, fonts);
+        return;
+    }
+    let Some(catalog) = &launcher.addons else {
+        list.spawn(fonts.text(
+            "The SWTOR folder could not be opened, so the addons cannot be listed.",
+            SIZE_BODY,
+            CANNOT_PAY,
+        ));
+        return;
+    };
+    if catalog.entries.is_empty() {
+        list.spawn(fonts.text(
+            "No addon could be read. The reasons are below.",
+            SIZE_BODY,
+            TEXT,
+        ));
+    }
+    for entry in &catalog.entries {
+        draw_addon(list, entry, fonts);
+    }
+    // An addon that was left out has no row, so its reason stands here.
+    for (n, notice) in unplaced(catalog).enumerate() {
+        list.spawn((
+            fonts.text(notice, SIZE_SMALL, CANNOT_PAY),
+            line_target(notice_id(n)),
+        ));
+    }
 }
 
 fn draw_changes(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
     let builds = match &launcher.changes {
         Some(Ok(builds)) if !builds.is_empty() => builds,
         Some(Err(text)) => {
-            list.spawn(fonts.text(text.as_str(), 13.5, ui_theme::TEXT_DANGER));
+            list.spawn(fonts.text(text.as_str(), SIZE_BODY, CANNOT_PAY));
             return;
         }
         _ => {
@@ -1223,11 +1373,20 @@ fn draw_changes(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fo
             } else {
                 "The changelog could not be loaded. Press Check again to try once more."
             };
-            list.spawn(fonts.text(text, 13.5, ui_theme::TEXT_COUNT));
+            list.spawn(fonts.text(text, SIZE_BODY, TEXT));
             return;
         }
     };
-    for build in builds {
+    for (n, build) in builds.iter().enumerate() {
+        if n > 0 {
+            let line = Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(1.0),
+                flex_shrink: 0.0,
+                ..default()
+            };
+            widgets::divider(list, &fonts.style(1.0), line, Part::DividerFade);
+        }
         let mut title = format!("{} from {}", build.tag, build.day);
         if launcher.plays(build) {
             title.push_str(" (Play starts this build)");
@@ -1242,12 +1401,12 @@ fn draw_changes(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fo
         })
         .with_children(|about| {
             about.spawn((
-                fonts.heading(title, 14.5, ui_theme::TEXT_HEADER_CYAN),
+                fonts.heading(title, SIZE_HEADING, HEADING),
                 line_target(change_id(&build.tag, 0)),
             ));
             for (n, line) in build.lines.iter().enumerate() {
                 about.spawn((
-                    fonts.text(format!("- {line}"), 13.0, ui_theme::TEXT_COUNT),
+                    fonts.text(format!("- {line}"), SIZE_BODY, TEXT),
                     line_target(change_id(&build.tag, n + 1)),
                 ));
             }
@@ -1267,11 +1426,14 @@ fn unplaced(catalog: &AddonCatalog) -> impl Iterator<Item = &str> {
 fn draw_addon(list: &mut ChildSpawnerCommands, entry: &AddonView, fonts: &Fonts) {
     list.spawn((
         Node {
+            // SWTOR's row is 58 high. One with more text is higher.
+            min_height: Val::Px(58.0),
             padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
             border: UiRect::all(Val::Px(1.0)),
             border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
             ..row(10.0)
         },
+        fonts.style(1.0).part(Part::ListRowWide),
         BackgroundColor(ui_theme::ROW_BG),
         BorderColor::all(ui_theme::BORDER_SUBTLE),
     ))
@@ -1286,32 +1448,42 @@ fn draw_addon(list: &mut ChildSpawnerCommands, entry: &AddonView, fonts: &Fonts)
         })
         .with_children(|about| {
             let tone = if entry.enabled {
-                ui_theme::TEXT_PRIMARY
+                TEXT_BRIGHT
             } else {
                 ui_theme::TEXT_MUTED
             };
-            about.spawn(fonts.text(entry.name.as_str(), 14.5, tone));
-            about.spawn(fonts.text(format_metadata_line(entry), 12.0, ui_theme::TEXT_MUTED));
+            about.spawn(fonts.text(entry.name.as_str(), SIZE_BODY, tone));
+            about.spawn(fonts.text(
+                format_metadata_line(entry),
+                SIZE_SMALL,
+                ui_theme::TEXT_MUTED,
+            ));
             if !entry.description.trim().is_empty() {
-                about.spawn(fonts.text(entry.description.as_str(), 12.5, ui_theme::TEXT_COUNT));
+                about.spawn(fonts.text(entry.description.as_str(), SIZE_SMALL, TEXT));
             }
             for notice in &entry.notices {
-                about.spawn(fonts.text(notice.as_str(), 12.0, ui_theme::TEXT_DANGER));
+                about.spawn(fonts.text(notice.as_str(), SIZE_SMALL, CANNOT_PAY));
             }
         });
-        let (label, kind) = if entry.enabled {
-            ("ON", ButtonKind::Primary)
-        } else {
-            ("OFF", ButtonKind::Ghost)
+        let act = Act::new(Press::Addon(entry.id.clone(), !entry.enabled));
+        let node = Node {
+            width: Val::Px(SWITCH_WIDTH),
+            height: Val::Px(CHOICE_HEIGHT),
+            flex_shrink: 0.0,
+            ..default()
         };
-        let press = Press::Addon(entry.id.clone(), !entry.enabled);
-        fonts.button(line, label, kind, 13.0, Act::new(press));
+        let label = if entry.enabled { "ON" } else { "OFF" };
+        let state = RetailControl::selected(entry.enabled);
+        let mut switch = widgets::checkbox(line, &fonts.style(1.0), node, label, state);
+        switch.insert((act.press, act.target));
+        outline_box(&mut switch, ui_theme::RADIUS_SM);
     });
 }
 
 fn show_progress(
     launcher: Res<Launcher>,
-    mut bars: Query<&mut Node, With<ProgressBar>>,
+    bars: Query<(), With<ProgressBar>>,
+    mut pieces: Query<(&ChildOf, &RetailPiece, &mut Node)>,
     mut status: Query<&mut Text, With<StatusText>>,
 ) {
     let Some(release) = &launcher.installing else {
@@ -1324,10 +1496,20 @@ fn show_progress(
     } else {
         (bytes as f32 / release.size.max(1) as f32).min(1.0)
     };
-    for mut bar in &mut bars {
-        let width = Val::Percent(share * 100.0);
-        if bar.width != width {
-            bar.width = width;
+    let width = Val::Percent(share * 100.0);
+    // An empty bar would still show the ends of its art.
+    let display = if share > 0.0 {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for (child_of, piece, mut node) in &mut pieces {
+        if *piece == RetailPiece::Fill
+            && bars.contains(child_of.parent())
+            && (node.width != width || node.display != display)
+        {
+            node.width = width;
+            node.display = display;
         }
     }
     let line = if unpacking {
@@ -1347,12 +1529,168 @@ fn show_progress(
     }
 }
 
-fn hover(mut buttons: Query<(&Interaction, &Border, &mut BorderColor), Changed<Interaction>>) {
-    for (interaction, border, mut colour) in &mut buttons {
-        *colour = BorderColor::all(match interaction {
-            Interaction::None => border.0,
-            _ => ui_theme::BORDER_HOVER,
-        });
+/// Lights the border of the control under the mouse while there is no art. With
+/// art the border is clear and stays so.
+fn hover(
+    changed: Query<(Entity, &Interaction, Option<&Children>), Changed<Interaction>>,
+    mut borders: Query<(&Border, &mut BorderColor)>,
+) {
+    for (entity, interaction, children) in &changed {
+        // The border of a checkbox is on the box inside it.
+        let inside = children.into_iter().flatten().copied();
+        for at in std::iter::once(entity).chain(inside) {
+            let Ok((border, mut colour)) = borders.get_mut(at) else {
+                continue;
+            };
+            if colour.top == Color::NONE {
+                continue;
+            }
+            colour.set_if_neq(BorderColor::all(match interaction {
+                Interaction::None => border.0,
+                Interaction::Hovered => ui_theme::BORDER_HOVER,
+                Interaction::Pressed => ui_theme::BORDER_GOLD,
+            }));
+        }
+    }
+}
+
+/// Takes the page's own background away once the frame has its art, which has
+/// a background of its own.
+fn clear_page(
+    frames: Query<&BackgroundColor, With<RustFrameRoot>>,
+    mut pages: Query<&mut BackgroundGradient, With<Content>>,
+) {
+    if !frames.iter().any(|back| back.0 == Color::NONE) {
+        return;
+    }
+    for mut page in &mut pages {
+        if !page.0.is_empty() {
+            page.0.clear();
+        }
+    }
+}
+
+const NOTHING_TO_SCROLL: RetailScroll = RetailScroll {
+    at: 0.0,
+    shown: 1.0,
+};
+
+/// The scroll bar shows only while there is something to scroll. Its room
+/// stays, so that the lines of the list do not move.
+fn bar_shows(bar: RetailScroll) -> Visibility {
+    if bar.shown < 1.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// The most that a list can be scrolled, in logical pixels.
+fn most_scroll(node: &ComputedNode) -> f32 {
+    (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor()
+}
+
+/// The scroll bar for a list of this height in a window of that height, which
+/// is scrolled by `at` of at most `most`.
+fn bar_of(list: f32, window: f32, at: f32, most: f32) -> RetailScroll {
+    RetailScroll {
+        at: if most > 0.0 {
+            (at / most).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        shown: window / list.max(window).max(1.0),
+    }
+}
+
+/// The height of a scroll bar's thumb, as a part of the track. It is never so
+/// small that the mouse cannot take it.
+fn thumb_height(bar: RetailScroll) -> f32 {
+    bar.shown.clamp(0.05, 1.0)
+}
+
+/// Where the mouse takes hold of the thumb after a press at `y`, which goes
+/// from 0 to 1 down the track. A press beside the thumb takes it in the middle.
+fn hold_of(bar: RetailScroll, y: f32) -> f32 {
+    let height = thumb_height(bar);
+    let on_thumb = y - bar.at * (1.0 - height);
+    if (0.0..=height).contains(&on_thumb) {
+        on_thumb
+    } else {
+        height * 0.5
+    }
+}
+
+/// How far the list is scrolled, from 0 to 1, with the mouse at `y`.
+fn dragged_to(bar: RetailScroll, held: f32, y: f32) -> f32 {
+    let room = 1.0 - thumb_height(bar);
+    if room > 0.0 {
+        ((y - held) / room).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Scrolls the list while the mouse holds its scroll bar.
+fn drag_bar(
+    mut held: Local<Option<f32>>,
+    bars: Query<
+        (
+            &RelativeCursorPosition,
+            &RetailScroll,
+            &Interaction,
+            &Children,
+        ),
+        With<ListBar>,
+    >,
+    pieces: Query<&Interaction, With<RetailPiece>>,
+    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<TabList>>,
+) {
+    let pressed = bars.iter().find(|(_, _, track, inside)| {
+        let thumb = inside
+            .iter()
+            .any(|child| pieces.get(child).is_ok_and(|i| *i == Interaction::Pressed));
+        **track == Interaction::Pressed || thumb
+    });
+    let Some((cursor, bar, ..)) = pressed else {
+        *held = None;
+        return;
+    };
+    // The cursor's place goes from -0.5 to 0.5 over the track.
+    let Some(y) = cursor.normalized.map(|at| at.y + 0.5) else {
+        return;
+    };
+    let hold = *held.get_or_insert_with(|| hold_of(*bar, y));
+    let to = dragged_to(*bar, hold, y);
+    for (mut at, node) in &mut lists {
+        let to = to * most_scroll(node);
+        if at.y != to {
+            at.y = to;
+        }
+    }
+}
+
+/// Moves the scroll bar to where the list is.
+fn place_bar(
+    lists: Query<(&ScrollPosition, &ComputedNode), With<TabList>>,
+    mut bars: Query<(&mut RetailScroll, &mut Visibility), With<ListBar>>,
+) {
+    let Ok((at, node)) = lists.single() else {
+        return;
+    };
+    // A list that was just drawn has no size yet.
+    if node.size().y <= 0.0 {
+        return;
+    }
+    let now = bar_of(
+        node.content_size().y,
+        node.size().y,
+        at.y,
+        most_scroll(node),
+    );
+    for (mut bar, mut shows) in &mut bars {
+        bar.set_if_neq(now);
+        shows.set_if_neq(bar_shows(now));
     }
 }
 
@@ -1382,8 +1720,7 @@ fn scroll(
         MouseScrollUnit::Pixel => wheel.delta.y,
     };
     for (mut at, node) in &mut lists {
-        let most = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
-        at.y = (at.y - step).clamp(0.0, most);
+        at.y = (at.y - step).clamp(0.0, most_scroll(node));
     }
 }
 
@@ -1547,11 +1884,96 @@ mod tests {
                 bold: None,
             };
             let parts = laid_out(SIZE.as_uvec2(), |commands| {
-                spawn_page(commands, &l, &fonts, ScrollPosition::default(), 0);
+                spawn_page(commands, &l, &fonts, Scrolled::default(), 0);
             });
             let start = assert_all_reached(name, FRAME, &parts);
             assert_eq!(start, Some("play".into()), "{name}");
         }
+    }
+
+    /// Without the game there is no art, and every part of the page still has
+    /// its place inside the window.
+    #[test]
+    fn the_page_fits_into_the_window() {
+        use crate::flash::window_frame::pad_tests::drawn;
+        for tab in [Tab::Changelog, Tab::Addons] {
+            let l = full(tab);
+            let fonts = Fonts {
+                plain: None,
+                bold: None,
+            };
+            let mut app = drawn(SIZE.as_uvec2(), |commands| {
+                spawn_page(commands, &l, &fonts, Scrolled::default(), 0);
+            });
+            let world = app.world_mut();
+            let right = SIZE.x - 26.0;
+            let mut controls = world.query_filtered::<(
+                &ComputedNode,
+                &bevy::ui::UiGlobalTransform,
+            ), Or<(With<Press>, With<ListBar>)>>();
+            let mut count = 0;
+            for (node, at) in controls.iter(world) {
+                let (middle, half) = (at.translation, node.size() * 0.5);
+                assert!(half.min_element() > 0.0);
+                assert!(middle.x - half.x >= 18.0 && middle.x + half.x <= right);
+                count += 1;
+            }
+            assert!(count > 5);
+            let mut lists = world.query_filtered::<&ComputedNode, With<TabList>>();
+            let list = lists.single(world).unwrap();
+            assert!(list.size().y >= 200.0, "the list is {} high", list.size().y);
+            assert!(list.content_size().y > list.size().y, "there is more");
+        }
+    }
+
+    #[test]
+    fn the_progress_bar_follows_the_download() {
+        let mut l = full(Tab::Changelog);
+        l.installing = l.release.clone();
+        let size = release("", "").size;
+        l.progress.bytes.store(size / 2, Ordering::Relaxed);
+        let fonts = Fonts {
+            plain: None,
+            bold: None,
+        };
+        let mut app = App::new();
+        spawn_page(
+            &mut app.world_mut().commands(),
+            &l,
+            &fonts,
+            Scrolled::default(),
+            0,
+        );
+        app.world_mut().flush();
+        app.insert_resource(l).add_systems(Update, show_progress);
+        app.update();
+        let mut pieces = app.world_mut().query::<(&RetailPiece, &Node)>();
+        let fill = pieces
+            .iter(app.world())
+            .find(|(piece, _)| **piece == RetailPiece::Fill);
+        let (_, node) = fill.expect("there is a bar");
+        assert_eq!(node.display, Display::Flex);
+        let Val::Percent(width) = node.width else {
+            panic!("{:?}", node.width);
+        };
+        assert!((width - 50.0).abs() < 0.1, "{width}");
+    }
+
+    #[test]
+    fn the_scroll_bar_follows_the_list_and_the_mouse() {
+        let bar = bar_of(400.0, 100.0, 150.0, 300.0);
+        assert_eq!((bar.at, bar.shown), (0.5, 0.25));
+        // The thumb goes from 0.375 to 0.625. Taking it does not move the list.
+        let held = hold_of(bar, 0.4);
+        assert!((dragged_to(bar, held, 0.4) - 0.5).abs() < 0.001);
+        assert_eq!(dragged_to(bar, held, 2.0), 1.0);
+        assert_eq!(dragged_to(bar, held, -1.0), 0.0);
+        // A press beside the thumb brings its middle there.
+        let held = hold_of(bar, 0.9);
+        assert!((held - 0.125).abs() < 0.001);
+        let short = bar_of(50.0, 100.0, 0.0, 0.0);
+        assert!(bar_shows(short) == Visibility::Hidden);
+        assert_eq!(dragged_to(short, 0.5, 0.9), 0.0);
     }
 
     #[test]
@@ -1564,7 +1986,7 @@ mod tests {
             bold: None,
         };
         let parts = laid_out(SIZE.as_uvec2(), |commands| {
-            spawn_page(commands, &l, &fonts, ScrollPosition::default(), 0);
+            spawn_page(commands, &l, &fonts, Scrolled::default(), 0);
         });
         let click = |id: &str| {
             let id = TargetId::from(id);
