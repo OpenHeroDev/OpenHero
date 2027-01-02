@@ -107,6 +107,12 @@ fn ask_for_window(o: &mut Overlay, window: input::Window) {
 #[derive(Resource, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PadOnMovie(pub(crate) bool);
 
+/// Whether the gamepad's focus is on a part of the galaxy map. Then
+/// `menu_focus::galaxy_map` presses the part, and a press of the pointer goes
+/// neither to the movie nor to the map.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PadOnMap(pub(crate) bool);
+
 /// The mouse, or the gamepad's pointer while that has the place of the mouse.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct Hand<'w> {
@@ -114,6 +120,7 @@ pub(super) struct Hand<'w> {
     wheel: Res<'w, bevy::input::mouse::AccumulatedMouseScroll>,
     pointer: Option<Res<'w, MenuPointer>>,
     on_movie: Option<Res<'w, PadOnMovie>>,
+    on_map: Option<Res<'w, PadOnMap>>,
     menus: Option<Res<'w, crate::menu_focus::MenuWindows>>,
 }
 
@@ -155,13 +162,21 @@ impl Hand<'_> {
         self.is_pad() && self.on_movie.as_deref().is_some_and(|on| on.0)
     }
 
+    fn on_map_part(&self) -> bool {
+        self.is_pad() && self.on_map.as_deref().is_some_and(|on| on.0)
+    }
+
+    fn cursor_physical(&self, window: &Window) -> Option<Vec2> {
+        match self.pointer.as_deref() {
+            Some(pointer) => pointer.cursor_physical(window),
+            None => window.physical_cursor_position(),
+        }
+    }
+
     /// Whether the pointer is on the on-screen keyboard or on the list of
     /// options, which both lie above the movie.
     fn on_overlay(&self, window: &Window) -> bool {
-        let at = match self.pointer.as_deref() {
-            Some(pointer) => pointer.cursor_physical(window),
-            None => window.physical_cursor_position(),
-        };
+        let at = self.cursor_physical(window);
         self.menus.as_deref().is_some_and(|menus| {
             menus.iter().any(|w| {
                 (w.layer == crate::menu_focus::Layer::Keyboard || w.id == *"openhero_options")
@@ -522,9 +537,10 @@ fn toggle_in_movie(o: &mut Overlay, window: input::Window) -> bool {
     true
 }
 
+use super::galaxy_map::{MapWindow, types::MapInput};
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
-use super::{Overlay, commands as hud_commands, flytext_ui, inventory_ui};
+use super::{Overlay, commands as hud_commands, flytext_ui, galaxy_map_ui, inventory_ui};
 use crate::menu_focus::{Edge, MenuPointer};
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -557,6 +573,7 @@ pub(super) fn pointer(
     let (mouse, wheel) = (hand.buttons(), hand.scroll());
     let pad = hand.is_pad();
     let on_part = hand.on_movie_part();
+    let on_map = hand.on_map_part();
     if crate::ccs::active() && !game.flash_prefs_open {
         return;
     }
@@ -661,6 +678,8 @@ pub(super) fn pointer(
         && picker.is_none()
         && enemy_list.is_none()
         && !overlay.typing()
+        // No other window opens on top of the galaxy map ([`map_keys`]).
+        && !overlay.galaxy_map_open
         // SWTOR's own windows, rebuilt, leave the keys to the game, as
         // the movies do.
         && !overlay.windows.any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
@@ -851,10 +870,10 @@ pub(super) fn pointer(
         && (mouse.pressed(MouseButton::Left)
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle));
-    let mut over = !world_drag && (solid || o.held || on_part);
+    let mut over = !world_drag && !on_map && (solid || o.held || on_part);
     // A press or wheel scroll is decided non-blockingly by the lock-free
     // Z-ordered hit-test rect list (`WindowHitRect`s) and cached `solid` state.
-    if pressing && !o.held {
+    if pressing && !o.held && !on_map {
         let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
         let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
         if o.thread.hit_test_rects(lx, ly) {
@@ -931,6 +950,131 @@ pub(super) fn pointer(
         && !mouse.pressed(MouseButton::Middle)
     {
         o.held = false;
+    }
+}
+
+/// Hands the mouse, or the gamepad's pointer, to the galaxy map while nothing
+/// above the map takes it. It runs after [`pointer`], which finds out whether
+/// the HUD or one of the docked windows does. The world gets nothing of the
+/// mouse while the map is open.
+pub(super) fn map_pointer(
+    overlay: Res<Overlay>,
+    mut game: ResMut<crate::Game>,
+    hand: Hand,
+    windows: Query<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>,
+    mut map: ResMut<MapWindow>,
+    mut held: Local<bool>,
+    mut turned: Local<f32>,
+) {
+    if !map.is_open() {
+        *held = false;
+        *turned = 0.0;
+        return;
+    }
+    let at = windows
+        .single()
+        .ok()
+        .filter(|(_, cursor)| cursor.visible || hand.is_pad())
+        .filter(|_| overlay.shown && !game.hud_out_of_sight())
+        .and_then(|(window, _)| hand.cursor_physical(window));
+    let inputs = map_inputs(
+        at,
+        &hand.buttons(),
+        whole_notches(&hand.scroll(), &mut turned),
+        game.hud_pointer,
+        hand.on_map_part(),
+        &mut held,
+    );
+    for input in inputs {
+        map.input(input);
+    }
+    game.hud_pointer = true;
+}
+
+/// The whole wheel notches in this frame's scrolling. Touchpads and fine wheels
+/// send pixels or parts of a notch, and `left` keeps what does not yet make a
+/// whole one. 100 pixels are a notch, as for the camera.
+fn whole_notches(scroll: &bevy::input::mouse::AccumulatedMouseScroll, left: &mut f32) -> f32 {
+    let step = match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
+    };
+    // Turning back starts again.
+    if step * *left < 0.0 {
+        *left = 0.0;
+    }
+    *left += step;
+    let whole = left.trunc();
+    *left -= whole;
+    whole
+}
+
+/// What the galaxy map hears of the pointer at `at` in this frame. `taken` says
+/// that something above the map has the pointer, and `focused` that the
+/// gamepad's focus presses the map's parts. A drag that began on the map stays
+/// with it until the button is up, so `held` is kept between frames.
+fn map_inputs(
+    at: Option<Vec2>,
+    mouse: &ButtonInput<MouseButton>,
+    notches: f32,
+    taken: bool,
+    focused: bool,
+    held: &mut bool,
+) -> Vec<MapInput> {
+    let Some(at) = at.filter(|_| *held || !taken) else {
+        *held = false;
+        return vec![MapInput::Leave];
+    };
+    let mut out = vec![MapInput::Move(at)];
+    if mouse.just_pressed(MouseButton::Left) && !focused {
+        out.push(MapInput::Press(at));
+        *held = true;
+    }
+    if *held && !mouse.pressed(MouseButton::Left) {
+        out.push(MapInput::Release(at));
+        *held = false;
+    }
+    if notches != 0.0 {
+        out.push(MapInput::Wheel(at, notches));
+    }
+    out
+}
+
+/// The keyboard while the galaxy map is open. Nothing that moves the player or
+/// fights hears a key, as on SWTOR's map. Escape goes back, the key of the
+/// galaxy map closes it, and the key of the world map shows that in its place.
+/// The keys of the other windows do nothing, because such a window would lie
+/// on top of the map. Chat still takes letters, and the key of Preferences
+/// works as everywhere ([`pointer`]).
+pub(super) fn map_keys(
+    overlay: Res<Overlay>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut game: ResMut<crate::Game>,
+    mut state: ResMut<openhero_state::FlashInputState>,
+) {
+    if !overlay.galaxy_map_open || game.talk.is_some() {
+        return;
+    }
+    // Abilities that were clicked on the quickbar just before.
+    game.hud_clicks.clear();
+    if state.typing {
+        return;
+    }
+    // This holds back the same input as a text field does.
+    state.typing = true;
+    let profile = &game.mapper.profiles[input::options::KEYBOARD];
+    let went = |action| key_went_down(&keys, profile, action);
+    let escape = keys.just_pressed(KeyCode::Escape) || went(input::Action::Menu);
+    let galaxy_map = went(input::Action::Window(input::Window::GalaxyMap));
+    let world_map = went(input::Action::Map);
+    if escape {
+        game.escape = true;
+    } else if game.flash_prefs_open {
+        // Preferences lie above the map.
+    } else if galaxy_map {
+        galaxy_map_ui::toggle();
+    } else if world_map {
+        galaxy_map_ui::show_world_map();
     }
 }
 
@@ -1200,11 +1344,7 @@ pub(super) fn escape(
                 o.map_open = false;
                 o.thread.invoke("showWorldMap", vec![Value::Bool(false)]);
             }
-            // The movie decides: a planet's view goes back to the galaxy,
-            // and the galaxy's asks the host to close the map.
-            "__shipped:galaxy_map" => {
-                o.thread.invoke_function("onHandleGUICancel", vec![]);
-            }
+            "__shipped:galaxy_map" => galaxy_map_ui::cancel(),
             "__shipped:ship" => {
                 o.ship_open = false;
                 o.thread
@@ -1629,8 +1769,10 @@ mod tests {
     use super::{
         CANCEL_QUEST, CONFIRM_QUEST, Edge, LogPage, PAD_PRESS_LASTS, QuestAsk, Settled,
         WindowPresses, clear_target, click_steps, interface_needs_mouse, key_went_down,
-        log_page_of, log_page_option, movie_hears, pad_buttons, take_window_presses, ups_outside,
+        log_page_of, log_page_option, map_inputs, movie_hears, pad_buttons, take_window_presses,
+        ups_outside,
     };
+    use crate::flash::galaxy_map::types::MapInput;
     use bevy::prelude::{ButtonInput, KeyCode, MouseButton};
     use flash_hud::MovieWindows;
     use std::time::Instant;
@@ -1642,6 +1784,66 @@ mod tests {
             mapper.press(input::Source::Pad(*b));
         }
         take_window_presses(&mut mapper.finish(0.016))
+    }
+
+    #[test]
+    fn parts_of_a_notch_add_up() {
+        use super::whole_notches;
+        use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+        use bevy::math::Vec2;
+        let scroll = |unit, y| AccumulatedMouseScroll {
+            unit,
+            delta: Vec2::new(0.0, y),
+        };
+        let mut left = 0.0;
+        let pixels = scroll(MouseScrollUnit::Pixel, 60.0);
+        assert_eq!(whole_notches(&pixels, &mut left), 0.0);
+        assert_eq!(whole_notches(&pixels, &mut left), 1.0);
+        // Turning back does not use up what was left.
+        let back = scroll(MouseScrollUnit::Line, -1.0);
+        assert_eq!(whole_notches(&back, &mut left), -1.0);
+        assert_eq!(left, 0.0);
+    }
+
+    #[test]
+    fn the_galaxy_map_gets_the_mouse_only_where_nothing_covers_it() {
+        let at = bevy::math::Vec2::new(5.0, 6.0);
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        let mut held = false;
+        let hears = |mouse: &_, taken, held: &mut bool| {
+            map_inputs(Some(at), mouse, 0.0, taken, false, held)
+        };
+        assert_eq!(hears(&mouse, true, &mut held), [MapInput::Leave]);
+        assert_eq!(hears(&mouse, false, &mut held), [MapInput::Move(at)]);
+        // A press on a part of the HUD stays with the HUD.
+        mouse.press(MouseButton::Left);
+        assert_eq!(hears(&mouse, true, &mut held), [MapInput::Leave]);
+        // A drag that began on the map goes on under the HUD.
+        let press = [MapInput::Move(at), MapInput::Press(at)];
+        assert_eq!(hears(&mouse, false, &mut held), press);
+        mouse.clear();
+        assert_eq!(hears(&mouse, true, &mut held), [MapInput::Move(at)]);
+        mouse.release(MouseButton::Left);
+        let release = [MapInput::Move(at), MapInput::Release(at)];
+        assert_eq!(hears(&mouse, true, &mut held), release);
+        assert_eq!(hears(&mouse, true, &mut held), [MapInput::Leave]);
+    }
+
+    #[test]
+    fn the_galaxy_map_gets_the_wheel_and_loses_a_hidden_mouse() {
+        let at = bevy::math::Vec2::new(5.0, 6.0);
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        let mut held = false;
+        let turned = map_inputs(Some(at), &mouse, -2.0, false, false, &mut held);
+        assert_eq!(turned, [MapInput::Move(at), MapInput::Wheel(at, -2.0)]);
+        // The focus of the gamepad presses a part by itself.
+        mouse.press(MouseButton::Left);
+        let focused = map_inputs(Some(at), &mouse, 0.0, false, true, &mut held);
+        assert_eq!(focused, [MapInput::Move(at)]);
+        held = true;
+        let hidden = map_inputs(None, &mouse, 0.0, false, false, &mut held);
+        assert_eq!(hidden, [MapInput::Leave]);
+        assert!(!held);
     }
 
     #[test]

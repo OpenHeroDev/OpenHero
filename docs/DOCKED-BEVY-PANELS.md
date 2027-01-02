@@ -73,7 +73,7 @@ Rebuild a window when at least one of these is true:
 - OpenHero adds its own buttons or pages to the window, and must inject them into the movie.
 - The window is mostly lists, icons, text and buttons, which Bevy UI draws well.
 
-Keep a window in Flash when it works, or when most of it is animated artwork that would have to be redrawn. The quickbars, the nameplates and the galaxy map are examples.
+Keep a window in Flash when it works, or when most of it is animated artwork that would have to be redrawn. The quickbars are an example. The galaxy map keeps the movie's artwork but is drawn in Bevy ([GALAXY-MAP-SPEC.md](GALAXY-MAP-SPEC.md)).
 
 ### Before writing code
 

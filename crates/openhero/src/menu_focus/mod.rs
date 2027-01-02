@@ -115,6 +115,7 @@
 //! Each of these has a plugin that [`MenuFocusPlugin`] adds.
 //!
 //! - `flash.rs` connects SWTOR's movie.
+//! - `galaxy_map.rs` connects OpenHero's galaxy map.
 //! - `keyboard.rs` is the on-screen keyboard, which opens for
 //!   [`MenuAct::EditText`].
 //! - `hints.rs` draws the marker around the target, the hint bar and the
@@ -130,6 +131,8 @@ mod drive;
 mod flash;
 #[cfg(feature = "flash_hud")]
 mod free_pointer;
+#[cfg(feature = "flash_hud")]
+mod galaxy_map;
 #[cfg(feature = "flash_hud")]
 mod hints;
 #[cfg(feature = "flash_hud")]
@@ -349,6 +352,7 @@ impl Plugin for MenuFocusPlugin {
         #[cfg(feature = "flash_hud")]
         app.add_plugins((
             flash::MovieMenusPlugin,
+            galaxy_map::GalaxyMapPadPlugin,
             symbols::SymbolsPlugin,
             hints::HintsPlugin,
             ring::RingPlugin,
