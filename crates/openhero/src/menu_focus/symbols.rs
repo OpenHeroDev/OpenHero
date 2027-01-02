@@ -1,6 +1,8 @@
 //! The buttons of the gamepad in use, as small drawings and as words.
 //!
-//! OpenHero draws them itself from circles, bars and letters. The hint bar
+//! OpenHero draws them itself from circles, bars and letters, because SWTOR
+//! has no pictures of them. Their bodies have the colours of SWTOR's interface,
+//! and the letters and shapes those of the gamepads. The hint bar
 //! uses [`draw`], and a tooltip that names a button uses [`press_to`]. A text
 //! about the game's controls uses [`source_name`]. The Xbox names are those of
 //! [`input::options::source_name`].
@@ -19,12 +21,15 @@ use super::nav::Dir;
 use super::steam_pads::{self, RealPad, SteamPads, VALVE};
 use super::targets::{Actions, Axis};
 use super::{MenuFocus, MenuFocusSet, MenuFocusSettings, Symbols};
+use crate::flash::retail_ui::TEXT_BRIGHT;
 use crate::flash::ui_theme;
 
 /// The inside of a drawn button, and its rim.
-const BODY: Color = Color::srgb(0.07, 0.09, 0.12);
-const RIM: Color = Color::srgb(0.80, 0.87, 0.93);
-const PLAIN: Color = ui_theme::TEXT_PRIMARY;
+const BODY: Color = Color::srgb(0.0, 0.07, 0.13);
+const RIM: Color = TEXT_BRIGHT;
+/// The cap of a stick.
+const CAP: Color = Color::srgb(0.04, 0.18, 0.28);
+const PLAIN: Color = TEXT_BRIGHT;
 const GREEN: Color = Color::srgb(0.49, 0.83, 0.42);
 const RED: Color = Color::srgb(0.96, 0.45, 0.42);
 const BLUE: Color = Color::srgb(0.47, 0.70, 0.98);
@@ -460,11 +465,8 @@ pub(crate) fn draw(
             // A stick from above: its cap inside the ring it moves in.
             to.spawn(disc(size, line, RIM.with_alpha(0.55)))
                 .with_children(|b| {
-                    b.spawn((
-                        outline(size * 0.68, line, true, RIM),
-                        BackgroundColor(ui_theme::PILL_BG),
-                    ))
-                    .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
+                    b.spawn((outline(size * 0.68, line, true, RIM), BackgroundColor(CAP)))
+                        .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
                 });
         }
         Symbol::DPad(axis) => {

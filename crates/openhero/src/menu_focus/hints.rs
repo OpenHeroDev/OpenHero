@@ -35,6 +35,9 @@ use super::{
     OpenWindow, Reader, TargetId, TargetKey, WindowId, WindowTraits, ids,
 };
 use crate::flash::inventory_ui::PlayerInventory;
+use crate::flash::retail_ui::{
+    HEADING, Part, RetailControl, RetailLabel, RetailPart, SIZE_BODY, TEXT,
+};
 use crate::flash::vendor::VendorSession;
 use crate::flash::{
     Feed, FlashSet, GameUiFont, GameUiFontBold, Overlay, game_windows, sheet_ui, ui_theme,
@@ -166,7 +169,7 @@ fn mark(
                 Marker,
                 marker_node(at),
                 Visibility::Visible,
-                BorderColor::all(ui_theme::TEXT_HEADER_GOLD),
+                BorderColor::all(HEADING),
                 Outline::new(Val::Px(1.0), Val::ZERO, Color::BLACK.with_alpha(0.7)),
                 GlobalZIndex(MARKER_LAYER),
             ));
@@ -652,6 +655,7 @@ fn draw_bar(
             border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
             ..default()
         },
+        RetailPart::new(Part::ContentFrame, scale),
         BackgroundColor(ui_theme::PANEL_BG.with_alpha(0.90)),
         BorderColor::all(ui_theme::BORDER_PANEL),
     ))
@@ -669,8 +673,8 @@ fn draw_bar(
                 }
                 b.spawn((
                     Text::new(hint.label.clone()),
-                    ui_theme::text_font(fonts.plain(), 14.0 * scale),
-                    TextColor(ui_theme::TEXT_PRIMARY),
+                    ui_theme::text_font(fonts.plain(), SIZE_BODY * scale),
+                    TextColor(TEXT),
                     TextLayout::no_wrap(),
                 ));
             });
@@ -954,7 +958,7 @@ struct Shape {
 
 impl Shape {
     const ROW: f32 = 30.0;
-    const TEXT: f32 = 15.0;
+    const TEXT: f32 = SIZE_BODY;
     const PAD: f32 = 6.0;
 
     fn new(choices: &Choices, scale: f32, room: Vec2) -> Self {
@@ -995,6 +999,7 @@ impl Shape {
     }
 }
 
+/// The list looks like the open list of SWTOR's dropdown menus.
 fn draw_list(
     commands: &mut Commands,
     choices: &Choices,
@@ -1004,6 +1009,7 @@ fn draw_list(
     at: Vec2,
     fonts: &Fonts,
 ) -> Entity {
+    let scale = shape.row / Shape::ROW;
     commands
         .spawn((
             Node {
@@ -1019,7 +1025,8 @@ fn draw_list(
                 border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                 ..default()
             },
-            ui_theme::panel_gradient(),
+            RetailPart::new(Part::DropdownList, scale),
+            BackgroundColor(ui_theme::PANEL_BG),
             BorderColor::all(ui_theme::BORDER_ACCENT),
             FocusPolicy::Block,
             GlobalZIndex(LIST_LAYER),
@@ -1038,16 +1045,20 @@ fn draw_list(
                         height: Val::Px(shape.row),
                         padding: UiRect::horizontal(Val::Px(shape.pad)),
                         align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
+                        // The art of a row ends a little under it.
+                        overflow: Overflow::clip_x(),
                         ..default()
                     },
+                    RetailPart::new(Part::DropdownRow, scale),
+                    RetailControl::default(),
                 ))
                 .with_children(|row| {
                     row.spawn((
                         Text::new(label.clone()),
                         ui_theme::text_font(fonts.plain(), shape.text),
-                        TextColor(ui_theme::TEXT_PRIMARY),
+                        TextColor(TEXT),
                         TextLayout::no_wrap(),
+                        RetailLabel,
                     ));
                 });
             }
