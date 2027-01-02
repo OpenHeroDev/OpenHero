@@ -4394,16 +4394,16 @@ pub fn prefetch_body_sets(install: std::sync::Arc<tor_vfs::Install>, body_types:
     if body_types.is_empty() {
         return;
     }
-    let pool = bevy::tasks::AsyncComputeTaskPool::get();
     BODY_SETS_BUILDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    pool.spawn(async move {
-        let _ = cached_clip_names(&install);
-        for body_type in body_types {
-            let _ = cached_body_set(&install, &body_type);
-        }
-        BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    })
-    .detach();
+    viewer::loaders::pool()
+        .spawn(async move {
+            let _ = cached_clip_names(&install);
+            for body_type in body_types {
+                let _ = cached_body_set(&install, &body_type);
+            }
+            BODY_SETS_BUILDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .detach();
 }
 
 /// How many [`prefetch_body_sets`] builds are still running.
@@ -4491,10 +4491,21 @@ pub fn arriving_player_plan(
     if let Some(look) = cached_arriving_look(&who) {
         return Some((who, look));
     }
-    let mut look = player_look(install, catalog, &who.appearance);
-    let wrec = who.weapon_record.as_deref().unwrap_or(&who.name);
-    let weapons = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
-    look.weapons = weapons;
+    let weapons = who.weapon_record.as_deref().unwrap_or(&who.name);
+    let look = armed_player_look(install, catalog, &who.appearance, weapons);
+    Some((who, look))
+}
+
+/// [`player_look`] with the weapons of the record `weapons`, and with the
+/// models of both.
+fn armed_player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    appearance: &fmt_swtor::appearance::Appearance,
+    weapons: &str,
+) -> AreaLook {
+    let mut look = player_look(install, catalog, appearance);
+    look.weapons = resolve_weapons(install, catalog, weapons, &look.outfit.body_type);
     prefetch_look_models(install, &mut look);
     for path in [
         look.weapons.melee.as_deref(),
@@ -4516,7 +4527,25 @@ pub fn arriving_player_plan(
             look.weapon_materials.push(mat_path);
         }
     }
-    Some((who, look))
+    look
+}
+
+/// Makes the whole look of the player `name` on the calling (worker) thread,
+/// for [`dress_made_player`]. Like [`dress_player`] it asks the host's filters
+/// for the gear and the weapons, and it does so on this thread.
+pub fn make_player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    name: &str,
+) -> Result<PlayerPrefetch, String> {
+    let appearance = player_appearance(install, catalog, name)?;
+    let weapons = filter_player_weapons(install, catalog);
+    let weapons = weapons.as_deref().unwrap_or(name);
+    let mut look = armed_player_look(install, catalog, &appearance, weapons);
+    let mut made = prefetch_player(install, &mut look);
+    made.name = name.to_string();
+    made.look = Some(look);
+    Ok(made)
 }
 
 /// The look [`dress_unit`] would dress the player's `appearance` in.
@@ -4791,7 +4820,6 @@ pub fn prefetch_arriving_player(
             .into_iter()
             .map(|(lib, _)| lib)
             .collect();
-        let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
         let painted = LookSkins::of(look, &mut cache.skins);
         let skins = if painted.is_empty() {
             vec![]
@@ -4805,7 +4833,7 @@ pub fn prefetch_arriving_player(
         PlayerPrefetch {
             name: who.name.clone(),
             look: Some(look.clone()),
-            images: viewer::materials::prebuild_images(&maps),
+            images: viewer::materials::prebuild_images(&libraries),
             gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
             skins,
             models,
@@ -4845,11 +4873,14 @@ fn parse_mem_available_kb(meminfo: &str) -> Option<u64> {
     })
 }
 
+/// The memory that programs can still take, in KiB. `None` where the system
+/// does not tell it this way.
+pub fn free_memory_kb() -> Option<u64> {
+    parse_mem_available_kb(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
 fn memory_allows_player_cache() -> bool {
-    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-        return true;
-    };
-    parse_mem_available_kb(&meminfo).is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
+    free_memory_kb().is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
 }
 
 /// Forgets the look kept between areas. Call it when the files a look is made
@@ -4928,7 +4959,6 @@ pub fn prefetch_player_beyond(
         .into_iter()
         .map(|(lib, _)| lib)
         .collect();
-    let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
     let start_over = cache.models.len().max(cache.meshes.pieces.len()) > LOOK_CACHE_MODELS;
     if start_over {
         cache.models.clear();
@@ -4955,7 +4985,7 @@ pub fn prefetch_player_beyond(
     PlayerPrefetch {
         name: String::new(),
         look: None,
-        images: viewer::materials::prebuild_images(&maps),
+        images: viewer::materials::prebuild_images(&libraries),
         gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
         skins,
         models,
@@ -5112,7 +5142,7 @@ pub fn prefetch_cast_looks(
             .collect()
     };
     CAST_PREFETCH_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    bevy::tasks::AsyncComputeTaskPool::get()
+    viewer::loaders::pool()
         .spawn(async move {
             if !speakers.is_empty() {
                 records.extend(catalog.objects(&install, &speakers).names.into_values());
@@ -5142,11 +5172,10 @@ pub fn prefetch_cast_looks(
                     .into_iter()
                     .map(|(lib, _)| lib)
                     .collect();
-                let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
                 let made = PlayerPrefetch {
                     name: record.clone(),
                     look: Some(look.clone()),
-                    images: viewer::materials::prebuild_images(&maps),
+                    images: viewer::materials::prebuild_images(&libraries),
                     gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
                     skins: prepare_look_skins(&install, &look, &libraries, &Default::default()),
                     models: Default::default(),
@@ -5201,6 +5230,49 @@ pub fn dress_player(
         &ReadModels::new(),
         None,
         vec![],
+    )
+}
+
+/// As [`dress_player`], from the look that [`make_player_look`] made.
+#[allow(clippy::too_many_arguments)]
+pub fn dress_made_player(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    clip_names: &mut Option<String>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    mut made: PlayerPrefetch,
+) -> Option<Entity> {
+    let started = std::time::Instant::now();
+    let mut mesh_cache = OutfitMeshCache::default();
+    let name = std::mem::take(&mut made.name);
+    let look = made.look.take();
+    let models = made.give(library, meshes, &mut mesh_cache);
+    let give = format!(
+        "give {:.0} ms (made ahead)",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    dress_player_with(
+        commands,
+        game,
+        install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        meshes,
+        materials,
+        images,
+        &name,
+        &mut mesh_cache,
+        &models,
+        look.as_ref(),
+        vec![give],
     )
 }
 
@@ -6814,16 +6886,32 @@ impl CutsceneAnim {
         } else if released {
             self.gesture = None;
         }
-        // The actor's turn and nudge from its mark follow the clip that
-        // shows: the gesture, else the posture.
-        let (turn, offset) = self
-            .gesture
-            .as_ref()
-            .or(self.posture.as_ref())
-            .map_or((0.0, Vec2::ZERO), |g| (g.turn, g.offset));
+        let (turn, offset) = self.stance();
         let k = (dt / crossfade.max(0.01)).min(1.0);
         self.turn += (turn - self.turn) * k;
         self.offset += (offset - self.offset) * k;
+    }
+
+    /// The actor's turn and nudge from its mark. They follow the clip that
+    /// shows: the gesture, else the posture.
+    fn stance(&self) -> (f32, Vec2) {
+        self.gesture
+            .as_ref()
+            .or(self.posture.as_ref())
+            .map_or((0.0, Vec2::ZERO), |g| (g.turn, g.offset))
+    }
+
+    /// Ends every blend at once and leaves the playheads where they are. The
+    /// actors of a scene that has yet to begin stand in the first pose of
+    /// their clips this way.
+    pub fn settle(&mut self) {
+        self.snapshot = None;
+        self.capture = false;
+        self.outgoing = None;
+        for clip in [&mut self.posture, &mut self.gesture].into_iter().flatten() {
+            clip.weight = 1.0;
+        }
+        (self.turn, self.offset) = self.stance();
     }
 }
 
@@ -7373,9 +7461,8 @@ pub fn lip_sync(
     cutscene: Res<CutsceneState>,
     mut preloaded: Option<ResMut<PreloadedFaceLines>>,
     mut missing_fxa: Local<std::collections::HashSet<String>>,
-    time: Res<Time>,
-    // The node whose face waits for the scene to be read, and for how long.
-    mut waited: Local<(Option<i64>, f32)>,
+    // The node whose face waits for the scene to be read.
+    mut waits: Local<Option<i64>>,
     bodies: Query<(
         Entity,
         &SkinnedBody,
@@ -7395,19 +7482,19 @@ pub fn lip_sync(
     let g = &mut *game;
     let Some(t) = &mut g.talk else {
         cut_faces();
-        *waited = (None, 0.0);
+        *waits = None;
         return;
     };
     if t.faced == t.walk.at {
         return;
     }
-    if waited.0 != t.walk.at {
+    if *waits != t.walk.at {
         cut_faces();
-        *waited = (t.walk.at, 0.0);
+        *waits = t.walk.at;
     }
-    // Until then the first line would go to the main NPC, whoever says it.
-    if !cutscene.knows_speakers(&t.name) {
-        waited.1 += time.delta_secs();
+    // Until then the first line would go to the main NPC, whoever says it. Its
+    // voice waits for the same moment, so both begin at their start.
+    if t.held || !cutscene.knows_speakers(&t.name) {
         return;
     }
     t.faced = t.walk.at;
@@ -7532,10 +7619,9 @@ pub fn lip_sync(
             let said = format!("face: {label} says node {node_id} ({:.1} s)", line.length());
             println!("{said}");
             g.log.push(said);
-            // As far in as it would be had it not waited.
             commands
                 .entity(entity)
-                .try_insert(FacePlayback::new(line, waited.1));
+                .try_insert(FacePlayback::new(line, 0.0));
         }
         Err(e) => {
             let said = format!("face: {label}, node {node_id}: {e}");
@@ -9110,6 +9196,7 @@ pub fn animate_skinned_bodies(
             stats.hidden += 1;
             continue;
         }
+        let scene_held = game.talk.as_ref().is_some_and(|t| t.held);
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
         let legs = player_legs(&game, &body.weights);
@@ -9871,7 +9958,11 @@ pub fn animate_skinned_bodies(
         }
         // Step any active cutscene posture, outgoing crossfade, and gesture,
         // on the cutscene timeline's own clock.
-        body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
+        if scene_held {
+            body.cutscene_anim.settle();
+        } else {
+            body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
+        }
         if skip_visual_pose {
             if !body.cloth.is_empty() {
                 // Kept for the next cloth step. The solver resets the cloth
@@ -11658,6 +11749,41 @@ mod gait_tests {
         assert!(places[1].translation.z > 1.9);
         // The pelvis is not in the chain, so it does not move.
         assert_eq!(places[2].translation, Vec3::new(0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn the_actors_of_a_held_scene_stand_in_the_first_pose_of_their_clips() {
+        let clip = std::sync::Arc::new(fmt_swtor::jba::Jba {
+            length: 2.0,
+            fps: 30.0,
+            frames: 61,
+            bones: vec![],
+            root_motion: Default::default(),
+        });
+        let play = |start: f32, rotation: f32| {
+            let playback = swtor_story::cutscene::Playback {
+                start,
+                rotation,
+                ..Default::default()
+            };
+            ActiveGesture::new(clip.clone(), vec![], 0.0, false).with_playback(&playback)
+        };
+        let mut anim = CutsceneAnim {
+            last_pose: Some(vec![]),
+            ..Default::default()
+        };
+        anim.play(play(0.0, 0.0));
+        anim.step(0.5);
+        anim.play(play(0.75, 90.0));
+        anim.settle();
+        let clip = anim.gesture.as_ref().unwrap();
+        assert_eq!((clip.weight, clip.time), (1.0, 0.75));
+        assert!(anim.outgoing.is_none() && anim.snapshot.is_none() && !anim.capture);
+        assert_eq!(anim.turn, clip.turn);
+        assert!(anim.turn != 0.0);
+        // The scene goes on from there.
+        anim.step(0.1);
+        assert!((anim.gesture.as_ref().unwrap().time - 0.85).abs() < 1e-5);
     }
 
     #[test]
@@ -13717,6 +13843,7 @@ mod m1_tests {
             foe_toughness: Default::default(),
             bar: vec![],
             bar_layout: vec![],
+            wheel_places: Default::default(),
             bar_keys: vec![],
             hud_pointer: false,
             hud_clicks: vec![],
@@ -15235,8 +15362,7 @@ mod m1_tests {
                     .map(|(l, _)| l)
                     .collect();
             let skins_leg = prepare_look_skins(&install, &look, &[], &Default::default());
-            let maps_leg: Vec<_> = mat_libs_leg.iter().flat_map(|l| l.maps()).collect();
-            let prebuilt_imgs_leg = viewer::materials::prebuild_images(&maps_leg);
+            let prebuilt_imgs_leg = viewer::materials::prebuild_images(&mat_libs_leg);
 
             let mat_libs_prep: Vec<swtor_world::materials::Library> =
                 decode_look_materials(&install, &jobs)
@@ -15244,8 +15370,7 @@ mod m1_tests {
                     .map(|(l, _)| l)
                     .collect();
             let skins_prep = prepare_look_skins(&install, &look, &[], &Default::default());
-            let maps_prep: Vec<_> = mat_libs_prep.iter().flat_map(|l| l.maps()).collect();
-            let prebuilt_imgs_prep = viewer::materials::prebuild_images(&maps_prep);
+            let prebuilt_imgs_prep = viewer::materials::prebuild_images(&mat_libs_prep);
 
             let mut world_leg = World::new();
             world_leg.init_resource::<Assets<Mesh>>();
@@ -15810,8 +15935,7 @@ mod m1_tests {
         library.absorb_gpu_images(viewer::materials::prebuild_gpu_images(
             made.iter().map(|(made, _)| made),
         ));
-        let maps: Vec<_> = made.iter().flat_map(|(made, _)| made.maps()).collect();
-        let images = viewer::materials::prebuild_images(&maps);
+        let images = viewer::materials::prebuild_images(made.iter().map(|(made, _)| made));
         library.absorb_with_images(made.into_iter().map(|(made, _)| made).collect(), images);
         library.add_prepared(painted);
         let read = library.textures_read();
@@ -16714,6 +16838,7 @@ mod m1_tests {
             npc: None,
             npc_position: None,
             faced: None,
+            held: false,
         });
         world.resource_mut::<Game>().talk = talk;
     }
@@ -17680,6 +17805,131 @@ mod m1_tests {
         run(&mut world, 4);
         assert!(world.get::<FacePlayback>(long).is_none());
         assert_eq!(shown(&world, long).0, 0.0);
+    }
+
+    /// Nobody can tell who says the first line before its scene has been read.
+    /// The voice waits for that as well (`viewer_talk::speak`), so the lips
+    /// must not be ahead of it afterwards.
+    #[test]
+    fn a_line_that_waited_for_its_scene_moves_the_lips_from_its_start() {
+        use fmt_swtor::cnv::{Conversation, Node};
+        let tmp = std::env::temp_dir().join(format!("openhero-lips-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("Assets")).unwrap();
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.insert_resource(CutsceneState {
+            active: true,
+            conversation: "cnv.test".into(),
+            loading: true,
+            ..default()
+        });
+        world.insert_resource(AreaMaterials {
+            install: std::sync::Arc::new(tor_vfs::Install::open(&tmp).unwrap()),
+            library: viewer::materials::Library::with_budget(0),
+            reported: 0,
+            enabled: false,
+            draw_distance: 0.0,
+            prop_budget: 0,
+            decode_budget: 0,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        });
+        let set = make_test_animation_set(make_test_skeleton());
+        let player = spawn_wrinkled_body(&mut world, &set);
+        world
+            .entity_mut(player)
+            .insert((Body(PLAYER), Visibility::Inherited));
+        world.get_mut::<SkinnedBody>(player).unwrap().body_type = "bfn".into();
+        // A line of the player's own, whose face a worker has read.
+        let mut ready = PreloadedFaceLines::default();
+        ready.lines.insert(
+            ("cnv.test".into(), 1, "bfn".into(), true),
+            Ok(test_line(60.0)),
+        );
+        world.insert_resource(ready);
+        set_talk(&mut world, Some("cnv.test"));
+        let talk = world.resource_mut::<Game>().into_inner();
+        let talk = talk.talk.as_mut().unwrap();
+        let line = Node {
+            id: 1,
+            line: Some(("str.cnv.test".into(), 5)),
+            ..Default::default()
+        };
+        talk.walk = viewer::talk::Walk::new(
+            Conversation {
+                nodes: vec![line],
+                root: vec![1],
+                ..Default::default()
+            },
+            1,
+        );
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(lip_sync);
+        let mut run = |world: &mut World| {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(100));
+            schedule.run(world);
+        };
+        for _ in 0..10 {
+            run(&mut world);
+            assert!(world.get::<FacePlayback>(player).is_none());
+        }
+        world.resource_mut::<CutsceneState>().loading = false;
+        run(&mut world);
+        let face = world.get::<FacePlayback>(player).expect("the line's face");
+        assert_eq!(face.clock, 0.0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_actor_begins_its_clip_when_the_scene_begins() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<ClipClock>();
+        world.init_resource::<driven::ClipBank>();
+        world.init_resource::<driven::Asks>();
+        world.init_resource::<driven::PlayerLocked>();
+        world.init_resource::<Walk>();
+        world.init_resource::<driven::Bolts>();
+        world.init_resource::<driven::CombatSoundQueue>();
+        world.init_resource::<driven::DefeatRagdolls>();
+        let set = make_test_animation_set(make_test_skeleton());
+        let actor = spawn_wrinkled_body(&mut world, &set);
+        set_talk(&mut world, Some("cnv.intro"));
+        let hold = |world: &mut World, held: bool| {
+            let mut game = world.resource_mut::<Game>();
+            game.talk.as_mut().unwrap().held = held;
+        };
+        hold(&mut world, true);
+        let mut body = world.get_mut::<SkinnedBody>(actor).unwrap();
+        let clip = ActiveGesture::new(idle_clip(), vec![], 0.0, false);
+        body.cutscene_anim.play(clip);
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate_skinned_bodies);
+        let mut run = |world: &mut World, frames: usize| {
+            for _ in 0..frames {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(50));
+                schedule.run(world);
+            }
+            let body = world.get::<SkinnedBody>(actor).unwrap();
+            let clip = body.cutscene_anim.gesture.as_ref().unwrap();
+            (clip.weight, clip.time)
+        };
+        assert_eq!(run(&mut world, 20), (1.0, 0.0));
+        hold(&mut world, false);
+        let (weight, time) = run(&mut world, 4);
+        assert!(weight == 1.0 && (time - 0.2).abs() < 1e-4, "{time}");
     }
 
     #[test]

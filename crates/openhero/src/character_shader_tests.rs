@@ -121,6 +121,9 @@ struct LightProbes {
 @group(0) @binding(2) var<storage, read> clustered_lights: ClusteredLights;
 @group(0) @binding(3) var<uniform> globals: Globals;
 @group(0) @binding(4) var directional_shadow_textures: texture_depth_2d_array;
+#ifdef SURFACE_LAMPS_ARE_USABLE
+@group(0) @binding(41) var<storage> surface_lamps: array<vec4<f32>>;
+#endif
 #ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
 @group(0) @binding(17) var screen_space_ambient_occlusion_texture: texture_2d<f32>;
 #endif
@@ -133,6 +136,13 @@ struct LightProbes {
 @group(0) @binding(7) var specular_environment_map: texture_cube<f32>;
 #endif
 #endif
+"#,
+        ),
+        (
+            "bevy_pbr::utils",
+            r#"
+#define_import_path bevy_pbr::utils
+fn one_at_a_time(own: u32) -> u32 { return own; }
 "#,
         ),
         (
@@ -356,6 +366,9 @@ struct MaterialIndices {
 #endif
 #import bevy_pbr::pbr_types::{PbrInput, StandardMaterial}
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    return pbr_input_from_material_slot(in, is_front, 0u);
+}
+fn pbr_input_from_material_slot(in: VertexOutput, is_front: bool, slot: u32) -> PbrInput {
     var out: PbrInput;
     out.world_position = in.world_position;
     out.world_normal = in.world_normal;
@@ -708,6 +721,9 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
                     if shared.contains(&name) {
                         let mut bdefs = vdefs.clone();
                         bdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                        // A graphics card that can share also has the buffer
+                        // with the lamps.
+                        bdefs.push(ShaderDefVal::Bool("SURFACE_LAMPS_ARE_USABLE".into(), true));
                         if let Err(err) = cache.get(0, id, &bdefs) {
                             panic!(
                                 "WGSL validation failed for {name} (shared, variant {variant_idx}, palette {use_palette}, minspec {minspec}): {err:?}"
@@ -970,15 +986,15 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
     let shadow_probe_src = r#"
 #import bevy_pbr::forward_io::{VertexOutput, FragmentOutput}
 #import viewer::swtor_lighting::swtor_fetch_directional_shadow_tiered
-#import viewer::swtor_char_lighting::{SwtorLightingUniform, swtor_fetch_directional_shadow_ex}
+#import viewer::swtor_char_lighting::swtor_fetch_directional_shadow_ex
+
+@group(2) @binding(0) var room: texture_2d<f32>;
 
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
-    var u: SwtorLightingUniform;
-    u.cloud_flags = vec4<f32>(0.0, 1.0, 0.0, 0.0);
     let env_s = swtor_fetch_directional_shadow_tiered(0u, in.world_position, in.world_normal, -10.0, in.position.xy, 5u);
-    let char_s = swtor_fetch_directional_shadow_ex(0u, in.world_position, in.world_normal, -10.0, in.position.xy, u, false, 0u);
+    let char_s = swtor_fetch_directional_shadow_ex(0u, in.world_position, in.world_normal, -10.0, in.position.xy, room, false, 0u);
     out.color = vec4<f32>(env_s, char_s, 0.0, 1.0);
     return out;
 }
@@ -1579,6 +1595,15 @@ fn wgsl_body<'a>(src: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("the shader has no {name}"))
 }
 
+/// The third channel of a compressed normal map comes from a square root, and
+/// the root of a number below 0 would make the pixel black.
+#[test]
+fn a_steep_normal_from_a_compressed_map_is_still_a_number() {
+    let bevy = include_str!("../../../third_party/bevy_pbr/src/render/pbr_functions.wgsl");
+    let body = wgsl_body(bevy, "apply_normal_mapping");
+    assert!(body.contains("Nt.z = sqrt(max(1.0 - dot(Nt.xy, Nt.xy), 0.0));"));
+}
+
 /// The game adds a world glow at its own strength, in sRGB and after the fog.
 /// Adding it in linear space makes a fixture far too bright.
 #[test]
@@ -1600,7 +1625,7 @@ fn a_world_glow_is_added_in_srgb_after_the_fog() {
         ),
     ] {
         for term in [
-            "clamp(1.4 - fogged.w, 0.0, 1.0)",
+            "clamp(1.4 - fog.fog_val.w, 0.0, 1.0)",
             "swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)",
         ] {
             assert!(body.contains(term), "{surface} needs {term}");

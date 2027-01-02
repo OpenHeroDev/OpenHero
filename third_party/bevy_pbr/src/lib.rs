@@ -214,6 +214,7 @@ impl Plugin for PbrPlugin {
         app.register_asset_reflect::<StandardMaterial>()
             .init_resource::<DefaultOpaqueRendererMethod>()
             .init_resource::<SpotLightShadowMap>() // OpenHero change
+            .init_resource::<SpotLightShadowLayers>() // OpenHero change
             .init_resource::<SpotShadowMapCounts>() // OpenHero change
             .add_plugins((
                 MeshRenderPlugin {
@@ -229,7 +230,10 @@ impl Plugin for PbrPlugin {
                 },
                 ScreenSpaceAmbientOcclusionPlugin,
                 FogPlugin,
-                ExtractResourcePlugin::<DefaultOpaqueRendererMethod>::default(),
+                (
+                    ExtractResourcePlugin::<DefaultOpaqueRendererMethod>::default(),
+                    ExtractResourcePlugin::<SpotLightShadowLayers>::default(), // OpenHero change
+                ),
                 SyncComponentPlugin::<ShadowFilteringMethod, Self>::default(),
                 LightmapPlugin,
                 LightProbePlugin,
@@ -376,6 +380,7 @@ impl Plugin for PbrPlugin {
                     init_shadow_samplers,
                     init_global_clusterable_object_meta,
                     init_spot_shadow_meta, // OpenHero change
+                    init_surface_lamps, // OpenHero change
                     init_fallback_bindless_resources,
                 ),
             )
@@ -421,6 +426,7 @@ impl Plugin for PbrPlugin {
             .insert_resource(spot_shadow_map_counts) // OpenHero change
             .init_resource::<RenderSpotShadowRevisions>() // OpenHero change
             .init_gpu_resource::<SpotShadowCache>() // OpenHero change
+            .init_schedule(KeptSpotShadow) // OpenHero change
             .allow_ambiguous_resource::<RenderMaterialBindings>();
 
         render_app.world_mut().add_observer(add_light_view_entities);

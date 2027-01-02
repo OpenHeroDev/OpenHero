@@ -8,7 +8,8 @@
 //! are drawn as SWTOR's name plates are, and it stands where the target's own
 //! plate would. What a card shows is lined up when it is clicked, and is then used
 //! by the same rules as a quickbar press (`viewer_combat::tactical`) or a
-//! click in the bag (`commands::USE_LINED_UP_ITEM`). The look is the strip's (`tactical_ui`).
+//! click in the bag (`commands::USE_LINED_UP_ITEM`). The look is the strip's
+//! (`tactical_ui`), with SWTOR's own slots, arrows and bars.
 
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
@@ -21,7 +22,8 @@ use sim::demo::PLAYER;
 
 use super::inventory_ui::PlayerInventory;
 use super::kit::{Middle, Paint, Parent};
-use super::tactical_ui::{self, Icons, Point, layout as strip};
+use super::retail_ui::{HEADING, Part, RetailControl, RetailPart, TEXT_BRIGHT};
+use super::tactical_ui::{self, Icons, Stand, layout as strip};
 use super::{Feed, GameUiFont, Overlay, ui_theme};
 
 /// Every position, in the strip's design units.
@@ -406,7 +408,7 @@ pub(super) fn update(
     install: Option<Res<viewer::SharedInstall>>,
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
-    mut buttons: Query<(&Interaction, &Click, &mut BackgroundColor), Clicked>,
+    buttons: Query<(&Interaction, &Click), Clicked>,
     mut nodes: Query<&mut Node>,
     (fills, cast_fills): (
         Query<Entity, With<HealthFill>>,
@@ -494,9 +496,7 @@ pub(super) fn update(
     for pick in picks {
         apply(g, &lists, pick, stands.is_some());
     }
-    for (interaction, click, mut fill) in &mut buttons {
-        let hovered = *interaction != Interaction::None;
-        fill.set_if_neq(fill_of(*click, hovered));
+    for (interaction, click) in &buttons {
         if *interaction == Interaction::Pressed {
             let (card, pick) = match *click {
                 Click::Cycle(card, by) => (card, Pick::Cycle(by)),
@@ -782,15 +782,6 @@ fn cast_of(g: &crate::Game, u: &sim::Unit) -> Option<(Casting, u32)> {
     Some((casting, (full * 1_000 / length) as u32))
 }
 
-fn fill_of(click: Click, hovered: bool) -> BackgroundColor {
-    BackgroundColor(match (click, hovered) {
-        (Click::Cycle(..), true) => ui_theme::ROW_HOVER_BG.with_alpha(0.45),
-        (Click::Cycle(..), false) => Color::NONE,
-        (Click::Use(_), true) => ui_theme::ROW_SELECTED_BG,
-        (Click::Use(_), false) => ui_theme::INPUT_BG,
-    })
-}
-
 /// `health` and `cast` are how full those bars are, in thousandths.
 fn draw(
     commands: &mut Commands,
@@ -875,40 +866,54 @@ fn outlined(
     paint.write(to, (x, y, w), Middle, text, size, tone, true);
 }
 
+/// The dark trough of a bar. Its border is the room around the full part.
+fn trough(paint: &Paint, (x, y, w, h): (f32, f32, f32, f32)) -> impl Bundle + use<> {
+    (
+        Node {
+            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
+            ..paint.place(x, y, w, h)
+        },
+        RetailPart::new(Part::BarTrough, paint.scale),
+        BackgroundColor(Color::BLACK.with_alpha(0.8)),
+        BorderColor::all(Color::BLACK),
+    )
+}
+
+/// The full part of a bar, `full` thousandths of its trough. SWTOR's art for
+/// it is green only, and these bars have the colour of what they show.
+fn filling(paint: &Paint, full: u32) -> Node {
+    Node {
+        width: Val::Percent(full as f32 * 0.1),
+        height: Val::Percent(100.0),
+        // The trough has round ends.
+        border_radius: ui_theme::radius(3.0 * paint.scale),
+        ..default()
+    }
+}
+
 /// What the target is casting: gold while an interrupt would stop it, and the
 /// grey when nothing does.
 fn cast_bar(to: &mut Parent, paint: &Paint, casting: &Casting, full: u32) {
     use layout::*;
     let tone = if casting.stops {
-        ui_theme::TEXT_HEADER_GOLD
+        HEADING
     } else {
         let [_, r, g, b] = FIXED_CAST_COLOUR.to_be_bytes();
         Color::srgb_u8(r, g, b)
     };
-    to.spawn((
-        Node {
-            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
-            ..paint.place(0.0, 0.0, WIDTH, CAST)
-        },
-        BackgroundColor(Color::BLACK.with_alpha(0.8)),
-        BorderColor::all(Color::BLACK),
-    ))
-    .with_children(|b| {
-        b.spawn((
-            CastFill,
-            Node {
-                width: Val::Percent(full as f32 * 0.1),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(tone.mix(&Color::BLACK, 0.3), 0.0),
-                ColorStop::percent(tone.mix(&Color::BLACK, 0.6), 100.0),
-            ])),
-        ));
-    });
+    to.spawn(trough(paint, (0.0, 0.0, WIDTH, CAST)))
+        .with_children(|b| {
+            b.spawn((
+                CastFill,
+                filling(paint, full),
+                BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                    ColorStop::percent(tone.mix(&Color::BLACK, 0.3), 0.0),
+                    ColorStop::percent(tone.mix(&Color::BLACK, 0.6), 100.0),
+                ])),
+            ));
+        });
     let at = (WIDTH * 0.5, CAST * 0.5, WIDTH);
-    outlined(to, paint, at, &casting.name, 11.0, ui_theme::TEXT_PRIMARY);
+    outlined(to, paint, at, &casting.name, 11.0, TEXT_BRIGHT);
 }
 
 /// The target's name and health, as SWTOR's name plates have them: the name
@@ -918,36 +923,25 @@ fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
     let at = (WIDTH * 0.5, NAME_TOP + NAME * 0.5, WIDTH);
     outlined(to, paint, at, &v.name, 15.0, v.tone);
     let (w, h) = BAR;
-    to.spawn((
-        Node {
-            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
-            ..paint.place((WIDTH - w) * 0.5, NAME_TOP + NAME, w, h)
-        },
-        BackgroundColor(Color::BLACK.with_alpha(0.8)),
-        BorderColor::all(Color::BLACK),
-    ))
-    .with_children(|b| {
-        // Lit along the top, as the game's bars are.
-        let lit = v.tone.mix(&Color::WHITE, 0.35);
-        let deep = v.tone.mix(&Color::BLACK, 0.45);
-        b.spawn((
-            HealthFill,
-            Node {
-                width: Val::Percent(health as f32 * 0.1),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(lit, 0.0),
-                ColorStop::percent(v.tone, 40.0),
-                ColorStop::percent(deep, 100.0),
-            ])),
-        ));
-    });
+    to.spawn(trough(paint, ((WIDTH - w) * 0.5, NAME_TOP + NAME, w, h)))
+        .with_children(|b| {
+            // Lit along the top, as the game's bars are.
+            let lit = v.tone.mix(&Color::WHITE, 0.35);
+            let deep = v.tone.mix(&Color::BLACK, 0.45);
+            b.spawn((
+                HealthFill,
+                filling(paint, health),
+                BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                    ColorStop::percent(lit, 0.0),
+                    ColorStop::percent(v.tone, 40.0),
+                    ColorStop::percent(deep, 100.0),
+                ])),
+            ));
+        });
 }
 
 /// Card `n`, `y` down: an arrow, the entry's icon and another arrow, with
-/// nothing behind them. The chosen one's icon has a gold rim that glows.
+/// nothing behind them. The chosen one's icon has the glow of a selected slot.
 fn card(
     to: &mut Parent,
     paint: &Paint,
@@ -958,55 +952,42 @@ fn card(
     use layout::*;
     let x = card_left(n);
     let (w, h) = CARD;
-    let node = tactical_ui::slot_node(paint, x + (w - ICON) * 0.5, y + (h - ICON) * 0.5, ICON);
-    let click = Click::Use(n);
+    let place = (x + (w - ICON) * 0.5, y + (h - ICON) * 0.5, ICON);
     let Some(shown) = shown else {
-        to.spawn((
-            node,
-            BackgroundColor(ui_theme::INPUT_BG.with_alpha(0.5)),
-            BorderColor::all(ui_theme::BORDER_SUBTLE),
-        ));
+        tactical_ui::slot_box(to, paint, place, Stand::default());
         return;
     };
     if shown.turns {
-        for (by, top, point) in [(-1, y, Point::Up), (1, y + h - ARROW, Point::Down)] {
-            let click = Click::Cycle(n, by);
+        for (by, top, glyph) in [(-1, y, "arrow_up"), (1, y + h - ARROW, "arrow_down")] {
+            let glyph = Part::Glyph(glyph);
+            let size = glyph.natural_size();
+            // SWTOR's icon button would hide the world behind the arrow. So
+            // the arrow has only the sheen of a slot, while the mouse is on it.
             to.spawn((
                 Button,
-                click,
-                Node {
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_LG * paint.scale),
-                    ..paint.place(x, top, w, ARROW)
-                },
-                fill_of(click, false),
+                Click::Cycle(n, by),
+                paint.place(x, top, w, ARROW),
+                RetailPart::new(Part::SlotHover, paint.scale),
+                RetailControl::default(),
             ))
             .with_children(|b| {
-                let middle = ARROW * 0.5 - 3.0 * f32::from(by);
-                for (off, tone) in [
-                    (1.5, Color::BLACK.with_alpha(0.8)),
-                    (0.0, ui_theme::BORDER_ACCENT.with_alpha(1.0)),
-                ] {
-                    let at = (w * 0.5 + off, middle + off);
-                    tactical_ui::chevron(b, paint, at, 11.0, point, tone);
-                }
+                let (left, top) = ((w - size.x) * 0.5, (ARROW - size.y) * 0.5);
+                b.spawn((
+                    paint.place(left, top, size.x, size.y),
+                    RetailPart::new(glyph, paint.scale),
+                ));
             });
         }
     }
 
-    let (rim, glow) = if chosen == Some(n) {
-        (ui_theme::BORDER_GOLD, ui_theme::gold_glow())
-    } else {
-        (ui_theme::BORDER_PANEL, ui_theme::card_shadow())
+    let stand = Stand {
+        clicks: true,
+        chosen: chosen == Some(n),
+        ..default()
     };
-    to.spawn((
-        Button,
-        click,
-        node,
-        fill_of(click, false),
-        BorderColor::all(rim),
-        glow,
-    ))
-    .with_children(|b| {
+    let mut made = tactical_ui::slot_box(to, paint, place, stand);
+    made.insert(Click::Use(n));
+    made.with_children(|b| {
         let light = if shown.dim { 0.38 } else { 1.0 };
         tactical_ui::slot_face(b, paint, ICON, &shown.name, shown.icon.as_ref(), light);
         if let Some(count) = shown.count {
@@ -1019,7 +1000,7 @@ fn card(
             b.spawn((
                 Text::new(left.to_string()),
                 ui_theme::text_font(tactical_ui::bold(paint), 19.0 * paint.scale),
-                TextColor(ui_theme::TEXT_PRIMARY),
+                TextColor(TEXT_BRIGHT),
                 tactical_ui::shadow(paint),
             ));
         }
@@ -1029,7 +1010,7 @@ fn card(
 /// The name of what the chosen card shows.
 fn caption(to: &mut Parent, paint: &Paint, name: &str, middle: f32) {
     let at = (layout::WIDTH * 0.5, middle, layout::WIDTH);
-    outlined(to, paint, at, name, 13.0, ui_theme::TEXT_HEADER_GOLD);
+    outlined(to, paint, at, name, 13.0, HEADING);
 }
 
 #[cfg(test)]
@@ -1397,6 +1378,15 @@ mod tests {
         ];
         assert_eq!(clicks.len(), want.len());
         assert!(want.iter().all(|c| clicks.contains(c)), "{clicks:?}");
+        // The whole width of the card turns it, not only the arrow's picture.
+        let mut q = world.query::<(&Click, &Node)>();
+        for (click, node) in q.iter(&world) {
+            let (w, h) = match click {
+                Click::Cycle(..) => (layout::CARD.0, layout::ARROW),
+                Click::Use(_) => (layout::ICON, layout::ICON),
+            };
+            assert_eq!((node.width, node.height), (Val::Px(w), Val::Px(h)));
+        }
         let middle = |n| Vec2::new(layout::card_left(n) + 5.0, layout::CARDS_TOP + 5.0);
         let top = layout::CARDS_TOP;
         assert_eq!(

@@ -13,10 +13,6 @@ use input::{Modifiers, PadButton};
 use std::collections::HashSet;
 use viewer::Game;
 
-/// How long a gamepad button has to be held for the ring of windows, in
-/// seconds. A shorter press is a tap.
-pub const START_HOLD_SECONDS: f32 = input::HOLD_SECONDS;
-
 /// Trigger travel below which a trigger counts as let go. It is lower than
 /// the travel that starts an action, so a trigger that is let go slowly does
 /// not start one.

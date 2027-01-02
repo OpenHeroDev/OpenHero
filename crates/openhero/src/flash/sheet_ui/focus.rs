@@ -9,8 +9,9 @@ use flash_hud::hsl_enums as con;
 use flash_hud::panels::ItemEntry;
 
 use super::super::inventory_ui::{PlayerInventory, slot_matches};
+use super::super::retail_ui::HEADING;
 use super::super::vendor::VendorSession;
-use super::super::{Feed, Overlay, Slot, ui_theme};
+use super::super::{Feed, Overlay, Slot};
 use super::data::{self, TreePlaces};
 use super::draw::View;
 use super::{Action, List, SheetState, Side, Tab, Which, bag_item, layout, number, send};
@@ -744,7 +745,7 @@ pub(super) fn worn_lines(item: &ItemEntry, inventory: &PlayerInventory) -> Vec<(
     let mut lines = Vec::new();
     for worn in worn_like(item, inventory) {
         let tip = data::item_tip(worn, inventory, "");
-        lines.push(("Worn now:".to_string(), ui_theme::TEXT_HEADER_GOLD));
+        lines.push(("Worn now:".to_string(), HEADING));
         lines.push((tip.title, tip.colour));
         lines.extend(tip.lines);
     }

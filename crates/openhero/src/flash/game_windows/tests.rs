@@ -228,6 +228,8 @@ fn drawn_nodes(
         vendor,
         inventory,
         credits: 500,
+        lit: None,
+        held: None,
         paint: Paint {
             scale: 1.0,
             ..default()
@@ -320,6 +322,148 @@ fn every_page_draws_inside_its_window() {
     let works = |p: &(Rect, Option<Act>)| matches!(p.1, Some(Act::Menu(_)));
     // All but the latest update and the tutorials, which have nothing to show.
     assert_eq!(menu.iter().filter(|p| works(p)).count(), MENU.len() - 2);
+}
+
+#[test]
+fn a_vendors_page_fills_the_frame_evenly() {
+    const PADDING: f32 = 8.0;
+    let (x, y, w, h) = layout::VENDOR_FRAME;
+    let frame = Rect::new(x, y, x + w, y + h);
+    let inner = frame.inflate(-PADDING);
+    let bar = layout::SCROLL_BAR.0.natural_size().x;
+    assert_eq!(layout::VENDOR_SCROLL + bar, inner.max.x);
+    for back in [false, true] {
+        let (slot, panel) = layout::vendor_row(back);
+        let slot = Vec2::new(slot, slot + 50.0);
+        let panel = Vec2::new(panel, panel + layout::VENDOR_PANEL.x);
+        assert!(slot.y <= panel.x || panel.y <= slot.x, "{slot} {panel}");
+        // The row begins at the padding and ends that far before the bar.
+        assert_eq!(slot.x.min(panel.x), inner.min.x);
+        assert_eq!(slot.y.max(panel.y), layout::VENDOR_SCROLL - PADDING);
+    }
+    // The pulldowns fill the line over the rows.
+    for line in [&layout::SALE_PULLDOWNS[..], &layout::OTHER_PULLDOWNS[..]] {
+        let (first, last) = (line[0], line[line.len() - 1]);
+        assert_eq!((first.0, last.0 + last.2), (inner.min.x, inner.max.x));
+        assert!(line.iter().all(|place| place.1 == inner.min.y));
+    }
+    let top = layout::VENDOR_TOP + 3.0;
+    assert_eq!(top, inner.min.y + layout::PULLDOWN + PADDING);
+    let rows = layout::VENDOR_PITCH * (layout::VENDOR_ROWS - 1) as f32;
+    assert_eq!(top + rows + layout::VENDOR_PANEL.y, inner.max.y);
+}
+
+#[test]
+fn a_vendors_tabs_stand_on_the_frame_and_the_margins_are_equal() {
+    const MARGIN: f32 = 10.0;
+    let design = layout::design(Win::Vendor);
+    let (x, y, w, h) = layout::VENDOR_FRAME;
+    let (left, top, wide, tall) = layout::VENDOR_TAB;
+    assert_eq!(top + tall, y);
+    assert!(left >= x && left + 2.0 * layout::VENDOR_TAB_PITCH + wide <= x + w);
+    let (money, under, width, height) = layout::VENDOR_MONEY;
+    assert_eq!([x, top], [MARGIN; 2]);
+    assert_eq!([design.x - x - w, design.y - under - height], [MARGIN; 2]);
+    assert_eq!(money + width, x + w);
+    assert_eq!(layout::VENDOR_STRIP, y + h + MARGIN);
+}
+
+/// The room around the buttons is that of SWTOR's menu on every screen. The
+/// art of the frame keeps its size while the buttons grow.
+#[test]
+fn the_escape_menu_keeps_its_margins_on_a_large_screen() {
+    for stage in [Vec2::new(1920.0, 1080.0), Vec2::new(3840.0, 2160.0)] {
+        let (size, range) = layout::frame_size(Win::Escape, stage, 1.0.into());
+        let [left, top, right, bottom] = crate::flash::docks::insets(ESCAPE_ID);
+        let place = [
+            left / stage.x,
+            top / stage.y,
+            (size.x - right) / stage.x,
+            (size.y - bottom) / stage.y,
+        ];
+        let [x0, y0, x1, y1] = layout::inside(Win::Escape, place, stage);
+        let inside = Vec2::new(x1 - x0, y1 - y0) * stage;
+        let scale = (inside / layout::design(Win::Escape)).min_element();
+        // The frame has whole pixels.
+        assert!((scale - range.pixels()).abs() < 0.01, "{stage}: {scale}");
+    }
+}
+
+#[test]
+fn the_list_of_an_open_pulldown_lies_over_the_rows() {
+    let names: Vec<(u32, &str, u32)> = (1..=30).map(|n| (n, "Strike", n)).collect();
+    let vendor = busy_vendor(24);
+    for (win, state) in all_states() {
+        let Some(pull) = state.pull else { continue };
+        let parts = drawn(win, &state, &vendor, &bar(&names));
+        let entry = |act: &Option<Act>| match act {
+            Some(Act::Pick(of, _)) => *of == pull,
+            Some(Act::Missing(name)) => OTHER_GROUPS.contains(name),
+            _ => false,
+        };
+        let first = parts.iter().position(|(_, act)| entry(act));
+        let first = first.expect("an entry");
+        // Nothing of the window is drawn after the list begins.
+        assert!(parts[first..].iter().all(|(_, act)| entry(act)));
+        let list = parts[first - 1].0;
+        assert_eq!(parts[first - 1].1, Some(Act::Block));
+        for (at, _) in &parts[first..] {
+            assert!(list.contains(at.min) && list.contains(at.max), "{at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_part_lights_up_under_the_pointer_and_goes_down_when_held() {
+    use PointerState::{Down, Over, Up};
+    let part = |act| Part(Win::Vendor, act);
+    let (buy, other) = (part(Act::Offer(1)), part(Act::Offer(2)));
+    assert_eq!(pointer_on(buy, None, None), Up);
+    assert_eq!(pointer_on(buy, Some(buy), None), Over);
+    assert_eq!(pointer_on(buy, Some(other), None), Up);
+    assert_eq!(pointer_on(buy, Some(buy), Some(buy)), Down);
+    // The pointer left it with the button down, and the next part stays dark.
+    assert_eq!(pointer_on(buy, Some(other), Some(buy)), Up);
+    assert_eq!(pointer_on(other, Some(other), Some(buy)), Up);
+    // The bar follows a pointer that slips off it.
+    let track = part(Act::Track);
+    assert_eq!(pointer_on(track, None, Some(track)), Down);
+    // What does nothing never lights up, and it is the same part everywhere.
+    let block = part(Act::Block);
+    assert_eq!(pointer_on(block, Some(block), Some(block)), Up);
+}
+
+/// Every control has its state from the start, and no `Interaction` of its
+/// own, which would play the sounds a second time.
+#[test]
+fn the_controls_begin_with_the_state_they_are_in() {
+    let names: Vec<(u32, &str, u32)> = (1..=30).map(|n| (n, "Strike", n)).collect();
+    let (slots, vendor) = (bar(&names), busy_vendor(24));
+    for (win, state) in all_states() {
+        let inventory = worn_out();
+        let (mut world, nodes) = drawn_nodes(win, &state, &vendor, &slots, &inventory);
+        for (entity, _) in &nodes {
+            let Some(Part(_, act)) = world.get::<Part>(*entity).copied() else {
+                continue;
+            };
+            let Some(control) = world.get::<RetailControl>(*entity) else {
+                // Only the box behind the list of a pulldown has none.
+                assert_eq!(act, Act::Block, "{win:?}");
+                continue;
+            };
+            assert_eq!(control.pointer, Some(PointerState::Up), "{win:?} {act:?}");
+            let works = !matches!(act, Act::Block | Act::Missing(_));
+            assert_eq!(control.disabled, !works, "{win:?} {act:?}");
+            if let Act::Page(page) = act {
+                assert_eq!(control.selected, page == state.page);
+            }
+            if let Act::Open(pull) = act {
+                assert_eq!(control.selected, state.pull == Some(pull));
+            }
+        }
+        let mut live = world.query::<&Interaction>();
+        assert_eq!(live.iter(&world).count(), 0, "{win:?}");
+    }
 }
 
 /// Three vendors of the game, from their records to the window's rows.

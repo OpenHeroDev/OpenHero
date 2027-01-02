@@ -30,6 +30,15 @@ impl ForceRewardType {
             Self::DarkSide => [0.88, 0.16, 0.18],
         }
     }
+
+    /// The colour of the wheel's lit piece. On a reply without points it keeps
+    /// SWTOR's own light.
+    pub const fn piece_color(self) -> Option<[f32; 3]> {
+        match self {
+            Self::None => None,
+            Self::LightSide | Self::DarkSide => Some(self.color()),
+        }
+    }
 }
 
 /// `as.HSLEnums.Enums.CNVSTATUS_*` values from `ui_hud`.

@@ -3,9 +3,11 @@
 //! Bevy only asks for a piece's shaders once a camera sees the piece, and it
 //! leaves the piece out of the picture until they are compiled. This module
 //! asks for them ahead of time, with the same key Bevy would use, so that the
-//! pipeline Bevy looks for later is already there. It is used in two places:
+//! pipeline Bevy looks for later is already there. It is used in three places:
 //!
 //! - A body's new look stays hidden until it can be drawn ([`crate::look_swap`]).
+//! - The props at a place that the camera is going to jump to are ready before
+//!   it does ([`PiecesAhead`]).
 //! - The pieces of an area that the camera does not see yet have their shaders
 //!   prepared behind the loading screen ([`WarmUp`]).
 
@@ -140,6 +142,12 @@ pub(crate) struct HeldPieces {
     found: Mutex<Vec<(Entity, Piece)>>,
 }
 
+/// Pieces that come into view soon, under the name of an entity that is no
+/// body, such as the camera. They are asked about like those of a body, and
+/// [`PieceProbe::ready`] answers for that entity.
+#[derive(Resource, Default)]
+pub struct PiecesAhead(pub Option<(Entity, Vec<Entity>)>);
+
 /// The steps that collect the pieces of the bodies asked about.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PieceSet {
@@ -160,6 +168,7 @@ impl Plugin for PieceReadyPlugin {
         let probe = PieceProbe::default();
         app.insert_resource(probe.clone())
             .init_resource::<HeldPieces>()
+            .init_resource::<PiecesAhead>()
             .init_resource::<WarmUp>()
             .init_resource::<MaterialNames>()
             .configure_sets(

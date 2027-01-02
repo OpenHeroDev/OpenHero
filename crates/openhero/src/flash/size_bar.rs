@@ -14,6 +14,7 @@ use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 use input::options::{MENU_SCALE_MAX, MENU_SCALE_MIN, Menu, WantedSize};
 
+use super::retail_ui::{Part, PointerState, RetailControl, RetailPart, TEXT, VALUE};
 use super::window_frame::RustWindowFrames;
 use super::{GameUiFont, Overlay, ui_theme};
 use crate::menu_focus::{Axis, MenuAct, MenuHand, MenuPress, MenuTarget, movie_window_id};
@@ -244,6 +245,8 @@ struct Drawn {
     part: f32,
     usual: f32,
     percent: Option<u32>,
+    /// What the mouse or the gamepad does with the bar.
+    pointer: PointerState,
     inv_ui: f32,
 }
 
@@ -480,6 +483,12 @@ pub(super) fn show(
             usual: bar.range.part(bar.range.usual),
             percent: (held.is_some() || *interaction != Interaction::None)
                 .then(|| (size * 100.0).round() as u32),
+            pointer: match interaction {
+                _ if held.is_some() => PointerState::Down,
+                Interaction::Pressed => PointerState::Down,
+                Interaction::Hovered => PointerState::Over,
+                Interaction::None => PointerState::Up,
+            },
             inv_ui,
         };
         if shown.drawn != Some(drawn) {
@@ -517,10 +526,9 @@ fn place_of(bar: &Bar, inv_ui: f32) -> Node {
     }
 }
 
-/// The line with its knob, a notch at the usual size and, while the mouse is on
-/// it, the size in percent.
+/// SWTOR's slider without its arrows, a notch at the usual size and, while the
+/// mouse is on it, the size in percent.
 fn draw(parent: &mut ChildSpawnerCommands, bar: Drawn, font: Option<&Handle<Font>>) {
-    let lit = bar.percent.is_some();
     let px = |n: f32| Val::Px(n * bar.inv_ui);
     let block = |x: f32, width: f32, height: f32| Node {
         position_type: PositionType::Absolute,
@@ -530,44 +538,31 @@ fn draw(parent: &mut ChildSpawnerCommands, bar: Drawn, font: Option<&Handle<Font
         height: px(height),
         ..default()
     };
+    // The bar is a little smaller than SWTOR's slider, and its art with it.
+    let art = |part: Part, height: f32| {
+        RetailPart::new(part, height / part.natural_size().y * bar.inv_ui)
+    };
+    // The bar itself takes the mouse, and the pieces show what it does.
+    let state = RetailControl {
+        pointer: Some(bar.pointer),
+        ..default()
+    };
     let knob = TRACK_LEFT + bar.part * TRACK;
     parent.spawn((
-        Node {
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::MAX,
-            ..block(0.0, BAR.x, DRAWN_HEIGHT)
-        },
+        block(0.0, BAR.x, DRAWN_HEIGHT),
+        art(Part::SliderTrack, DRAWN_HEIGHT),
+        state.clone(),
         BackgroundColor(ui_theme::INPUT_BG),
-        BorderColor::all(if lit {
-            ui_theme::BORDER_HOVER
-        } else {
-            ui_theme::BORDER_PANEL
-        }),
-    ));
-    parent.spawn((
-        block(TRACK_LEFT, TRACK, 2.0),
-        BackgroundColor(ui_theme::BORDER_PANEL),
-    ));
-    parent.spawn((
-        block(TRACK_LEFT, bar.part * TRACK, 2.0),
-        BackgroundColor(ui_theme::BORDER_ACCENT),
     ));
     parent.spawn((
         block(TRACK_LEFT + bar.usual * TRACK - 0.5, 1.0, 8.0),
-        BackgroundColor(ui_theme::TEXT_MUTED),
+        BackgroundColor(TEXT),
     ));
     parent.spawn((
-        Node {
-            border: UiRect::all(px(1.0)),
-            border_radius: BorderRadius::MAX,
-            ..block(knob - KNOB * 0.5, KNOB, KNOB)
-        },
-        BackgroundColor(if lit {
-            ui_theme::TEXT_PRIMARY
-        } else {
-            ui_theme::TEXT_HEADER_CYAN
-        }),
-        BorderColor::all(ui_theme::INPUT_BG),
+        block(knob - KNOB * 0.5, KNOB, KNOB),
+        art(Part::SliderKnob, KNOB),
+        state,
+        BackgroundColor(VALUE),
     ));
     let Some(percent) = bar.percent else {
         return;
@@ -579,19 +574,17 @@ fn draw(parent: &mut ChildSpawnerCommands, bar: Drawn, font: Option<&Handle<Font
                 right: px(BAR.x + 4.0),
                 top: px((BAR.y - 20.0) * 0.5),
                 height: px(20.0),
-                padding: UiRect::horizontal(px(7.0)),
+                padding: UiRect::horizontal(px(8.0)),
                 align_items: AlignItems::Center,
-                border: UiRect::all(px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                 ..default()
             },
+            art(Part::TextInput, 20.0),
             BackgroundColor(ui_theme::INPUT_BG),
-            BorderColor::all(ui_theme::BORDER_HOVER),
         ))
         .with_child((
             Text::new(format!("{percent}%")),
             ui_theme::text_font(font, 13.0 * bar.inv_ui),
-            TextColor(ui_theme::TEXT_PRIMARY),
+            TextColor(VALUE),
             TextLayout::no_wrap(),
         ));
 }
@@ -774,9 +767,54 @@ mod tests {
         assert!(bars.has_mouse(None));
     }
 
+    #[test]
+    fn the_knob_is_drawn_where_the_mouse_takes_it() {
+        use super::super::window_frame::pad_tests::drawn;
+
+        for (part, lit) in [(0.0, false), (0.35, true), (1.0, true)] {
+            let inv_ui = 0.5;
+            let bar = Drawn {
+                part,
+                usual: 0.5,
+                percent: lit.then_some(100),
+                pointer: PointerState::Over,
+                inv_ui,
+            };
+            let mut app = drawn(UVec2::new(400, 100), |commands| {
+                commands
+                    .spawn(Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(200.0),
+                        width: Val::Px(BAR.x * inv_ui),
+                        height: Val::Px(BAR.y * inv_ui),
+                        ..default()
+                    })
+                    .with_children(|p| draw(p, bar, None));
+            });
+            let world = app.world_mut();
+            let pieces: Vec<(Part, Node, Option<PointerState>)> = world
+                .query::<(&RetailPart, &Node, Option<&RetailControl>)>()
+                .iter(world)
+                .map(|(art, node, state)| (art.part, node.clone(), state.and_then(|s| s.pointer)))
+                .collect();
+            let find = |part: Part| pieces.iter().find(|piece| piece.0 == part);
+            let (_, track, state) = find(Part::SliderTrack).expect("the track");
+            assert_eq!(track.width, Val::Px(BAR.x * inv_ui));
+            assert_eq!(*state, Some(PointerState::Over));
+            let (_, knob, state) = find(Part::SliderKnob).expect("the knob");
+            let middle = (TRACK_LEFT + part * TRACK) * inv_ui;
+            let Val::Px(left) = knob.left else {
+                panic!("{:?}", knob.left);
+            };
+            assert!((left + KNOB * 0.5 * inv_ui - middle).abs() < 1e-3);
+            assert_eq!(*state, Some(PointerState::Over));
+            assert_eq!(find(Part::TextInput).is_some(), lit);
+        }
+    }
+
     /// Draws the bar in the top edge of a window to a picture without the game:
-    /// to look at, not to pass or fail. The window's frame is the game's art, so
-    /// plain colours stand for it.
+    /// to look at, not to pass or fail. The window's frame and the bar are the
+    /// game's art, so plain colours stand for them.
     ///
     /// `BAR_OUT=<folder> cargo test -p openhero bar_pictures -- --ignored`
     #[test]
@@ -851,6 +889,11 @@ mod tests {
                 part: range.part(size),
                 usual: range.part(range.usual),
                 percent: held.then(|| (size * 100.0).round() as u32),
+                pointer: if held {
+                    PointerState::Down
+                } else {
+                    PointerState::Up
+                },
                 inv_ui: 1.0,
             };
             let font = font.clone();

@@ -3,11 +3,13 @@
 //! to node, and work out the camera each line asks for. The viewer draws
 //! what this decides; nothing here needs one, so it is tested without a GPU.
 
-use fmt_swtor::cnv::{CameraAction, CameraActionKind, Conversation};
-use fmt_swtor::qst::Quest;
-use std::collections::HashMap;
+use fmt_swtor::cnv::{CameraAction, CameraActionKind, Conversation, Node, QuestCondition, Truth};
+use fmt_swtor::qst::{Quest, UNSTARTED_STATE};
+use sim::quests::Progress;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
-use swtor_prep::camera::{self, CameraClip, CameraPose, Conventions, Easing, Placement};
+use swtor_prep::camera::{self, ActorMark, CameraClip, CameraPose, Conventions, Easing, Placement};
 use swtor_prep::conventions::{self, FramedCamera};
 use swtor_prep::math::{Quat, Transform, V3};
 /// The catalog and what a conversation's objects resolve to, re-exported
@@ -43,9 +45,93 @@ fn is_repeatable(quest: u64, quests: &HashMap<u64, Quest>, log: &sim::quests::Lo
     quests.get(&quest).is_some_and(|q| q.repeatable) && !log.is_held_back(quest)
 }
 
+/// The states conversations see `quest` in, `None` when it is not held.
+fn states_of(quest: u64, quests: &HashMap<u64, Quest>, log: &sim::quests::Log) -> Option<Vec<i64>> {
+    match log.progress(quest)? {
+        Progress::At(step) => Some(
+            quests
+                .get(&quest)
+                .map(|record| record.states_at(step))
+                .unwrap_or_default(),
+        ),
+        // A finished quest is in the shared state of a quest's last
+        // step, as the game shows it to conversations. One that can be
+        // taken again is also in the state the nodes that grant it test
+        // for [verify: the two together].
+        Progress::Done => {
+            let mut states = vec![fmt_swtor::qst::FINAL_STATE];
+            if is_repeatable(quest, quests, log) {
+                states.push(UNSTARTED_STATE);
+            }
+            Some(states)
+        }
+    }
+}
+
+/// Whether a quest condition holds for a quest in `states` (`None`: not held).
+fn holds(q: &QuestCondition, states: Option<Vec<i64>>) -> bool {
+    match (states, q.steps.is_empty()) {
+        (Some(states), false) => q.steps.iter().any(|s| states.contains(s)),
+        (None, false) => q.steps.contains(&UNSTARTED_STATE),
+        (at, true) => q.flag.is_none_or(|f| f == at.is_some()),
+    }
+}
+
+/// The value of a condition's term `r` for this player, as far as it is known.
+fn value_of(
+    r: u64,
+    quests: &HashMap<u64, Quest>,
+    log: &sim::quests::Log,
+    class: &str,
+    female: bool,
+) -> Option<i64> {
+    fmt_swtor::cnv::player_term(r, class, female)
+        .or_else(|| log.variable(quest_of_variable(r), r))
+        .or_else(|| quest_term(r, quests, log, 0))
+        .or_else(|| starting_value(r, quests))
+}
+
+/// The nodes that can follow `from`, which comes first, through branches that
+/// are `open`. It walks 400 nodes at most.
+fn reachable<'a>(c: &'a Conversation, from: i64, open: &dyn Fn(&Node) -> bool) -> Vec<&'a Node> {
+    const MAX_NODES: usize = 400;
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::from([from]);
+    let mut out = Vec::new();
+    while let Some(id) = queue.pop_front() {
+        if seen.len() >= MAX_NODES || !seen.insert(id) {
+            continue;
+        }
+        let Some(node) = c.resolve(id) else {
+            continue;
+        };
+        out.push(node);
+        let next = node.next.iter().filter_map(|n| c.resolve(*n));
+        queue.extend(next.filter(|n| open(n)).map(|n| n.id));
+    }
+    out
+}
+
+/// The missions that `n` gives. It grants them, or its hook starts them. One
+/// that it ends as well is a reward and no mission to play.
+fn given_by(n: &Node) -> impl Iterator<Item = u64> + '_ {
+    let started = n.hook.filter(|(_, state, _)| *state == UNSTARTED_STATE);
+    let given = n.grants.iter().copied();
+    given
+        .chain(started.map(|(quest, ..)| quest))
+        .filter(|q| !n.ends.contains(q))
+}
+
+/// The missions that a conversation can give.
+pub fn missions_given(c: &Conversation) -> HashSet<u64> {
+    c.nodes.iter().flat_map(given_by).collect()
+}
+
 /// Where the conversation starts for a player of `class` with this quest
 /// log: its quest steps, and the quest variables earlier choices saved
-/// ([`fmt_swtor::cnv::Conversation::start_with`]).
+/// ([`fmt_swtor::cnv::Conversation::start_with`]). If that start is about no
+/// mission they hold and offers none, the conversation gives a mission that they
+/// gave up once more ([`start_again`]).
 pub fn start(
     c: &Conversation,
     quests: &HashMap<u64, Quest>,
@@ -53,35 +139,122 @@ pub fn start(
     class: &str,
     female: bool,
 ) -> Option<i64> {
-    let value = |r: u64| {
-        fmt_swtor::cnv::player_term(r, class, female)
-            .or_else(|| log.variable(quest_of_variable(r), r))
-            .or_else(|| quest_term(r, quests, log, 0))
-            .or_else(|| starting_value(r, quests))
+    opening(c, quests, log, class, female).map(|(start, _)| start)
+}
+
+/// [`start`], and the missions the player gave up that it gives once more.
+fn opening(
+    c: &Conversation,
+    quests: &HashMap<u64, Quest>,
+    log: &sim::quests::Log,
+    class: &str,
+    female: bool,
+) -> Option<(i64, Vec<u64>)> {
+    let usual = c
+        .start_with(&|q| states_of(q, quests, log), &|r| {
+            value_of(r, quests, log, class, female)
+        })
+        .map(|n| n.id);
+    start_again(c, quests, log, class, female, usual).or_else(|| Some((usual?, Vec::new())))
+}
+
+/// The start that gives a mission the player gave up or failed once more, and
+/// the missions it gives.
+///
+/// The talk that ends one mission often gives the next one, and it opens only
+/// on the last step of the first. That step is over for good, so a mission
+/// given up after such a talk was lost. What the talk asks of a finished
+/// mission therefore counts as met here, as it was when the mission was given.
+///
+/// The start the talk opens on otherwise, `usual`, goes first if it is about a
+/// mission the player holds or offers them one.
+fn start_again(
+    c: &Conversation,
+    quests: &HashMap<u64, Quest>,
+    log: &sim::quests::Log,
+    class: &str,
+    female: bool,
+    usual: Option<i64>,
+) -> Option<(i64, Vec<u64>)> {
+    let gives = |n: &Node, q: &u64| given_by(n).any(|given| given == *q);
+    let given_up: Vec<u64> = log
+        .abandoned()
+        .filter(|q| log.progress(*q).is_none() && !log.is_held_back(*q))
+        .filter(|q| c.nodes.iter().any(|n| gives(n, q)))
+        .collect();
+    if given_up.is_empty() {
+        return None;
+    }
+    if let Some(usual) = usual {
+        let held = |q: u64| log.step(q).is_some();
+        let shown = |q: u64| quests.get(&q).is_some_and(|q| !q.hidden);
+        let about_held = |n: &&Node| {
+            let asks = n.quests.iter().map(|q| q.quest);
+            let sets = n.action.iter().map(|(q, _)| *q);
+            asks.chain(sets).any(|q| held(q) && shown(q))
+                || n.ends.iter().any(|q| held(*q))
+                || n.hook.is_some_and(|(q, ..)| held(q))
+        };
+        let nodes = open_nodes(c, usual, quests, log, class, female);
+        if nodes.iter().any(about_held) || !offered(&nodes, quests, log).is_empty() {
+            return None;
+        }
+    }
+    let over = |q: u64| log.progress(q) == Some(Progress::Done);
+    let met = |q: &QuestCondition| {
+        if over(q.quest) {
+            q.steps.is_empty() && q.flag != Some(false)
+                || q.steps.iter().any(|s| *s != UNSTARTED_STATE)
+        } else {
+            holds(q, states_of(q.quest, quests, log))
+        }
     };
-    c.start_with(
-        &|q| match log.progress(q)? {
-            sim::quests::Progress::At(step) => Some(
-                quests
-                    .get(&q)
-                    .map(|quest| quest.states_at(step))
-                    .unwrap_or_default(),
-            ),
-            // A finished quest is in the shared state of a quest's last
-            // step, as the game shows it to conversations. One that can be
-            // taken again is also in the state the nodes that grant it test
-            // for [verify: the two together].
-            sim::quests::Progress::Done => {
-                let mut states = vec![fmt_swtor::qst::FINAL_STATE];
-                if is_repeatable(q, quests, log) {
-                    states.push(fmt_swtor::qst::UNSTARTED_STATE);
-                }
-                Some(states)
+    let states = |q: u64| {
+        if !over(q) {
+            return states_of(q, quests, log);
+        }
+        let asked = c.nodes.iter().flat_map(|n| &n.quests);
+        let steps = asked.filter(|a| a.quest == q).flat_map(|a| &a.steps);
+        Some(steps.copied().filter(|s| *s != UNSTARTED_STATE).collect())
+    };
+    // The choices saved in finished missions decide among the starts. If they
+    // rule out every start, they were made in this talk, so they count as not
+    // made yet.
+    for choices_made in [true, false] {
+        let value = |r: u64| {
+            let quest = quest_of_variable(r);
+            let changed = over(quest) || given_up.contains(&quest);
+            if changed && quest_term(r, quests, log, 0).is_some() {
+                // Whether it was held or finished was different then.
+                None
+            } else if over(quest) && !choices_made {
+                starting_value(r, quests)
+            } else {
+                value_of(r, quests, log, class, female)
             }
-        },
-        &value,
-    )
-    .map(|n| n.id)
+        };
+        let term = |r: u64| value(r).or_else(|| c.sets_variable(r).then_some(0));
+        let open = |n: &Node| {
+            n.allows(class, female)
+                && n.quests.iter().all(met)
+                && fmt_swtor::cnv::eval_condition(&n.condition, &term) != Truth::False
+        };
+        let given_from = |start: i64| -> Vec<u64> {
+            let nodes = reachable(c, start, &open);
+            let given = |q: &u64| nodes.iter().any(|n| gives(n, q));
+            given_up.iter().copied().filter(given).collect()
+        };
+        let giving: Vec<i64> = c
+            .root
+            .iter()
+            .copied()
+            .filter(|id| c.resolve(*id).is_some_and(open) && !given_from(*id).is_empty())
+            .collect();
+        if let Some(n) = c.start_among(&giving, &states, &value) {
+            return Some((n.id, given_from(n.id)));
+        }
+    }
+    None
 }
 
 /// The missions a conversation would offer this player now: from the start
@@ -101,77 +274,70 @@ pub fn offers(
     class: &str,
     female: bool,
 ) -> Vec<u64> {
-    /// How many nodes a search walks at most.
-    const MAX_NODES: usize = 400;
-    let Some(start) = start(c, quests, log, class, female) else {
+    let Some((start, again)) = opening(c, quests, log, class, female) else {
         return Vec::new();
     };
-    let value = |r: u64| {
-        fmt_swtor::cnv::player_term(r, class, female)
-            .or_else(|| log.variable(quest_of_variable(r), r))
-            .or_else(|| quest_term(r, quests, log, 0))
-            .or_else(|| starting_value(r, quests))
-    };
+    let nodes = open_nodes(c, start, quests, log, class, female);
+    let mut out = offered(&nodes, quests, log);
+    for q in again {
+        if !out.contains(&q) {
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// The nodes this player can come to from `start`.
+fn open_nodes<'a>(
+    c: &'a Conversation,
+    start: i64,
+    quests: &HashMap<u64, Quest>,
+    log: &sim::quests::Log,
+    class: &str,
+    female: bool,
+) -> Vec<&'a Node> {
     // A variable this conversation sets but the character hasn't is 0, as
     // in `Conversation::start_with`.
-    let term = |r: u64| value(r).or_else(|| c.sets_variable(r).then_some(0));
-    let holds = |q: &fmt_swtor::cnv::QuestCondition| {
-        let states = match log.progress(q.quest) {
-            None => None,
-            Some(sim::quests::Progress::Done) if is_repeatable(q.quest, quests, log) => {
-                Some(vec![fmt_swtor::qst::UNSTARTED_STATE])
-            }
-            Some(sim::quests::Progress::Done) => Some(vec![]),
-            Some(sim::quests::Progress::At(step)) => Some(
-                quests
-                    .get(&q.quest)
-                    .map(|quest| quest.states_at(step))
-                    .unwrap_or_default(),
-            ),
-        };
-        match (states, q.steps.is_empty()) {
-            (Some(states), false) => q.steps.iter().any(|s| states.contains(s)),
-            (None, false) => q.steps.contains(&fmt_swtor::qst::UNSTARTED_STATE),
-            (at, true) => q.flag.is_none_or(|f| f == at.is_some()),
-        }
+    let term = |r: u64| {
+        value_of(r, quests, log, class, female).or_else(|| c.sets_variable(r).then_some(0))
     };
-    let mut seen = std::collections::HashSet::new();
-    let mut queue = std::collections::VecDeque::from([start]);
-    let mut out = Vec::new();
-    while let Some(id) = queue.pop_front() {
-        if seen.len() >= MAX_NODES || !seen.insert(id) {
-            continue;
-        }
-        let Some(node) = c.resolve(id) else {
-            continue;
+    let met = |q: &QuestCondition| {
+        let states = match log.progress(q.quest) {
+            Some(Progress::Done) if is_repeatable(q.quest, quests, log) => {
+                Some(vec![UNSTARTED_STATE])
+            }
+            Some(Progress::Done) => Some(vec![]),
+            _ => states_of(q.quest, quests, log),
         };
+        holds(q, states)
+    };
+    // A branch the character can't take is dropped, as the game would
+    // (unlike a walk, which keeps them all rather than stall).
+    reachable(c, start, &|n| {
+        n.allows(class, female)
+            && n.quests.iter().all(met)
+            && fmt_swtor::cnv::eval_condition(&n.condition, &term) != Truth::False
+    })
+}
+
+/// The missions that `nodes` grant and the player could take now.
+fn offered(nodes: &[&Node], quests: &HashMap<u64, Quest>, log: &sim::quests::Log) -> Vec<u64> {
+    let mut out = Vec::new();
+    for node in nodes {
         for q in &node.grants {
-            let open = match log.progress(*q) {
+            let can_take = match log.progress(*q) {
                 None => !log.is_held_back(*q),
-                Some(sim::quests::Progress::At(_)) => false,
-                Some(sim::quests::Progress::Done) => is_repeatable(*q, quests, log),
+                Some(Progress::At(_)) => false,
+                Some(Progress::Done) => is_repeatable(*q, quests, log),
             };
             let eligible = ((*q & 0xffff_ffff_ffff) << 16) | fmt_swtor::qst::QUEST_TERM_ELIGIBLE;
-            if open
+            if can_take
                 && !node.ends.contains(q)
                 && !out.contains(q)
                 && quest_term(eligible, quests, log, 0) != Some(0)
             {
                 out.push(*q);
             }
-        }
-        // A branch the character can't take is dropped, as the game would
-        // (unlike a walk, which keeps them all rather than stall).
-        for b in node
-            .next
-            .iter()
-            .filter_map(|n| c.resolve(*n))
-            .filter(|n| n.allows(class, female) && n.quests.iter().all(holds))
-            .filter(|n| {
-                fmt_swtor::cnv::eval_condition(&n.condition, &term) != fmt_swtor::cnv::Truth::False
-            })
-        {
-            queue.push_back(b.id);
         }
     }
     out
@@ -245,7 +411,8 @@ pub fn quest_of_variable(variable: u64) -> u64 {
 /// Playing a conversation: the node it is at and what can follow.
 #[derive(Debug, Clone)]
 pub struct Walk {
-    pub conversation: Conversation,
+    /// Shared, so that a copy of the walk can look ahead ([`Walk::next_stops`]).
+    pub conversation: Arc<Conversation>,
     pub at: Option<i64>,
     /// Every node the walk has entered, in order, start included: the game
     /// drains it to apply what each node does to the quest log
@@ -305,6 +472,10 @@ pub fn wheel_text(line: &str) -> String {
 
 impl Walk {
     pub fn new(conversation: Conversation, start: i64) -> Walk {
+        Walk::through(conversation.into(), start)
+    }
+
+    fn through(conversation: Arc<Conversation>, start: i64) -> Walk {
         let mut walk = Walk {
             conversation,
             at: Some(start),
@@ -326,7 +497,7 @@ impl Walk {
         let mute = std::mem::take(&mut self.mute);
         let unprompted = std::mem::take(&mut self.unprompted);
         let conversation = std::mem::take(&mut self.conversation);
-        *self = Walk::new(conversation, start);
+        *self = Walk::through(conversation, start);
         self.starting = starting;
         self.mute = mute;
         self.unprompted = unprompted;
@@ -520,6 +691,19 @@ impl Walk {
                 }
             }
         }
+    }
+
+    /// Where the walk can stop next: the node that each of the options leads
+    /// to, past the silent ones on the way.
+    pub fn next_stops(&self, class: &str, female: bool) -> Vec<&Node> {
+        (0..self.options_for(class, female).len())
+            .filter_map(|option| {
+                let mut ahead = self.clone();
+                ahead.pick_for(class, female, option);
+                ahead.skip_silent_routing(class, female);
+                self.conversation.node(ahead.at?)
+            })
+            .collect()
     }
 
     /// Follow option `i` (0-based); the end of the conversation when there
@@ -753,15 +937,36 @@ impl Camera {
     }
 }
 
-/// A conversation's stage, placed in the area by the player's own actor
-/// mark: the stage's actor mark for the player says where it stands, so
-/// undoing that from the player's place gives the stage's origin.
-pub fn stage(
+/// A conversation's stage as the install has it, before it is placed in the
+/// area.
+pub struct StageToPlace {
+    name: String,
+    conventions: Conventions,
+    marks: Vec<FramedCamera>,
+    /// The mark of the player's own actor.
+    player: ActorMark,
+}
+
+impl StageToPlace {
+    /// Places the stage by the player's own actor mark: the mark says where
+    /// it stands, so undoing that from the player's place gives the stage's
+    /// origin.
+    pub fn placed(self, place: &Placement) -> Stage {
+        Stage {
+            origin: camera::stage_origin(place, &self.player, &self.conventions),
+            name: self.name,
+            conventions: self.conventions,
+            marks: self.marks,
+        }
+    }
+}
+
+/// Reads a conversation's stage and settles how its marks are read.
+pub fn read_stage(
     catalog: &PrototypeCatalog,
     install: &tor_vfs::Install,
     conversation: &Conversation,
-    place: Placement,
-) -> Result<Stage, String> {
+) -> Result<StageToPlace, String> {
     let want = conversation
         .stage
         .as_deref()
@@ -783,7 +988,6 @@ pub fn stage(
     let Some(player) = player else {
         return Err(format!("{name}: no player mark (PC1) to place it by"));
     };
-    let origin = camera::stage_origin(&place, &player, &conventions);
     let marks = known
         .cameras
         .into_iter()
@@ -792,11 +996,11 @@ pub fn stage(
             ..camera_mark
         })
         .collect();
-    Ok(Stage {
+    Ok(StageToPlace {
         name,
-        origin,
         conventions,
         marks,
+        player,
     })
 }
 
@@ -833,6 +1037,56 @@ pub fn view(pose: &CameraPose) -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_next_stops_are_past_the_silent_nodes() {
+        let said = |id: i64| Some(("str.cnv.test".to_string(), id as u64));
+        let node = |id: i64, next: &[i64]| Node {
+            id,
+            next: next.to_vec(),
+            ..Default::default()
+        };
+        // Node 1 is said by someone and leads to two replies. The first one
+        // leads on past a silent node.
+        let conversation = Conversation {
+            nodes: vec![
+                Node {
+                    speaker: Some(9),
+                    line: said(1),
+                    ..node(1, &[2, 3])
+                },
+                Node {
+                    line: said(2),
+                    ..node(2, &[4])
+                },
+                Node {
+                    line: said(3),
+                    ..node(3, &[])
+                },
+                node(4, &[5]),
+                Node {
+                    speaker: Some(9),
+                    line: said(5),
+                    ..node(5, &[])
+                },
+            ],
+            root: vec![1],
+            ..Default::default()
+        };
+        let mut walk = Walk::new(conversation, 1);
+        let stops = |walk: &Walk| -> Vec<i64> {
+            let stops = walk.next_stops("jedi_knight", false);
+            stops.iter().map(|node| node.id).collect()
+        };
+        assert_eq!(stops(&walk), [2, 3]);
+        assert_eq!((walk.at, walk.entered.clone()), (Some(1), vec![1]));
+        walk.pick_for("jedi_knight", false, 0);
+        assert_eq!(stops(&walk), [5]);
+        walk.pick_for("jedi_knight", false, 0);
+        walk.skip_silent_routing("jedi_knight", false);
+        assert_eq!(walk.at, Some(5));
+        assert!(stops(&walk).is_empty());
+    }
+
     #[test]
     fn quest_terms_the_game_works_out() {
         let beast: u64 = 0xe000_bdca_4b3f_b368;
@@ -895,8 +1149,8 @@ mod tests {
     }
 
     use super::*;
-    use fmt_swtor::cnv::{Node, QuestCondition};
     use fmt_swtor::gom::fields::{Field, Fields, Value};
+    use fmt_swtor::gom::write::{bucket_of, bucket_record};
     use fmt_swtor::qst::{Branch, Step, Task};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1170,48 +1424,6 @@ mod tests {
         (TempDir(path), install)
     }
 
-    /// A bucket's bytes around already-built records.
-    fn bucket_of(records: &[Vec<u8>]) -> Vec<u8> {
-        let mut bucket = b"PBUK".to_vec();
-        bucket.extend(2u16.to_le_bytes());
-        bucket.extend(5u16.to_le_bytes());
-        bucket.extend(12u32.to_le_bytes());
-        bucket.extend(b"DBLB");
-        bucket.extend(2u32.to_le_bytes());
-        bucket.extend(0u32.to_le_bytes());
-        bucket.extend(0u32.to_le_bytes());
-        bucket.extend(b"DBLB");
-        bucket.extend(2u32.to_le_bytes());
-        for record in records {
-            bucket.extend(record);
-            // Aligned from where the records start (36), as in real buckets.
-            while !(bucket.len() - 36).is_multiple_of(8) {
-                bucket.push(0);
-            }
-        }
-        bucket.extend(0u32.to_le_bytes());
-        bucket
-    }
-
-    /// One bucket record: its id, its name at 40, and its fields as the game
-    /// stores them, from the record's data offset on.
-    fn bucket_record(id: u64, name: &str, fields: &Fields) -> Vec<u8> {
-        const NAME_AT: usize = 40;
-        let data_at = NAME_AT + name.len() + 1;
-        let mut record = vec![0; NAME_AT];
-        record[8..16].copy_from_slice(&id.to_le_bytes());
-        record[16..18].copy_from_slice(&15u16.to_le_bytes());
-        record[18..20].copy_from_slice(&(data_at as u16).to_le_bytes());
-        record[20..22].copy_from_slice(&(NAME_AT as u16).to_le_bytes());
-        record.extend(name.as_bytes());
-        record.push(0);
-        let stream = field_stream(fields, data_at);
-        record.extend(miniz_oxide::deflate::compress_to_vec_zlib(&stream, 6));
-        let len = record.len() as u32;
-        record[0..4].copy_from_slice(&len.to_le_bytes());
-        record
-    }
-
     /// A bucket with an empty, valid field stream per record. The point is
     /// the record's full name and id, not its decoded fields.
     fn empty_bucket(records: &[(u64, &str)]) -> Vec<u8> {
@@ -1225,113 +1437,6 @@ mod tests {
             .map(|(id, name)| bucket_record(*id, name, &empty))
             .collect();
         bucket_of(&built)
-    }
-
-    /// A record's field stream as the game stores it: padding up to where the
-    /// stream sits in its record, its class, its field count, then the fields
-    /// with their ids as differences (none of these carry header ids).
-    fn field_stream(fields: &Fields, data_at: usize) -> Vec<u8> {
-        let mut out = vec![0; (8 - data_at % 8) % 8];
-        number(&mut out, fields.class);
-        stream_fields(&mut out, &fields.fields);
-        out
-    }
-
-    /// The field count, then each field's id (a difference from the last),
-    /// its type byte and its value. Ids go out in order, as the reader reads
-    /// them.
-    fn stream_fields(out: &mut Vec<u8>, fields: &[Field]) {
-        let mut ordered: Vec<&Field> = fields.iter().collect();
-        ordered.sort_by_key(|field| field.id);
-        number(out, ordered.len() as i64);
-        let mut previous = 0;
-        for field in ordered {
-            number(out, (field.id - previous) as i64);
-            previous = field.id;
-            out.push(kind_of(&field.value));
-            stream_value(out, &field.value);
-        }
-    }
-
-    /// The type byte the reader expects for a value.
-    fn kind_of(value: &Value) -> u8 {
-        match value {
-            Value::Ref(_) => 1,
-            Value::Int(_) => 2,
-            Value::Bool(_) => 3,
-            Value::Float(_) => 4,
-            Value::Enum(_) => 5,
-            Value::Str(_) => 6,
-            Value::List(_) => 7,
-            Value::Map(_) => 8,
-            Value::Object(_) => 9,
-            Value::Ref2(_) => 0x0f,
-            Value::Vec3(_) => 0x12,
-            Value::Time(_) => 0x14,
-        }
-    }
-
-    /// A number as the stream stores it: one byte below 0xc0, else a lead byte
-    /// and its big-endian magnitude.
-    fn number(out: &mut Vec<u8>, n: i64) {
-        let magnitude = n.unsigned_abs();
-        let len = (64 - magnitude.leading_zeros() as usize).div_ceil(8);
-        if n >= 0 && magnitude < 0xc0 {
-            out.push(magnitude as u8);
-            return;
-        }
-        out.push(if n < 0 { 0xbf + len } else { 0xc7 + len } as u8);
-        out.extend_from_slice(&magnitude.to_be_bytes()[8 - len..]);
-    }
-
-    /// A value's bytes after its type byte (for list and map elements, whose
-    /// type is written once for the whole shape).
-    fn stream_value(out: &mut Vec<u8>, value: &Value) {
-        match value {
-            Value::Ref(id) | Value::Ref2(id) => number(out, *id as i64),
-            Value::Int(i) | Value::Enum(i) | Value::Time(i) => number(out, *i),
-            Value::Bool(b) => out.push(*b as u8),
-            Value::Float(f) => out.extend_from_slice(&f.to_le_bytes()),
-            Value::Vec3(v) => {
-                for x in v {
-                    out.extend_from_slice(&x.to_le_bytes());
-                }
-            }
-            Value::Str(s) => {
-                number(out, s.len() as i64);
-                out.extend_from_slice(s.as_bytes());
-            }
-            Value::List(items) => {
-                out.push(items.first().map_or(2, kind_of));
-                number(out, items.len() as i64);
-                number(out, items.len() as i64);
-                for (i, item) in items.iter().enumerate() {
-                    number(out, i as i64);
-                    stream_value(out, item);
-                }
-            }
-            Value::Map(entries) => {
-                let (key, value) = match entries.first() {
-                    Some((key, value)) => (kind_of(key), kind_of(value)),
-                    None => (6, 2),
-                };
-                out.push(key);
-                out.push(value);
-                number(out, entries.len() as i64);
-                number(out, entries.len() as i64);
-                for (k, v) in entries {
-                    if key == 6 {
-                        out.push(0); // string keys carry a prefix byte
-                    }
-                    stream_value(out, k);
-                    stream_value(out, v);
-                }
-            }
-            Value::Object(fields) => {
-                out.push(0); // marker byte
-                stream_fields(out, fields);
-            }
-        }
     }
 
     #[test]
@@ -1982,6 +2087,197 @@ mod tests {
                 Some(opens_on)
             );
         }
+    }
+
+    const ENDED: u64 = 0xe000_0000_0000_0011;
+    const GIVEN: u64 = 0xe000_0000_0000_0012;
+    const OTHER: u64 = 0xe000_0000_0000_0013;
+
+    /// The state a mission made by [`chain`] is in at `step`.
+    fn state(quest: u64, step: i64) -> i64 {
+        (quest & 0xff) as i64 * 0x100 + step
+    }
+
+    /// An opening for a player who is at `step` of `quest`.
+    fn opening_at(id: i64, quest: u64, step: i64, next: &[i64]) -> Node {
+        Node {
+            id,
+            quests: vec![QuestCondition {
+                quest,
+                steps: vec![state(quest, step)],
+                ..Default::default()
+            }],
+            line: Some((String::new(), id as u64)),
+            next: next.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// The person who ends one mission and gives the next: opening 1 is for
+    /// the last step of [`ENDED`], and leads to node 2, which ends it and gives
+    /// [`GIVEN`]. Opening 3 is for the last step of that one. Each mission has
+    /// two steps. The log is from after the talk, with [`GIVEN`] at its first
+    /// step.
+    fn chain() -> (Conversation, HashMap<u64, Quest>, sim::quests::Log) {
+        let conversation = Conversation {
+            nodes: vec![
+                opening_at(1, ENDED, 2, &[2]),
+                Node {
+                    id: 2,
+                    ends: vec![ENDED],
+                    grants: vec![GIVEN],
+                    ..Default::default()
+                },
+                opening_at(3, GIVEN, 2, &[]),
+            ],
+            root: vec![1, 3],
+            ..Default::default()
+        };
+        let quest = |id: u64| Quest {
+            branches: vec![Branch {
+                number: 1,
+                steps: [1, 2]
+                    .map(|number| Step {
+                        number,
+                        tasks: vec![Task {
+                            state: Some(state(id, number)),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let quests = [ENDED, GIVEN, OTHER].map(|id| (id, quest(id))).into();
+        let mut log = sim::quests::Log::default();
+        log.take(ENDED);
+        log.finish(ENDED);
+        (conversation, quests, log)
+    }
+
+    #[test]
+    fn a_mission_given_up_can_be_taken_from_the_same_person_again() {
+        let (mut c, quests, mut log) = chain();
+        let opens_on = |c: &Conversation, log: &sim::quests::Log| {
+            let offered = offers(c, &quests, log, "jedi_knight", false);
+            (start(c, &quests, log, "jedi_knight", false), offered)
+        };
+        assert_eq!(opens_on(&c, &log), (None, vec![]), "it was never given");
+        log.take(GIVEN);
+        assert_eq!(opens_on(&c, &log), (None, vec![]), "it is held");
+        log.abandon(GIVEN);
+        assert_eq!(opens_on(&c, &log), (Some(1), vec![GIVEN]));
+        // It is given by the same talk, which ends nothing a second time.
+        let missions = crate::quests::Missions::from_list(
+            [ENDED, GIVEN]
+                .map(|id| crate::quests::Mission {
+                    id,
+                    name: format!("qst.test.{id:x}"),
+                    ..Default::default()
+                })
+                .into(),
+        );
+        let given = crate::story::apply_node_in(&missions, &mut log, &c.nodes[1], Some(&c));
+        let granted = crate::story::Event::Granted {
+            quest: GIVEN,
+            step: 1,
+        };
+        assert_eq!(given, [granted]);
+        assert_eq!(opens_on(&c, &log), (None, vec![]), "it is held again");
+
+        // A person who only has a greeting left gives it too, and a mission can
+        // start by its hook.
+        c.nodes.push(Node {
+            id: 4,
+            plain_start: true,
+            line: Some((String::new(), 4)),
+            ..Default::default()
+        });
+        c.root.push(4);
+        c.nodes[1].grants.clear();
+        c.nodes[1].hook = Some((GIVEN, UNSTARTED_STATE, 1));
+        assert_eq!(opens_on(&c, &log), (Some(4), vec![]));
+        log.abandon(GIVEN);
+        assert_eq!(opens_on(&c, &log), (Some(1), vec![GIVEN]));
+        log.set_held_back([GIVEN].into());
+        assert_eq!(opens_on(&c, &log), (Some(4), vec![]), "not on this day");
+    }
+
+    #[test]
+    fn a_mission_given_up_waits_for_what_the_talk_is_about() {
+        let (mut c, mut quests, mut log) = chain();
+        log.take(GIVEN);
+        log.abandon(GIVEN);
+        // The person also waits for the last step of another mission, and then
+        // has one more to give.
+        const LATER: u64 = 0xe000_0000_0000_0014;
+        c.nodes.extend([
+            opening_at(5, OTHER, 2, &[]),
+            Node {
+                id: 6,
+                plain_start: true,
+                line: Some((String::new(), 6)),
+                next: vec![7],
+                ..Default::default()
+            },
+            Node {
+                id: 7,
+                grants: vec![LATER],
+                ..Default::default()
+            },
+        ]);
+        c.root.extend([5, 6]);
+        log.take(LATER);
+        log.take(OTHER);
+        let opens_on = |quests: &HashMap<u64, Quest>, log: &sim::quests::Log| {
+            start(&c, quests, log, "jedi_knight", false)
+        };
+        assert_eq!(opens_on(&quests, &log), Some(1), "nothing else to say yet");
+        log.set_step(OTHER, 2);
+        assert_eq!(opens_on(&quests, &log), Some(5));
+        // A hidden mission is only the game's own notes.
+        quests.get_mut(&OTHER).expect("made above").hidden = true;
+        assert_eq!(opens_on(&quests, &log), Some(1));
+        log.finish(OTHER);
+        log.forget(LATER);
+        assert_eq!(
+            opens_on(&quests, &log),
+            Some(6),
+            "a mission never given yet"
+        );
+        log.take(LATER);
+        assert_eq!(opens_on(&quests, &log), Some(1));
+    }
+
+    #[test]
+    fn a_mission_given_up_is_given_the_way_it_was() {
+        let (mut c, quests, mut log) = chain();
+        let of_ended = |n: u64| ((ENDED & 0xffff_ffff_ffff) << 16) | n;
+        let (choice, met) = (of_ended(0x100), of_ended(0x101));
+        let is = |variable: u64, value: u64| vec![variable, value, 11];
+        // Opening 1 is for one choice in the mission before, and opening 8 for
+        // the other. Both need that mission to be held. Node 2 notes that the
+        // two have met, and neither opens after that.
+        let held = of_ended(fmt_swtor::qst::QUEST_TERM_HELD);
+        let asks = |value: u64| [is(choice, value), is(met, 0), vec![8, held, 8]].concat();
+        c.nodes.push(Node {
+            condition: asks(1),
+            ..opening_at(8, ENDED, 2, &[2])
+        });
+        c.nodes[0].condition = asks(0);
+        c.nodes[1].action = Some((ENDED, vec![met, 1, 11]));
+        c.root.push(8);
+        log.take(GIVEN);
+        log.abandon(GIVEN);
+        let opens_on = |log: &sim::quests::Log| start(&c, &quests, log, "jedi_knight", false);
+        log.set_variable(ENDED, choice, 1);
+        assert_eq!(opens_on(&log), Some(8));
+        log.set_variable(ENDED, choice, 0);
+        assert_eq!(opens_on(&log), Some(1));
+        log.set_variable(ENDED, met, 1);
+        assert_eq!(opens_on(&log), Some(1), "as if they had never met");
     }
 
     fn talk() -> Conversation {

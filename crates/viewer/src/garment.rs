@@ -413,7 +413,7 @@ mod tests {
                 &[
                     "0.0, 1.0) * rim_mask;",
                     "lamp_input.material.base_color.a = rim_mask;",
-                    "swtor_eval_skin_local_light_one(\n            lamp_input,",
+                    "swtor_eval_skin_local_light_one(\n                    lamp_input,",
                 ][..],
             ),
             (

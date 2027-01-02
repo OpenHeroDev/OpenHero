@@ -124,6 +124,12 @@ pub enum Intent {
     /// Land the next swing of a melee attack that waits for one. Sent only
     /// for a player whose melee attacks land one swing at a time.
     NextSwing,
+    /// Fire the next shot of a ranged attack that waits for one. Sent only for
+    /// a player whose ranged basic attack fires one shot at a time. Each shot
+    /// goes where the player aims now.
+    NextShot {
+        aim: Aim,
+    },
     /// The weapon of the attack that is playing passes through this unit. Sent
     /// only for a player whose swings hurt everyone they touch.
     SweepHit(EntityId),

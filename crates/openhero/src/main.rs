@@ -180,6 +180,8 @@ mod audio_log;
 mod blaster_render_tests;
 #[cfg(test)]
 mod character_shader_tests;
+#[cfg(test)]
+mod cloud_render_tests;
 mod combat_flash;
 #[cfg(unix)]
 mod control;
@@ -224,7 +226,10 @@ mod companions;
 mod config;
 mod dynamic_resolution;
 #[cfg(feature = "flash_hud")]
+mod first_mission;
+#[cfg(feature = "flash_hud")]
 mod flash;
+mod freed_memory;
 mod graphics;
 mod harness;
 mod hover_glow;
@@ -243,6 +248,7 @@ mod perf;
 mod picker_dock;
 mod piece_loading;
 mod save_menu;
+mod scene_ahead;
 mod scene_setup;
 mod sit;
 mod stall_probe;
@@ -421,6 +427,7 @@ fn register_openhero_hooks() {
 }
 
 fn main() {
+    freed_memory::start();
     register_openhero_hooks();
     alloc_probe::init();
     #[cfg(windows)]
@@ -574,6 +581,7 @@ fn main() {
     .add_plugins(viewer::crash::DeviceLostPlugin)
     .add_plugins(stall_probe::StallProbePlugin)
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
+    .add_plugins(viewer::shader_threads::ShaderThreadsPlugin)
     .add_plugins(viewer::piece_ready::PieceReadyPlugin)
     .add_plugins(viewer::piece_watch::PieceWatchPlugin)
     .add_plugins(viewer::look_swap::LookSwapPlugin)
@@ -612,6 +620,7 @@ fn main() {
     .add_plugins(viewer::tune::TuningPlugin)
     .add_plugins(StagesPlugin)
     .add_plugins(viewer::drawn::DrawnFramesPlugin)
+    .add_plugins(viewer::image_uploads::ImageUploadsPlugin)
     .add_plugins(LightingPlugin)
     .add_plugins(MusicPlugin)
     .add_plugins(BodiesPlugin)
@@ -791,6 +800,7 @@ fn main() {
     )
     .init_resource::<uploads::StagedUploads>()
     .init_resource::<area_stream::PendingPropMaterials>()
+    .init_resource::<area_stream::view_ahead::ViewsAhead>()
     .init_resource::<pop::SimPopCatalogCache>()
     .init_resource::<pop::SimPopArea>()
     .add_systems(
@@ -801,7 +811,7 @@ fn main() {
             .before(reveal_area),
     )
     .add_systems(Update, (loading_screen::dress, loading_screen::dress_boot, loading_screen::animate, loading_screen::animate_boot).in_set(Stage::Loading).before(run_area_startup))
-    .add_systems(Update, (finish_catalog_build, finish_clips_build, start_arm_build, finish_arm_build).chain().in_set(Stage::Loading).before(run_area_startup))
+    .add_systems(Update, (finish_catalog_build, finish_clips_build, start_arm_build.run_if(arm_build_is_due), finish_arm_build).chain().in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, area_stream::start_lighting_prefetch.in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, (start_pending_sounds, finish_sounds_build))
     .add_systems(Update, (finish_spawner_walk, finish_look_prefetch, finish_area_geometry).in_set(Stage::Loading).before(show_area))
@@ -835,6 +845,7 @@ fn main() {
             .chain()
             .in_set(Stage::Input),
     )
+    .add_systems(Update, read_talk_ahead.after(interact).in_set(Stage::Input))
     .add_systems(
         Update,
         (
@@ -938,6 +949,7 @@ fn main() {
         (
             stream_prop_chunks,
             occlude,
+            view_ahead::look_ahead,
             drain_pending_prop_materials.run_if(has_pending_prop_materials),
         )
             .chain()
@@ -1045,7 +1057,9 @@ fn main() {
     .add_systems(
         Update,
         swap_loadout
-            .run_if(resource_exists::<LoadoutRequest>)
+            .run_if(loadout_can_change)
+            // A class story is read before its area starts to load.
+            .run_if(not(resource_exists::<story::StoryStart>))
             .in_set(Stage::World)
             .before(sync),
     )
@@ -1146,6 +1160,14 @@ fn main() {
                 .chain()
                 .in_set(Stage::Hud),
         )
+        .add_systems(
+            Update,
+            charselect::tell_armory_who_plays
+                .run_if(arm_build_is_due)
+                .in_set(Stage::Loading)
+                .after(finish_catalog_build)
+                .before(start_arm_build),
+        )
         .init_resource::<ccs_ui::CcsUiState>()
         .init_resource::<ccs_ui::CcsIconCache>()
         .add_systems(
@@ -1162,6 +1184,7 @@ fn main() {
                 .chain()
                 .in_set(Stage::Hud),
         )
+        .add_systems(Update, ccs::read_ahead.in_set(Stage::Loading))
         .add_systems(Update, ccs::film.before(sync))
         .add_systems(Update, ccs::preview.before(sync))
         // The creator's keys come first. The Escape that ends the crawl then
@@ -1201,8 +1224,39 @@ fn main() {
             Update,
             charselect::back_to_select.run_if(resource_exists::<charselect::BackToSelect>),
         )
-        .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World))
+        .init_resource::<charselect::ahead::Ahead>()
+        .add_systems(
+            Update,
+            (charselect::ahead::make_ready, charselect::ahead::change)
+                .chain()
+                .in_set(Stage::World)
+                .before(swap_player_model)
+                .before(sync),
+        )
+        // The props are chosen for where the camera is now.
+        .add_systems(
+            Update,
+            charselect::frame
+                .after(sync)
+                .before(stream_prop_chunks)
+                .in_set(Stage::World),
+        )
+        .init_resource::<scene_ahead::SceneAhead>()
+        .add_systems(
+            Update,
+            scene_ahead::name_next_shots
+                .after(sync)
+                .before(stream_prop_chunks)
+                .in_set(Stage::World),
+        )
         .add_systems(Update, mission_markers::arrive_on_pages.after(sync))
+        .add_systems(
+            Update,
+            first_mission::offer_first_mission
+                .after(story::story_shots)
+                .before(map_givers::update_mission_givers)
+                .in_set(Stage::Input),
+        )
         .add_systems(
             Update,
             (experience::find_rest_area, experience::rest)
@@ -1341,6 +1395,13 @@ fn render_plugin() -> bevy::render::RenderPlugin {
         bevy::render::settings::Backends::from_env(),
         cfg!(target_os = "windows"),
     ));
+    // wgpu cuts the memory of textures and models from blocks. Its own sizes of
+    // 128 to 256 MB leave more of it unused, and on a computer like the Steam
+    // Deck the graphics chip shares the memory with everything else.
+    const MB: u64 = 1024 * 1024;
+    wgpu_settings.memory_hints = bevy::render::settings::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 32 * MB..64 * MB,
+    };
     bevy::render::RenderPlugin {
         render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(wgpu_settings)),
         ..default()

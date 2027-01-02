@@ -78,14 +78,12 @@ pub fn ready_blades(
         MeshMaterial3d(smears.add(look)),
         unseen(),
     ));
-    let hues = viewer_bodies::fx::hue_table(&install.0);
-    let hue = anchor.hue_name.as_deref().and_then(|name| hues.get(name));
-    let Some(fx) = swtor_combat_data::fx::resolve_with_hue(
+    let Some(fx) = viewer_bodies::fx::weapon_fx(
         &install.0,
+        viewer_bodies::fx::hue_table(&install.0),
         file,
-        true,
+        anchor.hue_name.as_deref(),
         &viewer_bodies::weapon_on_params(false, anchor.hand),
-        hue,
     ) else {
         return;
     };

@@ -27,7 +27,8 @@ mod discipline;
 pub(crate) mod docks;
 mod exit_prompt;
 mod flytext_ui;
-mod galaxy_map_ui;
+pub(crate) mod galaxy_map;
+pub(crate) mod galaxy_map_ui;
 pub(crate) mod game_windows;
 mod gifts;
 mod graphics_opts;
@@ -44,6 +45,7 @@ mod maps;
 mod menubar_ui;
 pub(crate) mod mission_reward;
 mod mod_hot_reload;
+mod new_letters;
 mod old_letters;
 pub(crate) mod outfitter;
 mod panel_data;
@@ -53,6 +55,7 @@ pub mod preferences_ui;
 mod render;
 mod reply_ball;
 mod reply_stick;
+pub(crate) mod retail_ui;
 pub(crate) mod saber_bench;
 mod script_items;
 pub(crate) mod sheet_ui;
@@ -987,12 +990,14 @@ pub(crate) struct Overlay {
     /// takes it rather than using a bag item.
     pub(super) loot_window_items: Vec<u32>,
     pub(super) map_open: bool,
-    /// The whole HUD shows the galaxy map ([`galaxy_map_ui`]).
+    /// The galaxy map is open, and the HUD is in its state for that
+    /// ([`galaxy_map_ui`]).
     pub(super) galaxy_map_open: bool,
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
     pub(super) crew_skills_open: bool,
-    /// The loot window shows a corpse's or a chest's items.
+    /// The loot window shows what a corpse or a chest holds. It has the
+    /// gamepad then, and the mouse is free.
     pub(super) loot_open: bool,
     pub(crate) inventory_init_sent: bool,
     /// Cached real SWTOR area map texture + world-space bounds for the active area.
@@ -1094,12 +1099,26 @@ impl Overlay {
         self.pending_panel_events.push((event, args));
     }
 
-    /// Closes the panels the galaxy map covers. The movie shuts its own
-    /// windows as the map opens, without telling the host.
+    /// Closes the panels the galaxy map covers, those of OpenHero and those of
+    /// the movie. The movie shuts its own windows as the map opens, without
+    /// telling the host. Nothing else may cover the map, so every window that
+    /// the Escape key closes goes too.
     fn close_panels_for_galaxy_map(&mut self) {
         sheet_ui::set_open(self, sheet_ui::Which::Character, false);
         sheet_ui::set_open(self, sheet_ui::Which::Inventory, false);
         game_windows::set_open(self, game_windows::Win::Abilities, false);
+        let others: Vec<String> = self
+            .windows
+            .iter_entries()
+            .filter(|w| w.open && w.closes_on_escape)
+            // Preferences stay. They lie above the map, and their key opens
+            // them there too.
+            .filter(|w| w.id != preferences_ui::PREFERENCES_ID)
+            .map(|w| w.id.clone())
+            .collect();
+        for id in others {
+            self.windows.toggle(&id, &self.thread);
+        }
         for (open, event) in [
             (&mut self.mission_log_open, "onChangedMissionLogEnabled"),
             (&mut self.map_open, "showWorldMap"),
@@ -1127,11 +1146,11 @@ pub(crate) struct StandaloneFramePlugin;
 
 impl Plugin for StandaloneFramePlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(retail_ui::RetailUiPlugin);
         app.init_resource::<GameUiFont>()
             .init_resource::<render::GameUiFontBold>()
             .init_resource::<FontLibrarySwf>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .add_systems(Startup, render::load_game_ui_font)
             .add_systems(Update, window_frame::sync_rust_window_frames);
     }
@@ -1161,6 +1180,12 @@ impl Plugin for FlashHudPlugin {
                     .in_set(FlashSet),
             )
             .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(
+                PostUpdate,
+                new_letters::make_pictures
+                    .after(bevy::ui::widget::measure_text_system)
+                    .before(bevy::ui::widget::text_system),
+            )
             .add_systems(Last, old_letters::forget)
             .add_systems(
                 Update,
@@ -1173,6 +1198,7 @@ impl Plugin for FlashHudPlugin {
                     .in_set(viewer::Stage::Hud)
                     .after(FlashSet),
             );
+        app.add_plugins(retail_ui::RetailUiPlugin);
         if render::flash_hud_disabled() {
             return;
         }
@@ -1200,6 +1226,7 @@ impl Plugin for FlashHudPlugin {
             unit_frames::trace::TracePlugin,
         ));
         app.add_plugins(reply_ball::ReplyBallPlugin);
+        app.add_plugins(galaxy_map::GalaxyMapPlugin);
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
@@ -1228,7 +1255,6 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<custom_menus::CustomMenusState>()
             .init_resource::<size_bar::SizeBars>()
             .init_resource::<window_frame::RustWindowFrames>()
-            .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
             .init_resource::<unit_frames::layout::FrameLayout>()
@@ -1262,13 +1288,23 @@ impl Plugin for FlashHudPlugin {
             )
             .add_systems(
                 Update,
+                input::map_keys
+                    .after(crate::combat_flash::sync_flash_input_state)
+                    .before(crate::read_input)
+                    .run_if(resource_exists::<Overlay>),
+            )
+            .add_systems(
+                Update,
                 reply_stick::update
                     .before(crate::read_input)
                     .run_if(resource_exists::<Overlay>),
             )
             .add_systems(
                 PreUpdate,
-                (input::pointer, input::forward_keyboard)
+                (
+                    (input::pointer, input::map_pointer).chain(),
+                    input::forward_keyboard,
+                )
                     .after(bevy::input::InputSystems)
                     .after(crate::menu_focus::MenuFocusSet::Read)
                     .run_if(resource_exists::<Overlay>),

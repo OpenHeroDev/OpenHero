@@ -53,8 +53,8 @@ A gamepad has to press buttons in three different ways, because OpenHero's windo
 | Kind | Windows | How a click is found today |
 | --- | --- | --- |
 | Bevy buttons | Preferences with its Addons and menu bar pages, Wardrobe, Lightsaber Workbench, Save Game, Load Game, area picker, enemy spawner, tactical ability selector, character creator, launcher | Bevy marks the button under the mouse as hovered or pressed. |
-| Bevy windows with their own mouse code | Character sheet, inventory, Escape menu, abilities, vendor | The window compares the mouse position with its own parts. |
-| SWTOR's Flash windows | Mail, world map, galaxy map, mission log, mission rewards, loot, defeat window, codex, collections, crew skills, travel, right-click menus, yes or no questions, and character select | The movie receives mouse moves and clicks. |
+| Bevy windows with their own mouse code | Character sheet, inventory, Escape menu, abilities, vendor, galaxy map | The window compares the mouse position with its own parts. |
+| SWTOR's Flash windows | Mail, world map, mission log, mission rewards, loot, defeat window, codex, collections, crew skills, travel, right-click menus, yes or no questions, and character select | The movie receives mouse moves and clicks. |
 
 OpenHero can already list the visible parts of the Flash movie, with their position, size and whether they can be clicked. The control bridge uses this for automated tests, and it clicks parts by name. The gamepad can use the same route.
 
@@ -152,7 +152,7 @@ By the project's rule, all code is written first, and one build and test round c
 | 2 | Build the window list, the focus targets, the direction search, the shared pointer, the repeat timer and the device switch. Add unit tests. | The shared menu focus exists. |
 | 3 | Connect the Escape menu, inventory, character sheet, abilities and vendor windows. Add dragging, the options list and automatic scrolling. | The most used windows work. |
 | 4 | Connect Preferences, Wardrobe, Save Game, Load Game, both picker windows and the tactical selector. | All of OpenHero's own game windows work. |
-| 5 | Trace each Flash window, then connect them. Start with loot, mission rewards, questions, the defeat window, the map and the mission log. Continue with mail, travel, the galaxy map, codex, collections and crew skills. | SWTOR's own windows work. |
+| 5 | Trace each Flash window, then connect them. Start with loot, mission rewards, questions, the defeat window, the map and the mission log. Continue with mail, travel, codex, collections and crew skills. | SWTOR's own windows work. |
 | 6 | Connect character select, the character creator and the launcher. Add the on-screen keyboard. | A new player can start without a mouse. |
 | 7 | Add the hint bar, tooltip buttons, button symbols, the window ring, the free pointer and the settings. | The feature is easy to learn. |
 | 8 | Review the full diff, build, run all tests and check every window in the list above. | A build is ready for the user to try. |

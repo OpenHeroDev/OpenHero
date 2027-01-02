@@ -121,7 +121,7 @@ const DEBT_MARKS: usize = (sim::BLOCK_DEBT_MAX / 100) as usize;
 /// Whether the marks beside the crosshair can show. The ability wheel
 /// opens in the same place.
 fn marks_fit(g: &Game) -> bool {
-    in_play(g) && g.defeat.is_none() && !g.ability_wheel.open
+    in_play(g) && g.defeat.is_none() && !g.wheel_is_up()
 }
 
 /// How many marks for borrowed Focus or Rage show. A part of a point counts as
@@ -216,14 +216,16 @@ impl ReticleState {
 /// Evaluates the current frame's [`ReticleState`] from [`Game`].
 pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     // The ability wheel opens where the crosshair is.
-    let in_view = action_view(g) && !g.rig.cursor_free && !g.ability_wheel.open;
+    let in_view = action_view(g) && !g.rig.cursor_free && !g.wheel_is_up();
 
     let opacity = g.menu.gameplay.action_reticle_opacity.clamp(0.1, 1.0);
     let me = g.world.unit(PLAYER);
-    // Out of combat there is no crosshair. The stealth eye still shows there,
-    // because it tells whether an enemy notices the player.
+    // Out of combat there is no crosshair, unless the player asked for it. The
+    // stealth eye still shows there, because it tells whether an enemy notices
+    // the player.
     let fighting = me.is_some_and(|m| m.in_combat);
-    let visible = in_view && (fighting || me.is_some_and(|m| m.stealthed));
+    let wanted = fighting || g.menu.gameplay.action_crosshair_always;
+    let visible = in_view && (wanted || me.is_some_and(|m| m.stealthed));
     let reach_cm = g.world.ability(g.basic).map_or(400, |d| d.range.max(400)) as f32;
 
     let mut allegiance = ReticleAllegiance::Empty;
@@ -292,7 +294,7 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     let heavy_charge = g
         .attack_charge
         .charge_progress(g.world.now)
-        .filter(|_| fighting);
+        .filter(|_| wanted);
 
     let stealth_eye = me.filter(|m| m.stealthed).map(|m| {
         let in_combat = m.in_combat
@@ -406,7 +408,7 @@ impl KeySpot {
 fn compute_key_marker(g: &Game) -> Option<(InteractTarget, String)> {
     if !action_view(g)
         || g.rig.cursor_free
-        || g.ability_wheel.open
+        || g.wheel_is_up()
         || g.defeat.is_some()
         || !g.menu.gameplay.action_interact_prompt
     {
@@ -1589,7 +1591,7 @@ fn update_cover_marker(
     let Ok((mut node, mut vis)) = cap.single_mut() else {
         return;
     };
-    let shown = marker.filter(|_| !g.ability_wheel.open).and_then(|m| {
+    let shown = marker.filter(|_| !g.wheel_is_up()).and_then(|m| {
         let key = cover_key(g)?;
         let (camera, at) = cameras.single().ok()?;
         let top = m.place + Vec3::Y * m.key_height;
@@ -2304,6 +2306,25 @@ mod tests {
         g.world.units[0].stealthed = true;
         let rs = compute_reticle_state(&g);
         assert!(rs.visible && rs.stealth_eye.is_some());
+    }
+
+    #[test]
+    fn the_crosshair_can_show_out_of_combat_too() {
+        let mut g = fight();
+        g.rig.cursor_free = false;
+        g.menu.gameplay.action_crosshair_always = true;
+        let rs = compute_reticle_state(&g);
+        assert!(rs.visible && rs.stealth_eye.is_none());
+        // The stealth eye still takes its place.
+        g.world.units[0].stealthed = true;
+        let rs = compute_reticle_state(&g);
+        assert!(rs.visible && rs.stealth_eye.is_some());
+        g.world.units[0].stealthed = false;
+        g.rig.cursor_free = true;
+        assert!(!compute_reticle_state(&g).visible);
+        g.rig.cursor_free = false;
+        g.ability_wheel.open();
+        assert!(!compute_reticle_state(&g).visible);
     }
 
     #[test]

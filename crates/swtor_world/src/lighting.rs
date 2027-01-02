@@ -380,6 +380,11 @@ impl Default for ScrollingLight {
 pub struct CloudScroll {
     /// Texture U, texture V, mask U and mask V offsets, in game units.
     pub offset: [f32; 4],
+    /// The speeds of the last step, in game units a second.
+    pub speed: [f32; 4],
+    /// The offsets in full. Steps of one frame are so small that an `f32`
+    /// would round each of them, and the clouds would drift.
+    exact: [f64; 4],
     texture_phase: f64,
     texture_sign: f64,
     mask_phase: f64,
@@ -476,14 +481,16 @@ impl CloudScroll {
         ];
         let tiles = [s.tile_rate, s.tile_rate, s.mask_tile_rate, s.mask_tile_rate];
         for i in 0..4 {
-            let mut o = self.offset[i] + (speeds[i] * step) as f32;
-            let half = 16.0 * tiles[i];
+            let mut o = self.exact[i] + speeds[i] * step;
+            let half = 16.0 * f64::from(tiles[i]);
             if o > half {
                 o -= 2.0 * half;
             } else if o < -half {
                 o += 2.0 * half;
             }
-            self.offset[i] = o;
+            self.exact[i] = o;
+            self.offset[i] = o as f32;
+            self.speed[i] = speeds[i] as f32;
         }
     }
 }
@@ -3786,6 +3793,37 @@ mod tests {
         // 33 passes 16 * 2 = 32, so it jumps back by 64.
         assert!((c.offset[0] + 31.0).abs() < 1e-5);
         assert!((c.offset[1] - 31.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cloud_scroll_keeps_its_speed_and_does_not_drift() {
+        let s = ScrollingLight {
+            enabled: true,
+            tile_rate: 20.0,
+            u_speed: 0.5,
+            v_speed: -0.25,
+            mask_tile_rate: 40.0,
+            mask_u_speed: 0.1,
+            mask_v_speed: 0.2,
+            ..ScrollingLight::default()
+        };
+        let mut c = CloudScroll::default();
+        let (start, dt) = (100.0, 1.0 / 45.0);
+        c.advance(&s, start, 0.0);
+        assert_eq!(c.speed, [0.5, -0.25, 0.1, 0.2]);
+        // Ten minutes at 45 frames a second.
+        let steps = 27_000;
+        for step in 1..=steps {
+            c.advance(&s, start + f64::from(step) * dt, dt);
+        }
+        let now = start + f64::from(steps) * dt;
+        for (i, tiles) in [20.0, 20.0, 40.0, 40.0].into_iter().enumerate() {
+            let straight = f64::from(c.speed[i]) * now;
+            // An offset may be whole repeats of 32 tiles away.
+            let apart = (f64::from(c.offset[i]) - straight) / (32.0 * tiles);
+            let apart = (apart - apart.round()) * 32.0;
+            assert!(apart.abs() < 1e-5, "offset {i} is {apart} tiles away");
+        }
     }
 
     #[test]

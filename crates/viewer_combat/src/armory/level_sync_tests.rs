@@ -151,6 +151,19 @@ impl Run {
         gear: PlayerGear,
         area: &str,
     ) -> Run {
+        let mut run = Run::before_the_area(install, known, level, gear);
+        run.travel(area);
+        run
+    }
+
+    /// The same, as it is while the area is still loading: the abilities have
+    /// been read, and the player has not been armed yet.
+    fn before_the_area(
+        install: Arc<tor_vfs::Install>,
+        known: std::collections::HashMap<String, FightLevels>,
+        level: u8,
+        gear: PlayerGear,
+    ) -> Run {
         let turn = GEAR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         *PLAYER_GEAR.lock().unwrap() = Some(gear);
         *PLAYER_WEAPON.lock().unwrap() = None;
@@ -222,9 +235,7 @@ impl Run {
                 loadout,
                 discipline,
             }))));
-        let mut run = Run { app, _turn: turn };
-        run.travel(area);
-        run
+        Run { app, _turn: turn }
     }
 
     fn travel(&mut self, id: &str) {
@@ -416,4 +427,158 @@ fn a_flashpoint_holds_a_high_character_down_to_the_same_level() {
     let held = unsynced(RAISED, chest(i64::from(RAISED)));
     let run = Run::load(80, chest(80), FLASHPOINT);
     assert_eq!(run.now(), (RAISED, held));
+}
+
+/// An install with nothing in it.
+fn empty_install() -> Arc<tor_vfs::Install> {
+    let dir = std::env::temp_dir().join("openhero_level_sync_test");
+    std::fs::create_dir_all(dir.join("Assets")).unwrap();
+    Arc::new(tor_vfs::Install::open(&dir).expect("empty test install"))
+}
+
+/// Play asks for the character's loadout and starts a loading in one go.
+fn press_play(level: u8) -> Run {
+    let mut run = Run::before_the_area(empty_install(), Default::default(), level, chest(10));
+    run.app
+        .insert_resource(LoadoutRequest)
+        .insert_resource(AreaLoad {
+            drawn: 0,
+            since: std::time::Instant::now(),
+        });
+    run
+}
+
+fn can_change(run: &mut Run) -> bool {
+    let world = run.app.world_mut();
+    world.run_system_once(loadout_can_change).unwrap()
+}
+
+#[test]
+fn a_loading_makes_the_loadout_change_that_came_with_it() {
+    let mut run = press_play(12);
+    assert!(!can_change(&mut run), "it waits for the area");
+    run.app.world_mut().remove_resource::<AreaLoad>();
+    run.travel(HOME);
+    let world = run.app.world();
+    assert!(!world.contains_resource::<LoadoutRequest>());
+    let game = world.resource::<Game>();
+    assert_eq!(
+        (game.kit_level, game.bar.len()),
+        (12, 1),
+        "at their own level"
+    );
+}
+
+#[test]
+fn another_loadout_than_the_one_read_is_put_on_after_the_loading() {
+    let mut run = press_play(12);
+    let mut game = run.app.world_mut().resource_mut::<Game>();
+    game.menu.gameplay.loadout = (game.menu.gameplay.loadout + 1) % input::options::LOADOUTS.len();
+    run.app.world_mut().remove_resource::<AreaLoad>();
+    run.travel(HOME);
+    assert!(can_change(&mut run));
+}
+
+#[test]
+fn a_loadout_change_in_an_area_is_made_at_once() {
+    let mut run = Run::load(12, chest(10), HOME);
+    assert!(!can_change(&mut run), "nobody asked for one");
+    run.app.insert_resource(LoadoutRequest);
+    assert!(can_change(&mut run));
+}
+
+/// How many kits have been read once a character of `level` with a saber in
+/// hand stands in the area whose loading read the kit of a character of
+/// `read_for` with `weapon`.
+fn kits_read(read_for: u8, weapon: &str, level: u8) -> usize {
+    let mut run = Run::before_the_area(
+        empty_install(),
+        Default::default(),
+        level,
+        Default::default(),
+    );
+    let world = run.app.world_mut();
+    let install = world.resource::<viewer::SharedInstall>().0.clone();
+    let gameplay = &world.resource::<Game>().menu.gameplay;
+    let (loadout, utilities) = (gameplay.loadout, gameplay.utilities);
+    let discipline = gameplay.discipline_key().to_string();
+    follow_ability_setting(world.resource::<Game>());
+    set_equipped_mainhand_record(Some(weapon.into()));
+    let prep = prepare_arm(
+        install.clone(),
+        Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install)),
+        loadout,
+        discipline,
+        Some(read_for),
+        Some(HOME),
+        utilities,
+    );
+    let kits = prep.armory.player.clone();
+    assert_eq!(kits.lock().unwrap().len(), 1, "the loading reads one");
+    world.insert_resource(ArmReady(std::sync::Mutex::new(Some(prep))));
+    set_equipped_mainhand_record(Some("itm.test.saber".into()));
+    run.travel(HOME);
+    set_equipped_mainhand_record(None);
+    kits.lock().unwrap().len()
+}
+
+#[test]
+fn an_area_starts_with_the_abilities_that_its_loading_read() {
+    assert_eq!(kits_read(12, "itm.test.saber", 12), 1);
+    // Why the armory is told who plays before the loading reads anything.
+    assert_eq!(kits_read(1, "itm.test.saber", 12), 2, "another level");
+    assert_eq!(kits_read(12, "itm.test.staff", 12), 2, "another weapon");
+}
+
+#[test]
+fn the_practice_foes_are_read_for_the_arena_only() {
+    use fmt_swtor::gom::write::{bucket_of, bucket_record};
+    // The install has the record of one practice foe.
+    let foe = FOE_LOOKS_MELEE[0];
+    let root = std::env::temp_dir().join(format!("openhero-foe-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("Assets")).unwrap();
+    let name = tor_vfs::hash::file_hash("/resources/systemgenerated/buckets/test_0.bkt");
+    let bucket = bucket_of(&[bucket_record(1, foe, &record(vec![]))]);
+    let archive = tor_vfs::myp::build(&[(name, &bucket, false)]);
+    std::fs::write(root.join("Assets/swtor_main_global_1.tor"), archive).unwrap();
+    let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+    let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+    let prepare = |area| {
+        let (install, catalog) = (install.clone(), catalog.clone());
+        prepare_arm(install, catalog, 0, String::new(), Some(12), area, [255; 8])
+    };
+    let arena = prepare(None);
+    let area = prepare(Some(HOME));
+    let _ = std::fs::remove_dir_all(&root);
+
+    let foes: Vec<&String> = arena.armory.foes.keys().collect();
+    assert_eq!(foes, [foe]);
+    assert!(area.armory.foes.is_empty());
+    // What the log says about each of their records.
+    for record in FOE_LOOKS_MELEE.iter().chain(&FOE_LOOKS_RANGED) {
+        let about = |prep: &ArmPrep| prep.log.iter().any(|line| line.contains(record));
+        assert_eq!((about(&arena), about(&area)), (true, false), "{record}");
+    }
+    for prep in [arena, area] {
+        assert_eq!(prep.armory.player.lock().unwrap().len(), 1, "the player");
+    }
+}
+
+#[test]
+fn the_abilities_are_read_once_for_each_loading() {
+    let mut app = App::new();
+    let due = |app: &mut App| app.world_mut().run_system_once(arm_build_is_due).unwrap();
+    let install = empty_install();
+    let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+    app.insert_resource(viewer::SharedInstall(install));
+    assert!(!due(&mut app), "nothing is loading");
+    app.insert_resource(AreaLoad {
+        drawn: 0,
+        since: std::time::Instant::now(),
+    });
+    assert!(!due(&mut app), "the catalog is still being read");
+    app.insert_resource(viewer::SharedCatalog(catalog));
+    assert!(due(&mut app));
+    app.insert_resource(ArmReady(std::sync::Mutex::new(None)));
+    assert!(!due(&mut app), "they have been read");
 }

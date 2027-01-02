@@ -35,6 +35,7 @@ pub mod phase_modes;
 pub mod prototype;
 pub mod schema;
 pub mod spawner;
+pub mod write;
 
 use std::fmt;
 

@@ -179,6 +179,18 @@ pub fn unload_area(world: &mut World) -> usize {
             entity.despawn();
         }
     }
+    // An effect that still waits for its pictures has neither. It must not start
+    // in the next area.
+    let waiting: Vec<Entity> = world
+        .query_filtered::<Entity, With<viewer_bodies::fx::PendingFxSpawn>>()
+        .iter(world)
+        .filter(|e| !base.entities.contains(e))
+        .collect();
+    for e in waiting {
+        if let Ok(entity) = world.get_entity_mut(e) {
+            entity.despawn();
+        }
+    }
     // What the area's start-up and build kept as resources.
     macro_rules! drop_all {
         ($($t:ty),* $(,)?) => { $( world.remove_resource::<$t>(); )* };
@@ -198,8 +210,8 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::area_prefetch::SpawnerWalkBuild,
         crate::area_prefetch::LookPrefetch,
         crate::area_prefetch::LookPrefetchBuild,
-        crate::area_prefetch::PendingLookPrefetch,
         crate::area_prefetch::AreaGeometryBuild,
+        crate::area_prefetch::WorkersAhead,
         openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,
         crate::occluder_walls::OccluderWalls,
@@ -228,6 +240,7 @@ pub fn unload_area(world: &mut World) -> usize {
     }
     world.insert_resource(crate::pop::SimPopArea::default());
     world.insert_resource(crate::area_stream::PendingPropMaterials::default());
+    world.insert_resource(crate::area_stream::view_ahead::ViewsAhead::default());
     world.insert_resource(viewer_fx::fx::FxBillboardBatchPool::default());
     // Resources every run keeps that the area filled: emptied, not taken.
     world.insert_resource(viewer::AreaStages(Vec::new()));
@@ -334,6 +347,43 @@ pub fn switch_to_story(world: &mut World, class: String) {
     queue.apply(world);
 }
 
+/// The run setting that keeps the player's own class while they are in the test
+/// scene on the bounty hunter's ship.
+const OWN_CLASS: &str = "OPENHERO_OWN_CLASS";
+
+/// Makes the player a bounty hunter for the test scene on the bounty hunter's
+/// ship. They have their own class again in the next area.
+pub fn lend_bounty_hunter() {
+    const LENT: &str = "bounty_hunter";
+    if let Ok(own) = viewer::run_env::var("OPENHERO_CLASS")
+        && own != LENT
+    {
+        viewer::run_env::set(OWN_CLASS, own);
+    }
+    viewer::run_env::set("OPENHERO_CLASS", LENT);
+}
+
+/// Sets the class of a character who is chosen or made now. It also forgets the
+/// class that [`lend_bounty_hunter`] kept, because that one belongs to the
+/// character who was played before.
+pub fn choose_class(class: impl AsRef<str>) {
+    viewer::run_env::remove(OWN_CLASS);
+    viewer::run_env::set("OPENHERO_CLASS", class.as_ref());
+}
+
+/// Gives the player their own class back when they leave the test scene. The
+/// story rooms, the people with missions and the loot all go by the class.
+fn give_back_class(next_area: &str) {
+    if next_area == crate::area_stream::BOUNTY_HUNTER_SHIP {
+        return;
+    }
+    if let Ok(own) = viewer::run_env::var(OWN_CLASS) {
+        viewer::run_env::remove(OWN_CLASS);
+        info!("the player is a {own} again after the test scene");
+        viewer::run_env::set("OPENHERO_CLASS", own);
+    }
+}
+
 /// Leaves the current area for `choice`: takes the old one away, then loads
 /// the new one through the loading screen, as the first area loaded.
 pub fn switch_area(
@@ -341,6 +391,7 @@ pub fn switch_area(
     choice: crate::area_stream::AreaChoice,
     name: Option<String>,
 ) {
+    give_back_class(&choice.id);
     leave_area(world, &choice.id);
     let drawn = world.resource::<viewer::drawn::DrawnFrames>().count();
     let mut queue = bevy::ecs::world::CommandQueue::default();

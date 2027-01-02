@@ -1,5 +1,7 @@
 use crate::sandbox::SandboxType;
 
+use gc_arena::barrier::unlock;
+use gc_arena::lock::Lock;
 use gc_arena::{Collect, Gc, GcWeak, Mutation};
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
@@ -13,11 +15,32 @@ pub type SwfStream<'a> = swf::read::Reader<'a>;
 /// A shared pointer to a `SwfMovieData`.
 #[derive(Clone, Collect, Copy, Debug)]
 #[collect(no_drop)]
-pub struct SwfMovie<'gc>(Gc<'gc, SwfMovieData>);
+pub struct SwfMovie<'gc>(Gc<'gc, MovieCell<'gc>>);
+
+/// A movie and what the player keeps for it, so that both go together.
+/// (OpenHero patch.)
+#[derive(Collect)]
+#[collect(no_drop)]
+struct MovieCell<'gc> {
+    data: SwfMovieData,
+    library: Lock<Option<Gc<'gc, ()>>>,
+}
+
+impl Debug for MovieCell<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        self.data.fmt(f)
+    }
+}
 
 impl<'gc> SwfMovie<'gc> {
     pub fn new(mc: &Mutation<'gc>, data: SwfMovieData) -> Self {
-        SwfMovie(Gc::new(mc, data))
+        SwfMovie(Gc::new(
+            mc,
+            MovieCell {
+                data,
+                library: Lock::new(None),
+            },
+        ))
     }
 
     pub fn downgrade(self) -> SwfMovieWeak<'gc> {
@@ -25,11 +48,23 @@ impl<'gc> SwfMovie<'gc> {
     }
 
     pub fn as_ptr(self) -> *const SwfMovieData {
-        Gc::as_ptr(self.0)
+        &raw const self.0.data
     }
 
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
         std::ptr::eq(this.as_ptr(), other.as_ptr())
+    }
+
+    /// What [`Self::set_library`] left here. Only `ruffle_core`'s library
+    /// knows its type. (OpenHero patch.)
+    pub fn library(self) -> Option<Gc<'gc, ()>> {
+        self.0.library.get()
+    }
+
+    /// Hangs the movie's library on it. The library is in use for exactly as
+    /// long as the movie is. (OpenHero patch.)
+    pub fn set_library(self, mc: &Mutation<'gc>, library: Gc<'gc, ()>) {
+        unlock!(Gc::write(mc, self.0), MovieCell, library).set(Some(library));
     }
 }
 
@@ -37,7 +72,7 @@ impl Deref for SwfMovie<'_> {
     type Target = SwfMovieData;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.0.data
     }
 }
 
@@ -58,11 +93,16 @@ impl Hash for SwfMovie<'_> {
 /// Like `SwfMovie`, but is a weak reference.
 #[derive(Clone, Collect, Copy, Debug)]
 #[collect(no_drop)]
-pub struct SwfMovieWeak<'gc>(GcWeak<'gc, SwfMovieData>);
+pub struct SwfMovieWeak<'gc>(GcWeak<'gc, MovieCell<'gc>>);
 
 impl<'gc> SwfMovieWeak<'gc> {
     pub fn upgrade(&self, mc: &Mutation<'gc>) -> Option<SwfMovie<'gc>> {
         self.0.upgrade(mc).map(SwfMovie)
+    }
+
+    /// Whether the movie was freed. (OpenHero patch.)
+    pub fn is_dropped(&self) -> bool {
+        self.0.is_dropped()
     }
 }
 

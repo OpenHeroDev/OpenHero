@@ -22,14 +22,19 @@
 //! Choosing a character on another class's ship restarts into that ship.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use flash_hud::Value;
+use viewer::wheel_places::WheelSlot;
 
 use crate::flash::Overlay;
 use crate::{Game, MainCamera};
+
+pub(crate) mod ahead;
+
+pub(crate) use ahead::{being_dressed, dresses_for_select};
 
 /// One playable class: its data key, how it is named, the area of its
 /// ship, its origin-story icon (under `gfx/icons/larger/`), where its story
@@ -44,11 +49,13 @@ pub(crate) struct Spot {
     pub facing: Vec3,
 }
 
+/// The spots that were read, by class.
+static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
+    Mutex::new(None);
+
 /// A class's spot in the front end's "Character Selection" area, read once
 /// from its room (`Char_Select_<room>`), by [`RIG_STAND`].
 pub(crate) fn spot(class: &str) -> Option<Spot> {
-    static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
-        Mutex::new(None);
     let info = CLASSES.iter().find(|c| c.key == class)?;
     let mut spots = SPOTS.lock().ok()?;
     let spots = spots.get_or_insert_with(Default::default);
@@ -138,9 +145,14 @@ pub(crate) fn focus() -> Option<swtor_prep::camera::Focus> {
 /// within the bounds of others spread over the whole area, so where the
 /// character stands does not tell it.
 pub(crate) fn shown_room() -> Option<String> {
-    SHOWN_SPOT.lock().ok().and_then(|s| *s)?;
+    shown_spot()?;
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
-    Some(format!("Char_Select_{}", class_info(&class).room))
+    Some(room_of(&class))
+}
+
+/// The front end's room for characters of `class`.
+fn room_of(class: &str) -> String {
+    format!("Char_Select_{}", class_info(class).room)
 }
 
 /// The effects of the front end's room on show (the Knight's reactor, steam,
@@ -152,6 +164,7 @@ pub(crate) fn room_effects(
     install: Option<Res<viewer::SharedInstall>>,
     lighting: Option<Res<viewer_lighting::AreaLighting>>,
     transition: Option<Res<viewer_lighting::RoomTransition>>,
+    ahead: Res<ahead::Ahead>,
     mut playing: Local<(Option<String>, Vec<(Entity, Entity)>)>,
 ) {
     let room = (active() || crate::ccs::active())
@@ -175,14 +188,10 @@ pub(crate) fn room_effects(
             e.try_despawn();
         }
     }
-    let placed = room.as_deref().map_or(vec![], |room| {
-        swtor_world::lighting::placed_effects_from(&parsed.0, room)
-    });
-    for fx in placed {
-        let Some(resolved) = swtor_world::fx::resolve(&install.0, &fx.spec, false) else {
-            eprintln!("character select: effect {} did not resolve", fx.spec);
-            continue;
-        };
+    let placed = room
+        .as_deref()
+        .map_or(vec![], |room| ahead.effects(&install.0, &parsed.0, room));
+    for (fx, resolved) in placed {
         let marker = commands
             .spawn(
                 Transform::from_translation(Vec3::from(fx.position))
@@ -200,6 +209,10 @@ pub(crate) fn room_effects(
 /// The spot shown now (the selected character's class), when character
 /// select stands in the front end.
 static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+
+fn shown_spot() -> Option<Spot> {
+    SHOWN_SPOT.lock().ok().and_then(|spot| *spot)
+}
 
 /// How far the player has turned the character round, in millionths of a
 /// radian. The mouse turns them by dragging (`cssDoRotate`), and a gamepad
@@ -269,6 +282,7 @@ pub(crate) fn bare_kit(loadout: usize, discipline: usize, utilities: [u8; 8]) ->
         discipline_key,
         utilities,
         quickbar: Vec::new(),
+        wheel: Vec::new(),
         gear: Vec::new(),
         outfit: None,
     }
@@ -341,6 +355,7 @@ pub(crate) fn worn_kit(game: &Game, gear: Vec<String>) -> LoadoutSlot {
     let g = &game.menu.gameplay;
     LoadoutSlot {
         quickbar: bar_text(&game.bar_layout),
+        wheel: (game.wheel_places.layout.iter().map(|place| place.text())).collect(),
         gear,
         outfit: crate::flash::outfitter::shown_outfit(),
         ..bare_kit(g.loadout, g.discipline, g.utilities)
@@ -357,6 +372,14 @@ pub(crate) fn bar_of(kit: &LoadoutSlot) -> Vec<play::AbilityId> {
         .iter()
         .filter_map(|id| u64::from_str_radix(id, 16).ok())
         .map(play::AbilityId)
+        .collect()
+}
+
+/// The ability wheel's places as a save keeps them.
+pub(crate) fn wheel_of(kit: &LoadoutSlot) -> Vec<WheelSlot> {
+    kit.wheel
+        .iter()
+        .filter_map(|t| WheelSlot::parse(t))
         .collect()
 }
 
@@ -521,6 +544,7 @@ fn put_mirror_style(state: &mut LoadoutState, style: &str, now: &str) -> bool {
         {
             (kit.loadout_key, kit.discipline_key) = kit_keys(li, di);
             kit.quickbar.clear();
+            kit.wheel.clear();
         }
     }
     true
@@ -542,6 +566,7 @@ pub(crate) fn mirror_style(game: &mut Game, style: &str) -> Option<bool> {
     game.menu.gameplay.loadout = loadout;
     game.menu.gameplay.discipline = discipline;
     game.bar_layout.clear();
+    game.wheel_places.layout.clear();
     Some(true)
 }
 
@@ -558,6 +583,7 @@ pub(crate) fn set_discipline(game: &mut Game, style: &str, key: &str) -> bool {
     game.menu.gameplay.discipline = discipline;
     game.menu.gameplay.reset_utilities();
     game.bar_layout.clear();
+    game.wheel_places.layout.clear();
     true
 }
 
@@ -649,6 +675,7 @@ pub(crate) fn take_up_kit(game: &mut Game, toon: &Toon) {
     game.menu.gameplay.discipline = discipline;
     game.menu.gameplay.utilities = utilities;
     game.bar_layout = active.map(bar_of).unwrap_or_default();
+    game.wheel_places.layout = active.map(wheel_of).unwrap_or_default();
 }
 
 /// One saved character.
@@ -1293,7 +1320,7 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
         viewer::run_env::remove(key);
     }
     viewer::run_env::set("OPENHERO_TOON", toon.id.to_string());
-    viewer::run_env::set("OPENHERO_CLASS", &toon.class);
+    crate::area_switch::choose_class(&toon.class);
     if let Some(record) = toon.record() {
         viewer::run_env::set("OPENHERO_PLAYER", record);
     }
@@ -1334,6 +1361,35 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
         }
         _ => crate::area_switch::switch_to_story(world, toon.class.clone()),
     }
+}
+
+/// Tells the armory which level and which weapon the character has who plays
+/// from now on, just before a loading reads their abilities.
+///
+/// The game reads both with the rest of what the character saved, a moment
+/// later ([`crate::experience::load_toon_progress`] and
+/// [`PlayerInventory::ensure_seeded`]). That was too late. The loading read the
+/// abilities for the level and the weapon of the character before, and the main
+/// thread had to read the right ones again when the area started.
+///
+/// [`PlayerInventory::ensure_seeded`]: crate::flash::inventory_ui::PlayerInventory::ensure_seeded
+pub(crate) fn tell_armory_who_plays(
+    mut game: ResMut<Game>,
+    inventory: Res<crate::flash::inventory_ui::PlayerInventory>,
+) {
+    use crate::flash::inventory_ui;
+    let toon = crate::story::current_toon();
+    if toon != game.progress_toon
+        && let Some(toon) = toon.and_then(load_toon_by_id)
+    {
+        game.player_level = u8::try_from(toon.level.max(1)).unwrap_or(u8::MAX);
+    }
+    let main_hand = if inventory.holds_gear_of(&inventory_ui::seed_key()) {
+        inventory.main_hand_record()
+    } else {
+        inventory_ui::main_hand_to_be()
+    };
+    crate::armory::set_equipped_mainhand_record(main_hand);
 }
 
 /// Starts a listed character's game ([`play`]) once this frame's systems
@@ -1444,30 +1500,50 @@ pub(crate) fn selected_toon() -> Option<Toon> {
     load_toon_by_id(id)
 }
 
-/// The characters the movie's list was last given, by id and name. `None`
-/// until it has them.
-static LISTED: Mutex<Option<Vec<(u32, String)>>> = Mutex::new(None);
+/// A character of the movie's list.
+#[derive(Clone, Debug, PartialEq)]
+struct Listed {
+    id: u32,
+    name: String,
+    class: String,
+    /// Their saved look ([`Toon::record`]).
+    record: Option<String>,
+}
+
+/// The characters the movie's list was last given. `None` until it has them.
+static LISTED: Mutex<Option<Arc<[Listed]>>> = Mutex::new(None);
 
 fn set_listed(toons: Option<&[Toon]>) {
+    let of = |toon: &Toon| Listed {
+        id: toon.id,
+        name: toon.name.clone(),
+        class: toon.class.clone(),
+        record: toon.record(),
+    };
     if let Ok(mut listed) = LISTED.lock() {
-        *listed = toons.map(|toons| toons.iter().map(|t| (t.id, t.name.clone())).collect());
+        *listed = toons.map(|toons| toons.iter().map(of).collect());
     }
+}
+
+fn given_list() -> Option<Arc<[Listed]>> {
+    LISTED.lock().ok()?.clone()
 }
 
 /// How many characters the movie's list was given. `None` while it still
 /// waits for them.
 pub(crate) fn listed_count() -> Option<usize> {
-    LISTED.lock().ok()?.as_ref().map(Vec::len)
+    Some(given_list()?.len())
 }
 
 /// The character whose row of the list shows this text.
 pub(crate) fn id_in_row(text: &str) -> Option<u32> {
-    named_in_row(LISTED.lock().ok()?.as_deref()?, text)
+    let listed = given_list()?;
+    named_in_row(listed.iter().map(|toon| (toon.id, &toon.name[..])), text)
 }
 
 /// A row says the name first, then the place and then the level. A name can
 /// be the start of a longer one, so the longest that fits is the right one.
-fn named_in_row(names: &[(u32, String)], text: &str) -> Option<u32> {
+fn named_in_row<'a>(names: impl IntoIterator<Item = (u32, &'a str)>, text: &str) -> Option<u32> {
     let words = |text: &str| -> Vec<String> {
         let words = text.split_whitespace();
         words.map(str::to_lowercase).collect()
@@ -1478,7 +1554,7 @@ fn named_in_row(names: &[(u32, String)], text: &str) -> Option<u32> {
         let name = words(name);
         let longer = best.is_none_or(|(length, _)| name.len() > length);
         if !name.is_empty() && longer && row.starts_with(&name) {
-            best = Some((name.len(), *id));
+            best = Some((name.len(), id));
         }
     }
     best.map(|(_, id)| id)
@@ -1648,7 +1724,7 @@ fn show_select(toons: &[Toon], toon: Option<&Toon>) -> Option<Spot> {
         }
         None => viewer::run_env::set("OPENHERO_AREA", class_info(class).ship),
     }
-    viewer::run_env::set("OPENHERO_CLASS", class);
+    crate::area_switch::choose_class(class);
     match toon.and_then(Toon::record) {
         Some(record) => viewer::run_env::set("OPENHERO_PLAYER", record),
         None => viewer::run_env::remove("OPENHERO_PLAYER"),
@@ -1891,7 +1967,7 @@ fn move_to_spot(game: &mut Game, walk: Option<&mut viewer::Walk>, class: &str) {
     if let Some(walk) = walk {
         walk.motion.feet = viewer::bevy_to_area(spot.at);
     }
-    viewer::run_env::set("OPENHERO_CLASS", class);
+    crate::area_switch::choose_class(class);
 }
 
 /// Shows `toon` on their own ship, which is another area than the one up:
@@ -1903,7 +1979,7 @@ fn switch_ship(commands: &mut Commands, toon: &Toon) {
         *shown = Some(toon.id);
     }
     let info = class_info(&toon.class);
-    viewer::run_env::set("OPENHERO_CLASS", &toon.class);
+    crate::area_switch::choose_class(&toon.class);
     match toon.record() {
         Some(record) => viewer::run_env::set("OPENHERO_PLAYER", record),
         None => viewer::run_env::remove("OPENHERO_PLAYER"),
@@ -1927,7 +2003,7 @@ pub(crate) fn act(
     mut game: ResMut<Game>,
     overlay: Option<Res<Overlay>>,
     mut players: Option<ResMut<viewer_bodies::TestPlayers>>,
-    mut walk: Option<ResMut<viewer::Walk>>,
+    mut ahead: ResMut<ahead::Ahead>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !active() {
@@ -1954,35 +2030,24 @@ pub(crate) fn act(
                 ) else {
                     continue;
                 };
-                // In the front end every class has a room in the same area:
-                // the character is changed where they stand and moved there.
-                let in_front_end = SHOWN_SPOT.lock().ok().and_then(|s| *s).is_some();
+                // In the front end every class has a room in the same area.
+                let in_front_end = shown_spot().is_some();
                 let same_ship = in_front_end
                     || current.is_some_and(|c| class_info(&c.class).ship == toon.info().ship);
                 if same_ship
                     && let Some(players) = players.as_deref_mut()
                     && let Some(record) = toon.record()
                 {
-                    // The same ship: only the body changes.
-                    let index = match players.slots.iter().position(|s| s.record == record) {
-                        Some(i) => i,
-                        None => {
-                            players.slots.push(viewer_bodies::TestSlot {
-                                label: toon.name.clone(),
-                                record,
-                                body: None,
-                            });
-                            game.menu.players.push(toon.name.clone());
-                            players.slots.len() - 1
-                        }
-                    };
-                    game.menu.player = index;
-                    commands.insert_resource(crate::PlayerModelRequest);
+                    let index = ahead::slot_of(players, &mut game, &toon.name, &record);
                     if let Ok(mut s) = SHOWN.lock() {
                         *s = Some(id);
                     }
                     if in_front_end {
-                        move_to_spot(&mut game, walk.as_deref_mut(), &toon.class);
+                        ahead.choose(&toon.class, index, &record, shown);
+                    } else {
+                        // The same ship: only the body changes.
+                        game.menu.player = index;
+                        commands.insert_resource(crate::PlayerModelRequest);
                     }
                 } else {
                     // Another ship: the game changes areas while it runs.
@@ -2725,6 +2790,21 @@ pub(crate) fn script(
     }
 }
 
+/// Where the front end's camera stands for a character at `spot`, whose head
+/// joint is `head` metres high: through a long lens from further off than on a
+/// ship, level with the chest whatever their height, and aimed a little past
+/// their left, as SWTOR does.
+fn camera_at(spot: &Spot, head: f32) -> Transform {
+    let side = Quat::from_rotation_y(CAMERA_SIDE) * spot.facing;
+    let right = Vec3::Y.cross(spot.facing).normalize_or(Vec3::X);
+    let aim = spot.at + Vec3::Y * (head - 0.33);
+    Transform::from_translation(aim + side * 3.4 + Vec3::Y * 0.05)
+        .looking_at(aim + right * 0.1, Vec3::Y)
+}
+
+/// How far to the side of straight ahead the camera stands, in radians.
+const CAMERA_SIDE: f32 = -6.0 * std::f32::consts::PI / 180.0;
+
 /// The key light character select adds on the character, placed in front
 /// and to the camera's left and above.
 #[derive(Component)]
@@ -2842,7 +2922,7 @@ pub(crate) fn frame(
             .and_then(|v| v.trim().parse::<f32>().ok())
     };
     // In the front end: the class's spot in its room, facing its way.
-    let shown_spot = SHOWN_SPOT.lock().ok().and_then(|s| *s);
+    let shown_spot = shown_spot();
     let (turn_q, feet, step) = match shown_spot {
         Some(spot) => (Quat::from_rotation_arc(ahead, spot.facing), spot.at, 0.0),
         None => {
@@ -2879,21 +2959,15 @@ pub(crate) fn frame(
     // a little below the top of the picture, the belt two thirds down and
     // the knees at the bottom, near the middle.
     let chest = feet + Vec3::Y * 1.3;
-    let side = Quat::from_rotation_y(-6f32.to_radians()) * ahead;
-    let (at, look) = match shown_spot {
-        // In the front end: through a long lens from further off, level
-        // with the chest whatever their height, and aimed a little past
-        // their left, as SWTOR does.
-        Some(_) => {
-            let aim = feet + Vec3::Y * (head - 0.33);
-            (aim + side * 3.4 + Vec3::Y * 0.05, aim + right * 0.1)
+    let next_eye = match &shown_spot {
+        Some(spot) => camera_at(spot, head),
+        None => {
+            let side = Quat::from_rotation_y(CAMERA_SIDE) * ahead;
+            let look = chest + Vec3::Y * 0.12 + right * 0.03;
+            Transform::from_translation(chest + side * 1.6 + Vec3::Y * 0.12)
+                .looking_at(look, Vec3::Y)
         }
-        None => (
-            chest + side * 1.6 + Vec3::Y * 0.12,
-            chest + Vec3::Y * 0.12 + right * 0.03,
-        ),
     };
-    let next_eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
     if *eye != next_eye {
         *eye = next_eye;
     }
@@ -3012,6 +3086,110 @@ fn spawn_ally(w: &mut sim::World) {
     eprintln!("ally #{} fights #{}", ALLY.0, target.map_or(0, |t| t.0));
 }
 
+#[cfg(test)]
+mod armory_tests {
+    use super::*;
+    use crate::flash::inventory_ui::{PlayerInventory, SLOT_MAIN_HAND};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// Runs a test with a settings folder of its own.
+    fn with_settings(test: impl FnOnce(&Path)) {
+        // An intro waits for the played character, which this test changes.
+        let _intro = crate::story::INTRO_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _live = crate::flash::LIVE_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("openhero_armory_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = std::env::var_os("OPENHERO_SETTINGS");
+        // SAFETY: Every test that moves the settings folder holds the lock.
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+        test(&dir);
+        crate::story::clear_toon();
+        match before {
+            // SAFETY: As above.
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether the armory knows `record` as the weapon in the main hand.
+    fn holds(record: &str) -> bool {
+        !crate::armory::set_equipped_mainhand_record(Some(record.into()))
+    }
+
+    #[test]
+    fn the_armory_knows_who_plays_before_it_reads_their_abilities() {
+        with_settings(|dir| {
+            for (id, level) in [(3, 12), (4, 1)] {
+                save(&Toon {
+                    level,
+                    ..origin_tests::toon(id)
+                });
+            }
+            let gear = swtor_world::save::gear_path(dir, "3");
+            let worn = format!("equip {SLOT_MAIN_HAND} itm.test.saber\n");
+            std::fs::write(gear, worn).unwrap();
+
+            let mut world = World::new();
+            world.insert_resource(crate::new_game(false));
+            world.insert_resource(PlayerInventory::default());
+            let told = |world: &mut World| {
+                world.run_system_once(tell_armory_who_plays).unwrap();
+                world.resource::<Game>().player_level
+            };
+
+            crate::armory::set_equipped_mainhand_record(Some("itm.test.before".into()));
+            crate::story::set_toon(3);
+            assert_eq!(told(&mut world), 12);
+            assert!(holds("itm.test.saber"), "what they saved");
+
+            // A new character has nothing saved and holds their style's own.
+            crate::story::set_toon(4);
+            assert_eq!(told(&mut world), 1);
+            assert!(holds(
+                swtor_world::arsenal::starter_weapons(origin_tests::toon(4).style()).0
+            ));
+        });
+    }
+
+    #[test]
+    fn a_character_who_travels_keeps_what_is_not_saved_yet() {
+        with_settings(|dir| {
+            save(&Toon {
+                level: 12,
+                ..origin_tests::toon(3)
+            });
+            crate::story::set_toon(3);
+            let assets = dir.join("install");
+            std::fs::create_dir_all(assets.join("Assets")).unwrap();
+            let install = tor_vfs::Install::open(&assets).unwrap();
+            let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+            let mut inventory = PlayerInventory::default();
+            inventory.ensure_seeded("Jedi Knight", 12, Some(&install), Some(&catalog));
+            inventory.equipped[usize::from(SLOT_MAIN_HAND) - 1] =
+                Some(flash_hud::panels::ItemEntry {
+                    id: 5,
+                    ..Default::default()
+                });
+            inventory.item_records.insert(5, "itm.test.found".into());
+            let mut game = crate::new_game(false);
+            game.progress_toon = Some(3);
+            game.player_level = 13;
+
+            let mut world = World::new();
+            world.insert_resource(game);
+            world.insert_resource(inventory);
+            world.run_system_once(tell_armory_who_plays).unwrap();
+            assert_eq!(world.resource::<Game>().player_level, 13);
+            assert!(holds("itm.test.found"));
+        });
+    }
+}
+
 /// The rows of this many made-up characters, as the movie's list wants them.
 #[cfg(test)]
 pub(crate) fn test_rows(count: u32) -> Vec<Value> {
@@ -3080,9 +3258,8 @@ mod origin_tests {
 
     #[test]
     fn a_row_is_known_by_the_name_it_starts_with() {
-        let names = [(4, "Jan"), (9, "Jan Ors"), (2, "Tython"), (5, "")]
-            .map(|(id, name)| (id, name.to_string()));
-        let id = |text| named_in_row(&names, text);
+        let names = [(4, "Jan"), (9, "Jan Ors"), (2, "Tython"), (5, "")];
+        let id = |text| named_in_row(names, text);
         assert_eq!(id("Jan Tython Level 7 Sentinel"), Some(4));
         assert_eq!(id("Jan Ors Tython Level 7 Sentinel"), Some(9));
         assert_eq!(id("TYTHON Hutta Level 1 Vanguard"), Some(2));
@@ -3091,7 +3268,7 @@ mod origin_tests {
         // Part of a word is no name.
         assert_eq!(id("Janice Tython Level 7 Sentinel"), None);
         assert_eq!(id(""), None);
-        assert_eq!(named_in_row(&[], "Jan Tython"), None);
+        assert_eq!(named_in_row([], "Jan Tython"), None);
     }
 
     #[test]
@@ -3268,6 +3445,7 @@ mod origin_tests {
                 discipline_key: "defense".into(),
                 utilities: [0, 1, 2, 0, 1, 2, 0, 1],
                 quickbar: vec!["abl.jedi_knight.guardian_slash".into()],
+                wheel: vec!["medpac".into(), "7".into()],
                 gear: vec!["itm.chest.heavy".into()],
                 outfit: Some(1),
             },
@@ -3278,6 +3456,7 @@ mod origin_tests {
                 discipline_key: "corruption".into(),
                 utilities: [2, 2, 1, 1, 0, 0, 2, 1],
                 quickbar: vec!["abl.sith_inquisitor.dark_infusion".into()],
+                wheel: Vec::new(),
                 gear: vec!["itm.chest.light".into()],
                 outfit: Some(2),
             },
@@ -3290,6 +3469,9 @@ mod origin_tests {
         take_up_kit(&mut game, &parsed);
         assert_eq!(game.menu.gameplay.utilities, [2, 2, 1, 1, 0, 0, 2, 1]);
         game.bar_layout = vec![play::AbilityId(0xabc), play::AbilityId(7)];
+        assert_eq!(game.wheel_places.layout, []);
+        let medpacs = WheelSlot::Items(sim::consumables::ConsumableKind::Medpac);
+        game.wheel_places.layout = vec![medpacs, WheelSlot::Ability(play::AbilityId(0xabc))];
         let staff = vec!["1=itm.staff".to_string()];
         let tank = switch_to_loadout(&game, 1, staff.clone()).expect("slot 1 exists");
         assert_eq!(style_of_kit(&tank), "guardian");
@@ -3299,6 +3481,9 @@ mod origin_tests {
         let healer = switch_to_loadout(&game, 2, vec![]).expect("slot 2 exists");
         assert_eq!(healer.gear, staff);
         assert_eq!(bar_of(&healer), game.bar_layout);
+        assert_eq!(wheel_of(&healer), game.wheel_places.layout);
+        let first = [medpacs, WheelSlot::Ability(play::AbilityId(7))];
+        assert_eq!(wheel_of(&tank), first);
         assert_eq!(create_player_loadout(&game, Some("Burst"), staff), Some(3));
         assert!(rename_loadout(&game, 3, "PvP Burst"));
         // Their progress is theirs only once it was read for them.

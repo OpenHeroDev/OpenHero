@@ -1,6 +1,6 @@
 //! Embedded Addons page inside the Preferences window.
 //!
-//! Renders the live `AddonCatalog` with search, filter pills, rescan button,
+//! Renders the live `AddonCatalog` with search, filters, rescan button,
 //! restart/live-reload banners, 1-based load-order indices, package badges,
 //! loader notices, and `[ON]`/`[OFF]` toggles.
 
@@ -13,7 +13,11 @@ use tor_vfs::package::{AddonFormat, Affects};
 
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest, AddonView};
 
-use super::super::ui_theme::{self, ButtonKind};
+use super::super::retail_ui::{
+    CAN_PAY, CANNOT_PAY, DISABLED, HEADING, Look, Part, RetailControl, SIZE_BODY, SIZE_HEADING,
+    SIZE_SMALL, Style, TEXT, TITLE_BLUE, widgets,
+};
+use super::super::ui_theme;
 use super::page_target;
 use crate::menu_focus::TargetId;
 
@@ -130,35 +134,10 @@ pub(crate) fn format_metadata_line(entry: &AddonView) -> String {
     parts.join(" • ")
 }
 
-fn spawn_badge(
-    parent: &mut ChildSpawnerCommands,
-    label: &str,
-    text_color: Color,
-    border_color: Color,
-    bg_color: Color,
-    font: Option<&Handle<Font>>,
-    scale: f32,
-) {
-    let s = scale.clamp(0.35, 2.0);
-    parent
-        .spawn((
-            Node {
-                padding: UiRect::axes(Val::Px(5.0 * s), Val::Px(2.0 * s)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(bg_color),
-            BorderColor::all(border_color),
-        ))
-        .with_child((
-            Text::new(label.to_string()),
-            ui_theme::text_font(font, 10.5 * s),
-            TextColor(text_color),
-        ));
+/// A small word beside the name of an addon.
+fn spawn_badge(parent: &mut ChildSpawnerCommands, style: &Style, label: &str, colour: Color) {
+    widgets::small_label(parent, style, Node::default(), label, colour)
+        .insert(TextLayout::no_wrap());
 }
 
 pub(crate) fn build_page(
@@ -168,16 +147,23 @@ pub(crate) fn build_page(
     font: Option<&Handle<Font>>,
     scale: f32,
 ) {
-    let s = scale.clamp(0.35, 2.0);
-    let px = |v: f32| Val::Px(v * s);
-    let tf = |size: f32| ui_theme::text_font(font, size * s);
+    let style = Style::new(scale.clamp(0.35, 2.0), font.cloned(), None);
+    let px = |v: f32| style.px(v);
+    let words = |text: &str, size: f32, colour: Color| {
+        (
+            Text::new(text),
+            ui_theme::text_font(font, size * style.scale),
+            TextColor(colour),
+        )
+    };
+    let quiet = TEXT.with_alpha(0.75);
 
-    // Top toolbar: search + rescan on row 1, filter pills on row 2 (never wraps unpredictably).
+    // Top toolbar: search + rescan on row 1, filters on row 2 (never wraps unpredictably).
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(6.0),
+            row_gap: px(4.0),
             flex_shrink: 0.0,
             ..default()
         })
@@ -187,73 +173,51 @@ pub(crate) fn build_page(
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: px(8.0),
+                    column_gap: px(10.0),
                     flex_shrink: 0.0,
                     ..default()
                 })
                 .with_children(|row1| {
-                    let (input_bg, input_border) = ui_theme::input_colors(state.typing);
-                    row1.spawn((
-                        Button,
-                        AddonAction::FocusSearch,
-                        page_target("addon_search".into()).click("Type").text(),
+                    row1.spawn(words("FILTER:", SIZE_BODY, HEADING));
+                    let hint = if state.typing {
+                        "Type to filter addons..."
+                    } else {
+                        "Click here to filter addons..."
+                    };
+                    widgets::text_input(
+                        row1,
+                        &style,
                         Node {
                             flex_grow: 1.0,
+                            flex_basis: Val::Px(0.0),
                             min_width: Val::Px(0.0),
-                            padding: UiRect::axes(px(9.0), px(5.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                            align_items: AlignItems::Center,
-                            column_gap: px(6.0),
+                            height: px(25.0),
                             ..default()
                         },
-                        BackgroundColor(input_bg),
-                        BorderColor::all(input_border),
-                    ))
-                    .with_children(|box_node| {
-                        box_node.spawn((
-                            Text::new("FILTER:"),
-                            tf(11.0),
-                            TextColor(ui_theme::TEXT_MUTED),
-                        ));
-                        let (display, color) = if state.search.is_empty() {
-                            (
-                                if state.typing {
-                                    "Type to filter addons...".to_string()
-                                } else {
-                                    "Click here to filter addons...".to_string()
-                                },
-                                ui_theme::TEXT_MUTED,
-                            )
-                        } else {
-                            (state.search.clone(), ui_theme::TEXT_PRIMARY)
-                        };
-                        box_node.spawn((Text::new(display), tf(11.5), TextColor(color)));
-                    });
-
-                    let (rescan_bg, rescan_border, rescan_text) =
-                        ui_theme::button_colors(ButtonKind::Secondary, true);
-                    row1.spawn((
-                        Button,
-                        AddonAction::Rescan,
-                        page_target("addon_rescan".into()).click("Rescan"),
+                        &state.search,
+                        hint,
+                        RetailControl::selected(state.typing),
+                    )
+                    .insert((
+                        AddonAction::FocusSearch,
+                        page_target("addon_search".into()).click("Type").text(),
+                    ));
+                    widgets::button(
+                        row1,
+                        &style,
                         Node {
-                            padding: UiRect::axes(px(10.0), px(5.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
+                            height: px(25.0),
+                            padding: UiRect::horizontal(px(12.0)),
                             flex_shrink: 0.0,
                             ..default()
                         },
-                        BackgroundColor(rescan_bg),
-                        ui_theme::button_gradient(ButtonKind::Secondary),
-                        BorderColor::all(rescan_border),
-                    ))
-                    .with_child((
-                        Text::new("Rescan"),
-                        tf(11.5),
-                        TextColor(rescan_text),
+                        Part::ButtonPlain,
+                        "Rescan",
+                        RetailControl::default(),
+                    )
+                    .insert((
+                        AddonAction::Rescan,
+                        page_target("addon_rescan".into()).click("Rescan"),
                     ));
                 });
 
@@ -262,50 +226,46 @@ pub(crate) fn build_page(
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: px(6.0),
+                    column_gap: px(24.0),
                     flex_shrink: 0.0,
                     ..default()
                 })
                 .with_children(|row2| {
                     for filter in AddonFilter::ALL {
-                        let active = state.filter == filter;
-                        let (bg, border, text) = ui_theme::pill_colors(active);
-                        let mut pill = row2.spawn((
-                            Button,
-                            AddonAction::Filter(filter),
-                            page_target(TargetId::of("addon_filter", filter.label()))
-                                .click("Filter"),
+                        widgets::radio(
+                            row2,
+                            &style,
                             Node {
-                                padding: UiRect::axes(px(9.0), px(4.5)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::Center,
+                                height: px(30.0),
                                 flex_shrink: 0.0,
                                 ..default()
                             },
-                            BackgroundColor(bg),
-                            BorderColor::all(border),
+                            filter.label(),
+                            RetailControl::selected(state.filter == filter),
+                        )
+                        .insert((
+                            AddonAction::Filter(filter),
+                            page_target(TargetId::of("addon_filter", filter.label()))
+                                .click("Filter"),
                         ));
-                        if active {
-                            pill.insert((
-                                ui_theme::pill_active_gradient(),
-                                ui_theme::active_pill_shadow(),
-                            ));
-                        }
-                        pill.with_child((Text::new(filter.label()), tf(11.5), TextColor(text)));
                     }
                 });
         });
 
-    parent.spawn(ui_theme::accent_divider_node(ui_theme::TEXT_HEADER_CYAN));
+    widgets::divider(
+        parent,
+        &style,
+        Node {
+            width: Val::Percent(100.0),
+            height: px(1.0),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        Part::DividerFade,
+    );
 
     let Some(catalog) = catalog else {
-        parent.spawn((
-            Text::new("Addon catalog is initializing."),
-            tf(13.0),
-            TextColor(ui_theme::TEXT_MUTED),
-        ));
+        parent.spawn(words("Addon catalog is initializing.", SIZE_BODY, TEXT));
         return;
     };
 
@@ -322,301 +282,207 @@ pub(crate) fn build_page(
 
     // Restart-required or live-reload status banner.
     if !pending_names.is_empty() || catalog.last_banner.is_some() {
-        let is_danger =
-            pending_names.is_empty() && catalog.last_banner.as_ref().is_some_and(|b| b.is_warning);
-        let accent = if is_danger {
-            ui_theme::TEXT_DANGER
-        } else {
-            ui_theme::TEXT_HEADER_GOLD
-        };
-        let border = if is_danger {
-            ui_theme::BORDER_DANGER
-        } else {
-            ui_theme::BORDER_GOLD
-        };
-        parent
-            .spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(4.0),
-                    padding: UiRect::axes(px(10.0), px(8.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                BackgroundColor(ui_theme::CARD_BG),
-                ui_theme::card_header_gradient(accent),
-                BorderColor::all(border),
-            ))
-            .with_children(|banner_box| {
-                if !pending_names.is_empty() {
-                    let list_text = pending_names.join(", ");
-                    banner_box.spawn((
-                        Text::new(format!(
-                            "The following toggled addons require a game restart to take full effect: {list_text}."
-                        )),
-                        tf(12.0),
-                        TextColor(ui_theme::TEXT_HEADER_GOLD),
-                    ));
-                }
-                if let Some(banner) = &catalog.last_banner
-                    && !banner.text.is_empty()
-                {
-                    banner_box.spawn((
-                        Text::new(banner.text.clone()),
-                        tf(12.0),
-                        TextColor(if banner.is_warning {
-                            ui_theme::TEXT_DANGER
-                        } else {
-                            ui_theme::TEXT_PRIMARY
-                        }),
-                    ));
-                }
-            });
-    }
-
-    // Addon list card.
-    parent
-        .spawn((
+        widgets::panel(
+            parent,
+            &style,
             Node {
                 width: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(6.0),
-                padding: UiRect::all(px(8.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                row_gap: px(4.0),
+                padding: UiRect::all(px(10.0)),
                 flex_shrink: 0.0,
                 ..default()
             },
-            BackgroundColor(ui_theme::CARD_BG),
-            ui_theme::card_gradient(),
-            BorderColor::all(ui_theme::BORDER_PANEL),
-            ui_theme::card_shadow(),
-        ))
-        .with_children(|list| {
-            if catalog.entries.is_empty() {
-                let dir_display = tor_vfs::overrides::default_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "the override folder".to_string());
-                list.spawn((
-                    Text::new(
-                        "No addons were found in your override folder. Place an addon folder or an addon zip archive there and select Rescan.",
-                    ),
-                    tf(13.0),
-                    TextColor(ui_theme::TEXT_MUTED),
-                ));
-                list.spawn((
-                    Text::new(format!("Override folder: {dir_display}")),
-                    tf(12.0),
-                    TextColor(ui_theme::TEXT_HEADER_CYAN),
-                ));
-                return;
+            Part::ContentFrame,
+            Look::Normal,
+        )
+        .with_children(|banner_box| {
+            if !pending_names.is_empty() {
+                let list_text = pending_names.join(", ");
+                let text = format!(
+                    "The following toggled addons require a game restart to take full effect: {list_text}."
+                );
+                banner_box.spawn(words(&text, SIZE_BODY, HEADING));
             }
-            if filtered.is_empty() {
-                list.spawn((
-                    Text::new("No addons match the current search text or filter."),
-                    tf(13.0),
-                    TextColor(ui_theme::TEXT_MUTED),
-                ));
-                return;
+            if let Some(banner) = &catalog.last_banner
+                && !banner.text.is_empty()
+            {
+                let colour = if banner.is_warning { CANNOT_PAY } else { TEXT };
+                banner_box.spawn(words(&banner.text, SIZE_BODY, colour));
             }
+        });
+    }
 
-            for (load_idx, entry) in filtered {
-                let mut row = list.spawn((
+    // Addon list.
+    widgets::panel(
+        parent,
+        &style,
+        Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(10.0),
+            padding: UiRect::all(px(10.0)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        Part::ContentFrame,
+        Look::Normal,
+    )
+    .with_children(|list| {
+        if catalog.entries.is_empty() {
+            let dir_display = tor_vfs::overrides::default_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "the override folder".to_string());
+            list.spawn(words(
+                "No addons were found in your override folder. Place an addon folder or an addon zip archive there and select Rescan.",
+                SIZE_BODY,
+                TEXT,
+            ));
+            list.spawn(words(
+                &format!("Override folder: {dir_display}"),
+                SIZE_SMALL,
+                quiet,
+            ));
+            return;
+        }
+        if filtered.is_empty() {
+            list.spawn(words(
+                "No addons match the current search text or filter.",
+                SIZE_BODY,
+                TEXT,
+            ));
+            return;
+        }
+
+        for (load_idx, entry) in filtered {
+            // The row itself does nothing, so it has no mouse states.
+            widgets::panel(
+                list,
+                &style,
+                Node {
+                    width: Val::Percent(100.0),
+                    min_height: px(78.0),
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    column_gap: px(10.0),
+                    padding: UiRect::axes(px(16.0), px(10.0)),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                Part::SaveRow,
+                Look::Normal,
+            )
+            .with_children(|row_node| {
+                row_node
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_width: Val::Px(0.0),
+                        row_gap: px(4.0),
+                        ..default()
+                    })
+                    .with_children(|info| {
+                        info.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: px(10.0),
+                            flex_wrap: FlexWrap::Wrap,
+                            row_gap: px(4.0),
+                            flex_shrink: 0.0,
+                            ..default()
+                        })
+                        .with_children(|title_row| {
+                            let on = entry.enabled;
+                            let number = format!("#{}", load_idx + 1);
+                            spawn_badge(title_row, &style, &number, HEADING);
+                            title_row.spawn(words(
+                                &entry.name,
+                                SIZE_HEADING,
+                                if on { HEADING } else { TEXT },
+                            ));
+
+                            let format_label = match entry.format {
+                                AddonFormat::OpenHero => "OpenHero",
+                                AddonFormat::SwtorModManagerZip => "SWTOR Zip",
+                            };
+                            spawn_badge(title_row, &style, format_label, quiet);
+
+                            let (scope_label, scope_color) = match entry.affects {
+                                Affects::Cosmetic => ("Cosmetic", TITLE_BLUE),
+                                Affects::Sim => ("Sim", HEADING),
+                            };
+                            spawn_badge(title_row, &style, scope_label, scope_color);
+
+                            let live = entry.live_reloadable && !entry.restart_required_pending;
+                            let (label, colour) = if live {
+                                ("Live", CAN_PAY)
+                            } else {
+                                ("Restart Req.", HEADING)
+                            };
+                            spawn_badge(title_row, &style, label, colour);
+                        });
+
+                        info.spawn(words(&format_metadata_line(entry), SIZE_SMALL, quiet));
+
+                        if !entry.description.trim().is_empty() {
+                            info.spawn(words(&entry.description, SIZE_BODY, TEXT));
+                        }
+
+                        for notice in &entry.notices {
+                            info.spawn(words(notice, SIZE_SMALL, CANNOT_PAY));
+                        }
+                    });
+
+                // The text has a colour of its own, so it is no label of the
+                // button.
+                widgets::button(
+                    row_node,
+                    &style,
                     Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        column_gap: px(10.0),
-                        padding: UiRect::axes(px(10.0), px(8.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        min_width: px(64.0),
+                        height: px(29.0),
+                        padding: UiRect::horizontal(px(10.0)),
                         flex_shrink: 0.0,
                         ..default()
                     },
-                    BackgroundColor(if entry.enabled {
-                        ui_theme::ROW_SELECTED_BG
+                    Part::ButtonPlain,
+                    "",
+                    RetailControl::selected(entry.enabled),
+                )
+                .insert((
+                    AddonAction::Toggle {
+                        id: entry.id.clone(),
+                        enabled: !entry.enabled,
+                    },
+                    page_target(TargetId::of("addon", &entry.id)).click(if entry.enabled {
+                        "Turn off"
                     } else {
-                        ui_theme::ROW_BG
+                        "Turn on"
                     }),
-                    BorderColor::all(if entry.enabled {
-                        ui_theme::BORDER_ACCENT
-                    } else {
-                        ui_theme::BORDER_SUBTLE
-                    }),
+                ))
+                .with_child(words(
+                    if entry.enabled { "[ON]" } else { "[OFF]" },
+                    SIZE_BODY,
+                    if entry.enabled { CAN_PAY } else { DISABLED },
                 ));
-                if entry.enabled {
-                    row.insert(ui_theme::selected_row_gradient());
-                }
-                row.with_children(|row_node| {
-                    row_node
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Column,
-                            flex_grow: 1.0,
-                            min_width: Val::Px(0.0),
-                            row_gap: px(3.0),
-                            ..default()
-                        })
-                        .with_children(|info| {
-                            info.spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                align_items: AlignItems::Center,
-                                column_gap: px(6.0),
-                                flex_wrap: FlexWrap::Wrap,
-                                row_gap: px(4.0),
-                                flex_shrink: 0.0,
-                                ..default()
-                            })
-                            .with_children(|title_row| {
-                                spawn_badge(
-                                    title_row,
-                                    &format!("#{}", load_idx + 1),
-                                    ui_theme::TEXT_HEADER_GOLD,
-                                    ui_theme::BORDER_GOLD,
-                                    ui_theme::PILL_BG,
-                                    font,
-                                    s,
-                                );
-
-                                title_row.spawn((
-                                    Text::new(entry.name.clone()),
-                                    tf(13.5),
-                                    TextColor(ui_theme::TEXT_PRIMARY),
-                                ));
-
-                                let format_label = match entry.format {
-                                    AddonFormat::OpenHero => "OpenHero",
-                                    AddonFormat::SwtorModManagerZip => "SWTOR Zip",
-                                };
-                                spawn_badge(
-                                    title_row,
-                                    format_label,
-                                    ui_theme::TEXT_COUNT,
-                                    ui_theme::BORDER_PANEL,
-                                    ui_theme::PILL_BG,
-                                    font,
-                                    s,
-                                );
-
-                                let (scope_label, scope_color) = match entry.affects {
-                                    Affects::Cosmetic => ("Cosmetic", ui_theme::TEXT_HEADER_CYAN),
-                                    Affects::Sim => ("Sim", ui_theme::TEXT_HEADER_GOLD),
-                                };
-                                spawn_badge(
-                                    title_row,
-                                    scope_label,
-                                    scope_color,
-                                    ui_theme::BORDER_PANEL,
-                                    ui_theme::PILL_BG,
-                                    font,
-                                    s,
-                                );
-
-                                if entry.live_reloadable && !entry.restart_required_pending {
-                                    spawn_badge(
-                                        title_row,
-                                        "Live",
-                                        ui_theme::TEXT_SUCCESS,
-                                        ui_theme::TEXT_SUCCESS.with_alpha(0.55),
-                                        ui_theme::PILL_BG,
-                                        font,
-                                        s,
-                                    );
-                                } else {
-                                    spawn_badge(
-                                        title_row,
-                                        "Restart Req.",
-                                        ui_theme::TEXT_HEADER_GOLD,
-                                        ui_theme::BORDER_GOLD,
-                                        ui_theme::PILL_BG,
-                                        font,
-                                        s,
-                                    );
-                                }
-                            });
-
-                            info.spawn((
-                                Text::new(format_metadata_line(entry)),
-                                tf(11.5),
-                                TextColor(ui_theme::TEXT_MUTED),
-                            ));
-
-                            if !entry.description.trim().is_empty() {
-                                info.spawn((
-                                    Text::new(entry.description.clone()),
-                                    tf(12.0),
-                                    TextColor(ui_theme::TEXT_COUNT),
-                                ));
-                            }
-
-                            for notice in &entry.notices {
-                                info.spawn((
-                                    Text::new(notice.clone()),
-                                    tf(11.5),
-                                    TextColor(ui_theme::TEXT_DANGER),
-                                ));
-                            }
-                        });
-
-                    let kind = if entry.enabled {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Ghost
-                    };
-                    let (btn_bg, btn_border, btn_text) = ui_theme::button_colors(kind, true);
-                    row_node
-                        .spawn((
-                            Button,
-                            AddonAction::Toggle {
-                                id: entry.id.clone(),
-                                enabled: !entry.enabled,
-                            },
-                            page_target(TargetId::of("addon", &entry.id)).click(
-                                if entry.enabled { "Turn off" } else { "Turn on" },
-                            ),
-                            Node {
-                                min_width: px(60.0),
-                                padding: UiRect::axes(px(12.0), px(6.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::Center,
-                                flex_shrink: 0.0,
-                                ..default()
-                            },
-                            BackgroundColor(btn_bg),
-                            ui_theme::button_gradient(kind),
-                            BorderColor::all(btn_border),
-                        ))
-                        .with_child((
-                            Text::new(if entry.enabled { "[ON]" } else { "[OFF]" }),
-                            tf(12.5),
-                            TextColor(btn_text),
-                        ));
-                });
-            }
-        });
+            });
+        }
+    });
 
     // Summary line: active/total count and package notices.
     parent
         .spawn(Node {
             width: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
-            row_gap: px(2.0),
+            row_gap: px(4.0),
             flex_shrink: 0.0,
             ..default()
         })
         .with_children(|summary| {
-            summary.spawn((
-                Text::new(format!(
-                    "{active_count} of {total_count} addons are currently active."
-                )),
-                tf(12.0),
-                TextColor(ui_theme::TEXT_COUNT),
-            ));
+            let text = format!("{active_count} of {total_count} addons are currently active.");
+            summary.spawn(words(&text, SIZE_BODY, TEXT));
             if !catalog.notices.is_empty() {
                 let notice_count = catalog.notices.len();
                 let first = &catalog.notices[0];
@@ -625,7 +491,7 @@ pub(crate) fn build_page(
                 } else {
                     format!("{notice_count} package notices were reported. First notice: {first}")
                 };
-                summary.spawn((Text::new(text), tf(11.5), TextColor(ui_theme::TEXT_DANGER)));
+                summary.spawn(words(&text, SIZE_SMALL, CANNOT_PAY));
             }
         });
 }

@@ -985,6 +985,16 @@ impl Conversation {
         quest_states: &dyn Fn(u64) -> Option<Vec<i64>>,
         value: &dyn Fn(u64) -> Option<i64>,
     ) -> Option<&Node> {
+        self.start_among(&self.root, quest_states, value)
+    }
+
+    /// [`Self::start_with`], with only the starts in `root` to choose from.
+    pub fn start_among(
+        &self,
+        root: &[i64],
+        quest_states: &dyn Fn(u64) -> Option<Vec<i64>>,
+        value: &dyn Fn(u64) -> Option<i64>,
+    ) -> Option<&Node> {
         let term = |r: u64| value(r).or_else(|| self.sets_variable(r).then_some(0));
         let truth = |n: &Node| eval_condition(&n.condition, &term);
         let by_choice = |n: &Node| decided_by_choice(n, &term);
@@ -995,8 +1005,7 @@ impl Conversation {
             (None, false) => q.steps.contains(&crate::qst::UNSTARTED_STATE),
             (at, true) => q.flag.is_none_or(|f| f == at.is_some()),
         };
-        let starts: Vec<&Node> = self
-            .root
+        let starts: Vec<&Node> = root
             .iter()
             .filter_map(|id| self.resolve(*id))
             .filter(|n| truth(n) != Truth::False)

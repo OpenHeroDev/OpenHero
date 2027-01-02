@@ -497,6 +497,11 @@ static BOOT_ART: OnceLock<std::sync::Mutex<Option<BootArt>>> = OnceLock::new();
 /// picture.
 static BOOTING: AtomicBool = AtomicBool::new(false);
 
+/// Held by every test that changes [`BOOTING`], because tests run at the same
+/// time.
+#[cfg(test)]
+pub(crate) static BOOT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The HUD is still to be filled for the first time.
 static HUD_WAIT: AtomicBool = AtomicBool::new(false);
 
@@ -811,6 +816,7 @@ mod tests {
     /// a screen put up after that load is the usual one.
     #[test]
     fn only_the_first_load_shows_the_key_art() {
+        let _alone = BOOT_TEST.lock().unwrap_or_else(|e| e.into_inner());
         fn put_up(world: &mut World) -> Entity {
             let camera = world.spawn_empty().id();
             let screen = crate::area_stream::spawn_loading_screen(

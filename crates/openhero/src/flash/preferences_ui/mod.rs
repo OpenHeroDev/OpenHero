@@ -2,8 +2,8 @@
 //!
 //! Replaces SWTOR's Flash `PreferencesWindow` and the standalone Addon Manager
 //! window with a unified, responsive two-pane Bevy panel inside a `DockedPanel`
-//! shell. Flash owns the titlebar, dragging, `X` close button, and Escape-stack
-//! ordering; Bevy renders all tabs, categories, controls, keybindings,
+//! shell. The window's frame has the titlebar, the dragging and the `X` close
+//! button; this module renders all tabs, categories, controls, keybindings,
 //! embedded Menubar Customizer, embedded Addons page, and `OptionPageProvider`
 //! pages.
 
@@ -24,8 +24,9 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::options::OptionControlKind;
-use input::Modifiers;
+use input::Binding;
 use input::options::{self as opts, WantedSize};
+use openhero_state::menu_pad::ButtonChanges;
 use viewer::display::Display;
 
 use crate::Game;
@@ -38,24 +39,28 @@ use crate::menu_focus::{
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
+use super::retail_ui::RetailScroll;
 use super::size_bar::SizeRange;
 use super::window_frame::{
-    FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
+    FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view, steady,
 };
 use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
-    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PadCatch, PreferencesDraft,
     PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
-    capture_key_binding, capture_mouse_binding, capture_pad_chord, clear_keybind_slot,
-    dispatch_custom_option_change, reset_action_to_default, sidebar_items, start_cancels,
-    window_mode_from_name, window_mode_name,
+    capture_key_binding, capture_mouse_binding, clear_keybind_slot, dispatch_custom_option_change,
+    held_on, reset_action_to_default, sidebar_items, start_cancels, window_mode_from_name,
+    window_mode_name,
 };
 
 /// Custom Flash menu ID for the Preferences window.
 pub const PREFERENCES_ID: &str = "openhero_preferences";
 
-const DESIGN_BODY: Vec2 = Vec2::new(860.0, 520.0);
+/// The window's inside at 100%. Its controls and texts have the sizes that they
+/// have in SWTOR. SWTOR's window is larger (1220 by 697), but it would fill a
+/// screen with 720 lines and leave the HUD scale nothing to change there.
+const DESIGN_BODY: Vec2 = Vec2::new(1050.0, 600.0);
 const MIN_BODY: Vec2 = Vec2::new(520.0, 340.0);
 const SCROLL_STEP_PX: f32 = 34.0;
 /// A scroll position past the end of any page. The layout stops at the end.
@@ -93,10 +98,18 @@ pub(super) fn default_question() -> String {
     format!("{PREFERENCES_ID}/default")
 }
 
-/// What is open above the page. Only one of the two can be open.
+/// So is the question whether a button's hold or its press is meant.
+pub(super) fn hold_question() -> String {
+    format!("{PREFERENCES_ID}/hold")
+}
+
+/// What is open above the page. Only one of them can be open.
 fn above(state: &PreferencesState) -> Option<OpenWindow> {
     if state.confirm_default {
         return Some(OpenWindow::question(&default_question()));
+    }
+    if state.held_button().is_some() {
+        return Some(OpenWindow::question(&hold_question()));
     }
     let id = state.open_dropdown.as_ref()?;
     Some(OpenWindow::new(&dropdown_window(id)).layer(Layer::List))
@@ -139,7 +152,9 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         },
         swap_a_and_b: saved.swap_a_and_b,
         hint_bar: saved.hint_bar,
+        conversation_hints: saved.conversation_hints,
         window_ring: saved.window_ring,
+        hold_time: saved.hold_time,
         ..default()
     }
 }
@@ -183,7 +198,7 @@ pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
     rust_frame_spec_at(
         PREFERENCES_ID,
         "PREFERENCES",
-        RustFrameChrome::DockedPanel,
+        RustFrameChrome::Standard,
         size.to_array(),
         saved_position,
     )
@@ -206,6 +221,8 @@ pub(crate) fn frame_size(stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
     ((body + border).round().min(max_fit), range)
 }
 
+/// The scale of the window's content. It stays the same while the window moves,
+/// so the content is not drawn anew for that.
 pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]) -> f32 {
     let ui = ui_scale.max(0.1);
     let inside = (logical_win / ui)
@@ -213,9 +230,8 @@ pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]
             (place[2] - place[0]).max(0.001),
             (place[3] - place[1]).max(0.001),
         );
-    (inside.x / DESIGN_BODY.x)
-        .min(inside.y / DESIGN_BODY.y)
-        .clamp(0.35, 2.0)
+    let scale = (inside.x / DESIGN_BODY.x).min(inside.y / DESIGN_BODY.y);
+    steady(scale.clamp(0.35, 2.0))
 }
 
 fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, wanted: WantedSize) {
@@ -286,10 +302,18 @@ pub(crate) struct PreferencesState {
     pub addons: AddonsPageState,
     pub scroll_y: f32,
     pub sidebar_scroll_y: f32,
+    /// What the two scroll bars show.
+    pub page_bar: RetailScroll,
+    pub sidebar_bar: RetailScroll,
+    /// The scroll bar that the mouse drags, and where on its thumb the mouse
+    /// holds it, as a part of the track.
+    pub held_bar: Option<(Pane, f32)>,
     pub window_size: Option<UVec2>,
     pub open_dropdown: Option<DropdownId>,
     pub confirm_default: bool,
     pub capture: Option<KeyBindCapture>,
+    /// The gamepad button that the player holds down for it.
+    pub catch: PadCatch,
     pub keybind_warning: Option<String>,
     pub active_slider: Option<SliderId>,
     pub drawn: u64,
@@ -303,7 +327,19 @@ impl PreferencesState {
     /// Whether the window waits for a new binding, and if so, whether the
     /// Start button leaves that.
     pub(crate) fn waits_for_binding(&self) -> Option<bool> {
-        self.capture.as_ref().map(start_cancels)
+        self.capturing().map(start_cancels)
+    }
+
+    /// The row that waits for a new binding.
+    fn capturing(&self) -> Option<&KeyBindCapture> {
+        self.capture.as_ref().filter(|c| c.held.is_none())
+    }
+
+    /// The gamepad button that the player held down for a row, and the row.
+    /// The game asks whether a hold or a press is meant.
+    fn held_button(&self) -> Option<(&KeyBindCapture, &Binding)> {
+        let capture = self.capture.as_ref()?;
+        Some((capture, capture.held.as_ref()?))
     }
 }
 
@@ -318,10 +354,14 @@ impl Default for PreferencesState {
             addons: AddonsPageState::default(),
             scroll_y: 0.0,
             sidebar_scroll_y: 0.0,
+            page_bar: RetailScroll::FITS,
+            sidebar_bar: RetailScroll::FITS,
+            held_bar: None,
             window_size: None,
             open_dropdown: None,
             confirm_default: false,
             capture: None,
+            catch: PadCatch::default(),
             keybind_warning: None,
             active_slider: None,
             drawn: 0,
@@ -340,6 +380,39 @@ pub(super) struct PrefsContentScroll;
 
 #[derive(Component)]
 pub(super) struct PrefsSidebarScroll;
+
+/// One of the two parts of the window that scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pane {
+    Sidebar,
+    Page,
+}
+
+/// The panel around a part that scrolls. The mouse wheel works on all of it.
+#[derive(Component)]
+pub(super) struct PrefsPanel(pub Pane);
+
+#[derive(Component)]
+pub(super) struct PrefsScrollBar(pub Pane);
+
+/// The most that a node can be scrolled, in the units of its `ScrollPosition`.
+fn most_scroll(node: &ComputedNode) -> f32 {
+    ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0)
+}
+
+/// What the scroll bar of a node shows, or `None` before its first layout.
+fn bar_of(scroll: f32, node: &ComputedNode) -> Option<RetailScroll> {
+    let (all, window) = (node.content_size().y, node.size().y);
+    let most = most_scroll(node);
+    (window > 0.0).then(|| RetailScroll {
+        at: if most > 0.0 {
+            (scroll / most).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        shown: window / all.max(window),
+    })
+}
 
 #[derive(Component, Clone)]
 pub(super) struct SliderTrack {
@@ -412,8 +485,10 @@ pub(super) enum BoolId {
     FirstPerson,
     ActionDoubleTapDodge,
     ActionOneSwingPerPress,
+    ActionOneShotPerPress,
     ActionDirectionalSwings,
     ActionBladeSweep,
+    ActionCrosshairAlways,
     ActionInteractPrompt,
     ActionInteractCovers,
     ActionMinimalHud,
@@ -435,6 +510,7 @@ pub(super) enum BoolId {
     MenuFocus,
     MenuSwapAAndB,
     MenuHintBar,
+    ConversationHints,
     Custom(String),
 }
 
@@ -470,6 +546,7 @@ pub(crate) enum SliderId {
     SubtitleBackground,
     FxLimit,
     MenuRepeatDelay,
+    ButtonHoldTime,
     MenuRepeatSpeed,
     MenuPointerSpeed,
     Custom(String),
@@ -546,9 +623,21 @@ pub(super) enum PrefAction {
     ToggleDropdown(DropdownId),
     SelectDropdown(DropdownId, usize),
     SelectKeyBindProfile(KeyBindProfileKind),
-    BeginKeyBindCapture { action: input::Action, slot: usize },
-    ClearKeyBindSlot { action: input::Action, slot: usize },
+    BeginKeyBindCapture {
+        action: input::Action,
+        slot: usize,
+    },
+    ClearKeyBindSlot {
+        action: input::Action,
+        slot: usize,
+    },
     ResetKeyBindRow(input::Action),
+    /// The action gets a hold of the button that the player held down, or a
+    /// press of it.
+    TakeHeldButton {
+        hold: bool,
+    },
+    DropHeldButton,
     Testing(TestingAction),
     /// Take their own sizes from the windows that have one.
     OneWindowSize,
@@ -580,6 +669,7 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     /// The gamepads themselves, for a capture of their buttons only.
     pub gamepads: Query<'w, 's, &'static Gamepad>,
+    pub time: Res<'w, Time<Real>>,
     pub rust_frames: ResMut<'w, RustWindowFrames>,
     pub menu_settings: Option<ResMut<'w, MenuFocusSettings>>,
 }
@@ -637,6 +727,27 @@ pub(super) struct PrefsQueries<'w, 's> {
             &'static UiGlobalTransform,
         ),
         (With<PrefsSidebarScroll>, Without<PrefsContentScroll>),
+    >,
+    pub panels: Query<
+        'w,
+        's,
+        (
+            &'static PrefsPanel,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
+    pub bars: Query<
+        'w,
+        's,
+        (
+            &'static PrefsScrollBar,
+            &'static mut RetailScroll,
+            &'static mut Node,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+        (Without<PrefsRoot>, Without<menubar_ui::MenubarDragGhost>),
     >,
     pub pref_btns: Query<'w, 's, (&'static Interaction, &'static PrefAction), Changed<Interaction>>,
     pub addon_btns:
@@ -754,6 +865,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.was_hidden = true;
         env.state.scroll_y = 0.0;
         env.state.sidebar_scroll_y = 0.0;
+        env.state.held_bar = None;
         overlay.prefs_typing = false;
         return;
     }
@@ -798,6 +910,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.addons.typing = false;
         env.state.capture = None;
         env.state.active_slider = None;
+        env.state.held_bar = None;
         env.state.was_hidden = true;
         overlay.prefs_typing = false;
         q.typed.clear();
@@ -821,8 +934,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             node.top = Val::Percent(place[1] * 100.0);
             node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
             node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
-            node.padding = UiRect::all(Val::Px(8.0 * scale));
-            node.row_gap = Val::Px(6.0 * scale);
+            node.padding = draw::root_padding(scale);
         }
         z.set_if_neq(GlobalZIndex(
             env.rust_frames.content_z_index(PREFERENCES_ID),
@@ -841,8 +953,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     env.state.own_sizes = own_sizes;
 
     // 1. Keybind capture mode intercepts key/mouse/gamepad input before normal UI.
-    if let Some(capture) = env.state.capture.clone() {
+    if let Some(capture) = env.state.capturing().cloned() {
         let mut captured_binding = None;
+        let mut held_button = None;
         let mut cancelled = false;
         let shift = env
             .keys
@@ -891,39 +1004,39 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             && captured_binding.is_none()
             && capture.profile == KeyBindProfileKind::Gamepad
         {
-            for pad in &env.gamepads {
-                let held = Modifiers {
-                    lt: pad.pressed(GamepadButton::LeftTrigger2),
-                    rt: pad.pressed(GamepadButton::RightTrigger2),
-                    lb: pad.pressed(GamepadButton::LeftTrigger),
-                    rb: pad.pressed(GamepadButton::RightTrigger),
-                };
-                let Some(draft) = env.state.draft.as_ref() else {
-                    break;
-                };
-                for btn in pad.get_just_pressed() {
-                    if let Some(b) = capture_pad_chord(&draft.draft.pad_profile, *btn, held) {
-                        captured_binding = Some(b);
-                        break;
-                    }
-                }
-                if captured_binding.is_some() {
-                    break;
-                }
+            let changes = ButtonChanges::read(env.gamepads);
+            let held = held_on(env.gamepads);
+            let seconds = env.time.delta_secs().min(0.25);
+            let state = &mut *env.state;
+            let caught = state.draft.as_ref().and_then(|draft| {
+                let pad = &draft.draft.pad_profile;
+                state.catch.step(&changes, held, pad, seconds)
+            });
+            match caught {
+                Some(caught) if caught.long => held_button = Some(caught.press),
+                Some(caught) => captured_binding = Some(caught.press),
+                None => {}
             }
         }
 
         if cancelled {
             env.state.capture = None;
             force_rebuild = true;
+        } else if held_button.is_some() {
+            env.state.capture = Some(KeyBindCapture {
+                held: held_button,
+                ..capture
+            });
+            force_rebuild = true;
         } else if let Some(binding) = captured_binding {
             let mut warning = None;
             if let Some(draft) = env.state.draft.as_mut() {
+                let style = draft.draft.style;
                 let target = match capture.profile {
                     KeyBindProfileKind::KeyboardMouse => &mut draft.draft.kb_profile,
                     KeyBindProfileKind::Gamepad => &mut draft.draft.pad_profile,
                 };
-                warning = assign_keybind(target, capture.action, capture.slot, binding);
+                warning = assign_keybind(target, style, capture.action, capture.slot, binding);
                 draft.recompute_dirty();
             }
             env.state.keybind_warning = warning;
@@ -946,11 +1059,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     for press in env.menus.presses(PREFERENCES_ID) {
         let in_page = press.is_for(PREFERENCES_ID);
         match press.act {
-            // The list or the question. The window itself closes as with the
+            // The list or a question. The window itself closes as with the
             // Escape key.
             MenuAct::Close if !in_page => {
                 env.state.open_dropdown = None;
                 env.state.confirm_default = false;
+                env.state.capture = None;
                 force_rebuild = true;
             }
             MenuAct::LeaveText => {
@@ -1052,10 +1166,11 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             if track.id != active_id {
                 continue;
             }
-            let width = computed.size().x.max(1.0);
-            let center_x = transform.translation.x;
-            let left_x = center_x - width * 0.5;
-            let t = ((cursor.x - left_x) / width).clamp(0.0, 1.0);
+            // The knob's middle moves between the insides of the track's ends.
+            let ends = computed.content_inset();
+            let left_x = transform.translation.x - computed.size().x * 0.5 + ends.min_inset.x;
+            let width = computed.size().x - ends.min_inset.x - ends.max_inset.x;
+            let t = ((cursor.x - left_x) / width.max(1.0)).clamp(0.0, 1.0);
             let raw = track.min + t * (track.max - track.min);
             let snapped = if track.step > 0.0 {
                 (raw / track.step).round() * track.step
@@ -1182,7 +1297,29 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     profile: env.state.kb_profile,
                     action,
                     slot,
+                    held: None,
                 });
+                env.state.catch = PadCatch::default();
+                force_rebuild = true;
+            }
+            PrefAction::TakeHeldButton { hold } => {
+                let state = &mut *env.state;
+                if let Some(capture) = state.capture.take()
+                    && let Some(press) = capture.held
+                    && let Some(draft) = state.draft.as_mut()
+                {
+                    let held = press.held().filter(|_| hold);
+                    let style = draft.draft.style;
+                    let pad = &mut draft.draft.pad_profile;
+                    let binding = held.unwrap_or(press);
+                    state.keybind_warning =
+                        assign_keybind(pad, style, capture.action, capture.slot, binding);
+                    draft.recompute_dirty();
+                }
+                force_rebuild = true;
+            }
+            PrefAction::DropHeldButton => {
+                env.state.capture = None;
                 force_rebuild = true;
             }
             PrefAction::ClearKeyBindSlot { action, slot } => {
@@ -1301,7 +1438,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         }
     }
 
-    overlay.prefs_typing = env.state.addons.typing || env.state.capture.is_some();
+    overlay.prefs_typing = env.state.addons.typing || env.state.capturing().is_some();
 
     if page_before != (env.state.tab, env.state.sidebar.clone())
         && let Some(id) =
@@ -1319,30 +1456,64 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             MouseScrollUnit::Pixel => wheel.delta.y / ui,
             MouseScrollUnit::Line => wheel.delta.y * SCROLL_STEP_PX * scale,
         };
+        let over = |pane: Pane| {
+            q.panels
+                .iter()
+                .any(|(panel, node, at)| panel.0 == pane && node.contains_point(*at, cursor))
+        };
         // Some pages have only text. The right stick scrolls those while the
         // focus is in a sidebar that has nothing to scroll.
         let fits = |node: &ComputedNode| node.content_size().y <= node.size().y;
         let from_sidebar = env.menus.is_pad()
+            && over(Pane::Sidebar)
             && q.sidebar_scroll_q
                 .single()
-                .is_ok_and(|(_, node, at)| node.contains_point(*at, cursor) && fits(node));
+                .is_ok_and(|(_, node, _)| fits(node));
         if !from_sidebar
-            && let Ok((mut scroll, computed, transform)) = q.sidebar_scroll_q.single_mut()
-            && computed.contains_point(*transform, cursor)
+            && over(Pane::Sidebar)
+            && let Ok((mut scroll, computed, _)) = q.sidebar_scroll_q.single_mut()
         {
-            let max_scroll = ((computed.content_size().y - computed.size().y)
-                * computed.inverse_scale_factor())
-            .max(0.0);
-            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
+            let most = most_scroll(computed);
+            scroll.y = (scroll.y.min(most) - delta_px).clamp(0.0, most);
             env.state.sidebar_scroll_y = scroll.y;
-        } else if let Ok((mut scroll, computed, transform)) = q.scroll_q.single_mut()
-            && (from_sidebar || computed.contains_point(*transform, cursor))
+        } else if (from_sidebar || over(Pane::Page))
+            && let Ok((mut scroll, computed, _)) = q.scroll_q.single_mut()
         {
-            let max_scroll = ((computed.content_size().y - computed.size().y)
-                * computed.inverse_scale_factor())
-            .max(0.0);
-            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
+            let most = most_scroll(computed);
+            scroll.y = (scroll.y.min(most) - delta_px).clamp(0.0, most);
             env.state.scroll_y = scroll.y;
+        }
+    }
+
+    // The scroll bars can be dragged, as in SWTOR.
+    if !env.hand.pressed(MouseButton::Left) {
+        env.state.held_bar = None;
+    }
+    if let Some(cursor) = env.hand.cursor_physical() {
+        let pressed = env.hand.just_pressed(MouseButton::Left);
+        for (pane, bar, _, node, at) in &q.bars {
+            let y = (cursor.y - at.translation.y) / node.size().y.max(1.0) + 0.5;
+            if pressed && node.contains_point(*at, cursor) {
+                env.state.held_bar = Some((pane.0, bar.hold(y)));
+            }
+            let Some((_, held)) = env.state.held_bar.filter(|(held, _)| *held == pane.0) else {
+                continue;
+            };
+            let to = bar.dragged(held, y);
+            match pane.0 {
+                Pane::Sidebar => {
+                    if let Ok((mut scroll, node, _)) = q.sidebar_scroll_q.single_mut() {
+                        scroll.y = to * most_scroll(node);
+                        env.state.sidebar_scroll_y = scroll.y;
+                    }
+                }
+                Pane::Page => {
+                    if let Ok((mut scroll, node, _)) = q.scroll_q.single_mut() {
+                        scroll.y = to * most_scroll(node);
+                        env.state.scroll_y = scroll.y;
+                    }
+                }
+            }
         }
     }
 
@@ -1355,6 +1526,37 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         } else if let Ok((mut scroll, node, _)) = q.scroll_q.single_mut() {
             scroll.y = scrolled_into_view(scroll.y, by.y, node);
             env.state.scroll_y = scroll.y;
+        }
+    }
+
+    // The bars follow every way of scrolling, and the length of the page.
+    if let Ok((scroll, node, _)) = q.scroll_q.single()
+        && let Some(bar) = bar_of(scroll.y, node)
+    {
+        env.state.page_bar = bar;
+    }
+    if let Ok((scroll, node, _)) = q.sidebar_scroll_q.single()
+        && let Some(bar) = bar_of(scroll.y, node)
+    {
+        env.state.sidebar_bar = bar;
+    }
+    for (pane, mut bar, mut node, ..) in &mut q.bars {
+        match pane.0 {
+            Pane::Page => {
+                bar.set_if_neq(env.state.page_bar);
+            }
+            Pane::Sidebar => {
+                bar.set_if_neq(env.state.sidebar_bar);
+                // SWTOR's list of categories shows no bar while all of it fits.
+                let display = if env.state.sidebar_bar.shown < 1.0 {
+                    bevy::ui::Display::Flex
+                } else {
+                    bevy::ui::Display::None
+                };
+                if node.display != display {
+                    node.display = display;
+                }
+            }
         }
     }
 
@@ -1387,6 +1589,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             font_handle.as_ref(),
             bold_handle.as_ref(),
             scale,
+            1.0 / ui,
         );
     }
 }
@@ -1408,6 +1611,7 @@ fn compute_fingerprint(
     if let Some(c) = &state.capture {
         c.action.hash(&mut h);
         c.slot.hash(&mut h);
+        c.held.is_some().hash(&mut h);
     }
     state.keybind_warning.hash(&mut h);
     // The Key Bindings page names the buttons of the gamepad in use.
@@ -1565,6 +1769,8 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::FirstPerson => gp.first_person,
         BoolId::ActionDoubleTapDodge => gp.action_double_tap_dodge,
         BoolId::ActionOneSwingPerPress => gp.action_one_swing_per_press,
+        BoolId::ActionOneShotPerPress => gp.action_one_shot_per_press,
+        BoolId::ActionCrosshairAlways => gp.action_crosshair_always,
         BoolId::ActionDirectionalSwings => gp.action_directional_swings,
         BoolId::ActionBladeSweep => gp.action_blade_sweep,
         BoolId::ActionInteractPrompt => gp.action_interact_prompt,
@@ -1588,6 +1794,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::MenuFocus => gp.gamepad_menus.enabled,
         BoolId::MenuSwapAAndB => gp.gamepad_menus.swap_a_and_b,
         BoolId::MenuHintBar => gp.gamepad_menus.hint_bar,
+        BoolId::ConversationHints => gp.gamepad_menus.conversation_hints,
         BoolId::Custom(key) => matches!(
             s.custom_values.get(key),
             Some(OptionControlKind::Bool {
@@ -1691,6 +1898,8 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::FirstPerson => s.gameplay.first_person = next,
         BoolId::ActionDoubleTapDodge => s.gameplay.action_double_tap_dodge = next,
         BoolId::ActionOneSwingPerPress => s.gameplay.action_one_swing_per_press = next,
+        BoolId::ActionOneShotPerPress => s.gameplay.action_one_shot_per_press = next,
+        BoolId::ActionCrosshairAlways => s.gameplay.action_crosshair_always = next,
         BoolId::ActionDirectionalSwings => s.gameplay.action_directional_swings = next,
         BoolId::ActionBladeSweep => s.gameplay.action_blade_sweep = next,
         BoolId::ActionInteractPrompt => s.gameplay.action_interact_prompt = next,
@@ -1714,6 +1923,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::MenuFocus => s.gameplay.gamepad_menus.enabled = next,
         BoolId::MenuSwapAAndB => s.gameplay.gamepad_menus.swap_a_and_b = next,
         BoolId::MenuHintBar => s.gameplay.gamepad_menus.hint_bar = next,
+        BoolId::ConversationHints => s.gameplay.gamepad_menus.conversation_hints = next,
         BoolId::Custom(key) => {
             if let Some(OptionControlKind::Bool { current_val, .. }) = s.custom_values.get_mut(key)
             {
@@ -1784,6 +1994,7 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
         SliderId::FxLimit => (5.0, 50.0, 1.0),
         SliderId::MenuRepeatDelay => (opts::MENU_REPEAT_DELAY.0, opts::MENU_REPEAT_DELAY.1, 0.05),
+        SliderId::ButtonHoldTime => (opts::BUTTON_HOLD_TIME.0, opts::BUTTON_HOLD_TIME.1, 0.01),
         SliderId::MenuRepeatSpeed => (opts::MENU_REPEAT_SPEED.0, opts::MENU_REPEAT_SPEED.1, 1.0),
         SliderId::MenuPointerSpeed => (opts::MENU_POINTER_SPEED.0, opts::MENU_POINTER_SPEED.1, 0.1),
         SliderId::Custom(key) => {
@@ -1837,6 +2048,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
         SliderId::MenuRepeatDelay => gp.gamepad_menus.repeat_delay,
+        SliderId::ButtonHoldTime => gp.gamepad_menus.hold_time,
         SliderId::MenuRepeatSpeed => gp.gamepad_menus.repeat_speed,
         SliderId::MenuPointerSpeed => gp.gamepad_menus.free_pointer_speed,
         SliderId::Custom(key) => match s.custom_values.get(key) {
@@ -1889,6 +2101,7 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::SubtitleBackground => format!("{}%", (val * 100.0).round() as i32),
         SliderId::FxLimit => format!("{}", val.round() as i32),
         SliderId::MenuRepeatDelay => format!("{val:.2} seconds"),
+        SliderId::ButtonHoldTime => format!("{} ms", (val * 1000.0).round() as i32),
         SliderId::MenuRepeatSpeed => format!("{} per second", val.round() as i32),
         _ => format!("{val:.2}"),
     }
@@ -1964,6 +2177,9 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
         SliderId::MenuRepeatDelay => {
             s.gameplay.gamepad_menus.repeat_delay = opts::menu_number(v, opts::MENU_REPEAT_DELAY);
+        }
+        SliderId::ButtonHoldTime => {
+            s.gameplay.gamepad_menus.hold_time = opts::menu_number(v, opts::BUTTON_HOLD_TIME);
         }
         SliderId::MenuRepeatSpeed => {
             s.gameplay.gamepad_menus.repeat_speed =
@@ -2553,21 +2769,25 @@ mod tests {
             let saved = opts::GamepadMenus {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
             };
             let expected = MenuFocusSettings {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols: shown,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
                 ..default()
             };
@@ -2674,5 +2894,62 @@ mod tests {
             "expected effective scale ~1.25, got {}",
             s_125 * ui_scale
         );
+    }
+
+    #[test]
+    fn moving_the_window_does_not_draw_its_content_anew() {
+        let state = PreferencesState::default();
+        let menubar = MenubarState {
+            config: Default::default(),
+            dragging: None,
+            dirty: false,
+            ghost: None,
+            applied_once: false,
+        };
+        let stage = Vec2::new(1920.0, 1080.0);
+        let ui_scale = viewer_hud::hud_scale(stage.x, stage.y);
+        let insets = super::super::docks::insets(PREFERENCES_ID);
+        for hud in [0.8, 1.0, 1.25] {
+            let size = frame_size(stage, hud.into()).0;
+            let at = |x: f32, y: f32| {
+                let mut frames = RustWindowFrames::default();
+                let chrome = RustFrameChrome::Standard;
+                let size = size.to_array();
+                let spec = rust_frame_spec_at(PREFERENCES_ID, "", chrome, size, None);
+                frames.register(spec);
+                frames.open(PREFERENCES_ID, stage);
+                frames.set_position(PREFERENCES_ID, x, y, stage);
+                let place = frames.content_frac(PREFERENCES_ID, stage, insets);
+                let scale = compute_ui_scale(stage, ui_scale, place.unwrap());
+                let drawn = compute_fingerprint(&state, None, &menubar, scale, true);
+                (scale.to_bits(), drawn)
+            };
+            let first = at(0.0, 0.0);
+            for step in 0..400 {
+                let step = step as f32;
+                let (x, y) = (step * 0.37, step * 0.11);
+                assert_eq!(at(x, y), first, "{hud}: {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scroll_bar_goes_where_the_mouse_takes_it() {
+        let bar = RetailScroll {
+            at: 0.5,
+            shown: 0.2,
+        };
+        // The thumb covers the track from 0.4 to 0.6.
+        let held = bar.hold(0.45);
+        assert!((held - 0.05).abs() < 1e-5);
+        assert!((bar.dragged(held, 0.45) - bar.at).abs() < 1e-5);
+        assert!((bar.dragged(held, 0.85) - 1.0).abs() < 1e-5);
+        assert_eq!(bar.dragged(held, -3.0), 0.0);
+        // A press beside it moves its middle there.
+        let held = bar.hold(0.9);
+        assert!((held - 0.1).abs() < 1e-5);
+        assert!((bar.dragged(held, 0.1)).abs() < 1e-5);
+        // A page that fits stays at its top.
+        assert_eq!(RetailScroll::FITS.dragged(0.5, 1.0), 0.0);
     }
 }

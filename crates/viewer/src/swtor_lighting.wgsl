@@ -298,7 +298,8 @@ fn swtor_world_sun_mask(
     if tex_load(lighting_tex, vec2<i32>(16, 0)).x < 0.5 {
         return 1.0;
     }
-    let offset = tex_load(lighting_tex, vec2<i32>(14, 0));
+    let speed = tex_load(lighting_tex, vec2<i32>(18, 0));
+    let offset = tex_load(lighting_tex, vec2<i32>(14, 0)) + speed * view_bindings::globals.time;
     let params = tex_load(lighting_tex, vec2<i32>(15, 0));
     let uv_cloud = fract((world_pos.xz * params.x + offset.xy) * 0.0625) * 16.0;
     let uv_mask = fract((world_pos.xz * params.y + offset.zw) * 0.0625) * 16.0;
@@ -993,16 +994,10 @@ fn swtor_uber_lighting(
     // Cache row-3 ramp loads once per fragment.
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
-    let t2 = fog.t2_row;
-    let t3 = fog.t3_row;
-    let t4 = fog.t4_row;
-    let t5 = fog.t5_row;
     let t6 = fog.t6_row;
     let quality_tier = swtor_shadow_tier(t6.z);
     let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
     let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
-    let fog_cached = fog.fog_cached;
-    var fog_val = fog.fog_val;
     let fully_fogged = fog.fully_fogged;
 
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
@@ -1056,15 +1051,9 @@ fn swtor_uber_lighting(
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.
-    var fogged = vec4<f32>(lit_srgb, 0.0);
-    if t6.y >= 0.5 {
-        if !fog_cached {
-            fog_val = swtor_eval_fog(in.world_position.xyz, t2, t3, t4, t5, t6);
-        }
-        fogged = vec4<f32>(mix(lit_srgb, fog_val.rgb, fog_val.w), fog_val.w);
-    }
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
+    let fogged = mix(lit_srgb, fog.fog_val.rgb, fog.fog_val.w);
+    let final_srgb = clamp(fogged + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+    let emissive_atten = clamp(1.4 - fog.fog_val.w, 0.0, 1.0);
     let final_linear = swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten);
     let bloom = swtor_highlight_bloom + swtor_emissive_bloom_strength() * swtor_glow_mask;
     return vec4<f32>(
@@ -1076,39 +1065,32 @@ fn swtor_uber_lighting(
 /// No field name ends in a digit. The shader importer changes such a name, and
 /// another file could then not read the field.
 struct SwtorPreparedFog {
-    t2_row: vec4<f32>,
-    t3_row: vec4<f32>,
-    t4_row: vec4<f32>,
-    t5_row: vec4<f32>,
+    /// The texel of the room's numbers that also holds the shadow quality in
+    /// `z` and the kind of the room's light in `w`.
     t6_row: vec4<f32>,
+    /// The fog's colour in sRGB, and its amount from 0 to 1. A room without
+    /// fog has the amount 0.
     fog_val: vec4<f32>,
-    fog_cached: bool,
+    /// Whether the fog hides the surface, so that its light can be left out.
     fully_fogged: bool,
 }
 
-/// Loads the room fog parameters once and checks whether `world_pos` is
-/// already 100% fogged so callers can skip local-light loops without reading
-/// the fog rows a second time.
+/// Works out the fog at `world_pos` before the light, so that callers can skip
+/// the lamps where the fog hides the surface. Only the result is kept. The
+/// room's 20 numbers would stay in the graphics chip's registers while it goes
+/// through the lamps, and it could then work on fewer pixels at a time.
 fn swtor_prepare_fog(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> SwtorPreparedFog {
     var out: SwtorPreparedFog;
-    out.t2_row = vec4<f32>(0.0);
-    out.t3_row = vec4<f32>(0.0);
-    out.t4_row = vec4<f32>(0.0);
-    out.t5_row = vec4<f32>(0.0);
     out.t6_row = tex_load(ramp_tex, vec2<i32>(6, 3));
     out.fog_val = vec4<f32>(0.0);
-    out.fog_cached = false;
     out.fully_fogged = false;
     if out.t6_row.y >= 0.5 {
-        out.t2_row = tex_load(ramp_tex, vec2<i32>(2, 3));
-        out.t3_row = tex_load(ramp_tex, vec2<i32>(3, 3));
-        out.t4_row = tex_load(ramp_tex, vec2<i32>(4, 3));
-        out.t5_row = tex_load(ramp_tex, vec2<i32>(5, 3));
-        if out.t4_row.w >= 0.999 {
-            out.fog_val = swtor_eval_fog(world_pos, out.t2_row, out.t3_row, out.t4_row, out.t5_row, out.t6_row);
-            out.fog_cached = true;
-            out.fully_fogged = out.fog_val.w >= 0.999;
-        }
+        let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+        let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+        let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+        let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
+        out.fog_val = swtor_eval_fog(world_pos, t2, t3, t4, t5, out.t6_row);
+        out.fully_fogged = t4.w >= 0.999 && out.fog_val.w >= 0.999;
     }
     return out;
 }

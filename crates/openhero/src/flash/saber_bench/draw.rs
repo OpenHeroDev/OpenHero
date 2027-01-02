@@ -1,7 +1,8 @@
-//! The workbench window's inside, in plain Bevy UI: the tabs, the hilt's
-//! sections, the picture of the hilt, the part or the materials picked, and
-//! the hints, which are buttons too. While the equipped lightsaber is shown
-//! the window has only its picture and what can be done with it.
+//! The workbench window's inside. The three tabs stand on a panel with the
+//! hilt's sections and the picture of the hilt. Below the panel are the part or
+//! the materials picked, and the hints, which are buttons too. While the
+//! equipped lightsaber is shown the window has only its picture and what can be
+//! done with it.
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
@@ -10,8 +11,13 @@ use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::finish::{FINISHES, Finish};
 use saber_parts::hands::{Hands, Side};
 
-use super::ui_theme::{self as theme, ButtonKind};
-use super::{BenchRoot, Press, SaberBench, Viewport};
+use super::ui_theme as theme;
+use super::{BenchRoot, Page, Press, SaberBench, Viewport};
+use crate::flash::retail_ui::{
+    self, CAN_PAY, CANNOT_PAY, HEADING, Part, RetailControl, RetailFollows, RetailPart, SIZE_BODY,
+    TEXT, widgets,
+};
+use crate::flash::wardrobe_ui::{colour_button, picked_glow};
 use crate::menu_focus::Axis;
 use crate::menu_focus::symbols::{self, Family, Symbol};
 
@@ -31,6 +37,22 @@ pub(super) const IN_ROW: usize = 27;
 pub(super) const COLOUR: [f32; 2] = [38.0, 40.0];
 pub(super) const COLOUR_GAP: f32 = 5.0;
 
+/// The space between the window's edge and what is in it, on every side.
+pub(super) const MARGIN: f32 = 16.0;
+/// The space between the window's rows.
+const ROW_GAP: f32 = 12.0;
+/// The space between two things of one group, such as the buttons of a choice.
+const GAP: f32 = 8.0;
+/// The space between two groups in one row.
+const GROUP_GAP: f32 = 16.0;
+/// The height of the tabs, and the size of their text.
+const TAB: [f32; 2] = [36.0, 17.0];
+/// The height of the row of hints. It is that of the button that is there at
+/// times, so nothing moves when the button comes and goes.
+const FOOTER: f32 = 24.0;
+/// The size of the text of the small choices. Their buttons are twice as high.
+const CHOICE: f32 = 12.0;
+
 pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
     commands
         .spawn((
@@ -38,12 +60,11 @@ pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
             Node {
                 position_type: PositionType::Absolute,
                 flex_direction: FlexDirection::Column,
-                border_radius: theme::radius(theme::RADIUS_SM),
+                // Room for the edge of the panel inside.
+                padding: UiRect::all(Val::Px(2.0)),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(theme::PANEL_BG),
-            theme::panel_gradient(),
             GlobalZIndex(20),
             Visibility::Hidden,
         ))
@@ -112,6 +133,7 @@ impl View<'_> {
         s.colours.known().is_some().hash(&mut h);
         (self.can_restore(), s.unsaved()).hash(&mut h);
         s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
+        s.grid.image().map(Handle::id).hash(&mut h);
         s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
         let fonts = (self.font.is_some(), self.bold.is_some());
         (self.scale.to_bits(), fonts).hash(&mut h);
@@ -141,6 +163,18 @@ impl View<'_> {
         ));
     }
 
+    /// A text that matters less.
+    fn aside(&self, to: &mut Parent, text: impl Into<String>, size: f32) {
+        self.text(to, text, size, TEXT.with_alpha(0.6));
+    }
+
+    /// SWTOR's controls with their text in this size. Their art shrinks and
+    /// grows with the text.
+    fn style(&self, size: f32) -> retail_ui::Style {
+        let scale = self.scale * size / SIZE_BODY;
+        retail_ui::Style::new(scale, self.font.clone(), self.bold.clone())
+    }
+
     fn row(&self, gap: f32) -> Node {
         Node {
             align_items: AlignItems::Center,
@@ -152,6 +186,7 @@ impl View<'_> {
 
     /// A row that keeps its middle in the middle, with two equal sides. A side
     /// that needs more room than that takes it, so nothing covers anything else.
+    /// The groups have the same space between them as the things in them.
     fn thirds(&self, to: &mut Parent, gap: f32, parts: [&dyn Fn(&mut Parent); 3]) {
         let side = || {
             GridTrack::minmax(
@@ -166,8 +201,9 @@ impl View<'_> {
         to.spawn(Node {
             display: Display::Grid,
             grid_template_columns: vec![side(), middle, side()],
-            column_gap: self.px(8.0),
+            column_gap: self.px(gap),
             width: Val::Percent(100.0),
+            min_height: self.px(FOOTER),
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
             ..default()
@@ -188,27 +224,55 @@ impl View<'_> {
         });
     }
 
-    fn pill(&self, to: &mut Parent, label: &str, press: Press, on: bool, size: f32) {
-        let (bg, border, tone) = theme::pill_colors(on);
-        let (border, tone) = if on {
-            (theme::BORDER_GOLD, theme::TEXT_HEADER_GOLD)
-        } else {
-            (border, tone)
+    /// The tab of one of the three pages. It has no lower edge of its own, so
+    /// it has to stand on the panel of the page.
+    fn tab(&self, to: &mut Parent, label: &str, press: Press, on: bool) {
+        let [tall, size] = TAB;
+        let node = Node {
+            height: self.px(tall),
+            ..self.fitted(size)
         };
-        to.spawn((
-            Button,
-            press,
-            Node {
-                padding: UiRect::axes(self.px(size), self.px(size * 0.4)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: theme::radius(theme::RADIUS_MD),
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(bg),
-            BorderColor::all(border),
-        ))
-        .with_children(|b| self.text(b, label, size, tone));
+        let state = RetailControl::selected(on);
+        widgets::tab(to, &self.style(size), node, Part::TabTop, label, state).insert(press);
+    }
+
+    /// One of several choices that change no page. The chosen one has a gold
+    /// rim, like the part that is picked.
+    fn choice(&self, to: &mut Parent, label: &str, press: Press, on: bool) {
+        let (style, node) = (self.style(CHOICE), self.fitted(CHOICE));
+        let state = RetailControl::selected(on);
+        widgets::button(to, &style, node, Part::ButtonPlain, label, state).insert(press);
+    }
+
+    /// Things that belong together, at the same distance from each other.
+    fn group(&self, to: &mut Parent, inside: impl FnOnce(&mut Parent)) {
+        to.spawn(self.row(GAP)).with_children(inside);
+    }
+
+    /// Something that is on or off.
+    fn toggle(&self, to: &mut Parent, label: &str, press: Press, on: bool) {
+        let node = Node {
+            padding: UiRect::ZERO,
+            ..self.fitted(13.0)
+        };
+        let state = RetailControl::selected(on);
+        widgets::checkbox(to, &self.style(13.0), node, label, state).insert(press);
+    }
+
+    fn button(&self, to: &mut Parent, label: &str, press: Press, on: bool, size: f32) {
+        let state = RetailControl::selected(on);
+        let part = Part::ButtonNotched;
+        widgets::button(to, &self.style(size), self.fitted(size), part, label, state).insert(press);
+    }
+
+    /// The place of a control that is as wide as its text.
+    fn fitted(&self, size: f32) -> Node {
+        Node {
+            height: self.px(size * 2.0),
+            padding: UiRect::horizontal(self.px(size)),
+            flex_shrink: 0.0,
+            ..default()
+        }
     }
 
     /// A key, or the buttons of the gamepad, beside what they do.
@@ -221,7 +285,8 @@ impl View<'_> {
     ) {
         let mut made = to.spawn(self.row(6.0));
         if let Some(press) = press {
-            made.insert((Button, press));
+            // The key beside the words lights up under the pointer.
+            made.insert((Button, press, RetailControl::default()));
         }
         made.with_children(|h| {
             if self.state.pad {
@@ -233,35 +298,45 @@ impl View<'_> {
                 self.key_cap(h, key);
             }
             if !label.is_empty() {
-                self.text(h, label, 13.0, theme::TEXT_COUNT);
+                self.text(h, label, 13.0, TEXT);
             }
         });
     }
 
+    /// A key in the rim of SWTOR's small square button.
     fn key_cap(&self, to: &mut Parent, key: &str) {
-        let (bg, border, _) = theme::button_colors(ButtonKind::Secondary, true);
+        const TALL: f32 = 20.0;
+        let scale = self.scale * TALL / Part::ButtonIcon.natural_size().y;
         to.spawn((
             Node {
-                padding: UiRect::axes(self.px(6.0), self.px(2.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: theme::radius(theme::RADIUS_SM),
+                height: self.px(TALL),
+                min_width: self.px(TALL),
+                padding: UiRect::horizontal(self.px(6.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(bg),
-            BorderColor::all(border),
+            RetailPart::new(Part::ButtonIcon, scale),
+            RetailControl::default(),
+            RetailFollows,
+            BackgroundColor(theme::PILL_BG),
         ))
-        .with_children(|k| self.text(k, key, 12.0, theme::TEXT_PRIMARY));
+        .with_children(|k| self.text(k, key, 12.0, TEXT));
     }
 
     pub fn draw(&self, root: &mut Parent) {
-        root.spawn(Node {
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::all(self.px(16.0)),
-            row_gap: self.px(10.0),
-            ..default()
-        })
+        root.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(self.px(MARGIN)),
+                row_gap: self.px(ROW_GAP),
+                ..default()
+            },
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(theme::PANEL_BG),
+        ))
         .with_children(|to| {
             if self.bench().is_none() {
                 self.text(
@@ -269,20 +344,29 @@ impl View<'_> {
                     "There are not enough parts. \
                      A hilt needs an emitter, a shroud and a pommel.",
                     16.0,
-                    theme::TEXT_PRIMARY,
+                    TEXT,
                 );
                 return;
             }
-            self.tabs(to);
+            // The tabs and the panel under them have no space between them.
+            to.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            })
+            .with_children(|to| {
+                self.tabs(to);
+                self.page(to);
+            });
             if self.state.equipped {
-                self.hilt(to);
                 self.equipped(to);
             } else {
-                self.sections(to);
-                self.hilt(to);
                 self.picked(to);
             }
-            to.spawn(theme::divider_node());
+            self.line(to);
             self.hints(to);
         });
     }
@@ -294,7 +378,7 @@ impl View<'_> {
         let side = self.state.hands.as_ref().map_or(Side::Both, Hands::side);
         self.thirds(
             to,
-            8.0,
+            GAP,
             [
                 &|left| {
                     for to in Side::ALL {
@@ -303,7 +387,7 @@ impl View<'_> {
                             Side::Main => "Main Hand",
                             Side::Off => "Off Hand",
                         };
-                        self.pill(left, name, Press::Hand(to), side == to, 13.0);
+                        self.choice(left, name, Press::Hand(to), side == to);
                     }
                     self.hint(
                         left,
@@ -327,7 +411,7 @@ impl View<'_> {
                         };
                         let press = Press::Bench(Act::Tab(tab));
                         let on = bench.tab == tab && !self.state.equipped;
-                        self.pill(mid, name, press, on, 17.0);
+                        self.tab(mid, name, press, on);
                     }
                     self.hint(
                         mid,
@@ -338,19 +422,66 @@ impl View<'_> {
                 },
                 &|end| {
                     let equipped = self.state.equipped;
-                    self.hint(end, ("V", &[button(P::Select)]), "", Some(Press::Equipped));
-                    self.pill(end, "Equipped", Press::Equipped, equipped, 13.0);
-                    // No off hand holds a double-bladed saber.
-                    if side == Side::Off || equipped {
-                        return;
-                    }
-                    for (name, double) in [("Single-Bladed", false), ("Double-Bladed", true)] {
-                        let press = Press::Bench(Act::Double(double));
-                        self.pill(end, name, press, bench.double == double, 13.0);
-                    }
+                    end.spawn(self.row(GROUP_GAP)).with_children(|end| {
+                        self.group(end, |own| {
+                            self.hint(own, ("V", &[button(P::Select)]), "", Some(Press::Equipped));
+                            self.toggle(own, "Equipped", Press::Equipped, equipped);
+                        });
+                        // No off hand holds a double-bladed saber.
+                        if side == Side::Off || equipped {
+                            return;
+                        }
+                        self.group(end, |blades| {
+                            for (name, double) in
+                                [("Single-Bladed", false), ("Double-Bladed", true)]
+                            {
+                                let press = Press::Bench(Act::Double(double));
+                                self.choice(blades, name, press, bench.double == double);
+                            }
+                        });
+                    });
                 },
             ],
         );
+    }
+
+    /// The panel of the page that is open. The tabs stand on its upper edge. The
+    /// hilt's sections are at its top, and the picture of the hilt is below
+    /// them. Its frame is a node of its own around the picture, so that nothing
+    /// of it lies over the hilt.
+    fn page(&self, to: &mut Parent) {
+        to.spawn((
+            Page,
+            Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(self.px(3.0)),
+                ..default()
+            },
+            RetailPart::new(Part::ContentFrame, self.scale),
+            BackgroundColor(theme::INPUT_BG),
+        ))
+        .with_children(|page| {
+            if !self.state.equipped {
+                self.sections(page);
+                self.line(page);
+            }
+            self.hilt(page);
+        });
+    }
+
+    /// A thin line from one side to the other.
+    fn line(&self, to: &mut Parent) {
+        let node = Node {
+            width: Val::Percent(100.0),
+            height: self.px(1.0),
+            flex_shrink: 0.0,
+            ..default()
+        };
+        widgets::divider(to, &self.style(SIZE_BODY), node, Part::DividerFade);
     }
 
     fn sections(&self, to: &mut Parent) {
@@ -369,30 +500,26 @@ impl View<'_> {
         }
         to.spawn(Node {
             justify_content: JustifyContent::Center,
-            // The hilt stays where it is on a tab without sections.
-            min_height: self.px(27.0),
-            ..self.row(8.0)
+            padding: UiRect::vertical(self.px(GAP)),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
-            if bench.tab == Tab::Blade {
-                for look in Look::ALL {
-                    let press = Press::Bench(Act::Look(look));
-                    self.pill(row, look_name(look), press, bench.look == look, 13.0);
+            self.group(row, |row| {
+                if bench.tab == Tab::Blade {
+                    for look in Look::ALL {
+                        let press = Press::Bench(Act::Look(look));
+                        self.choice(row, look_name(look), press, bench.look == look);
+                    }
                 }
-            }
-            for kind in of {
-                let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
-                let press = Press::Bench(Act::Section(kind));
-                self.pill(row, &name, press, bench.section() == kind, 13.0);
-            }
+                for kind in of {
+                    let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
+                    let press = Press::Bench(Act::Section(kind));
+                    self.choice(row, &name, press, bench.section() == kind);
+                }
+            });
             if bench.tab == Tab::Parts && bench.takes_connector(catalog) {
-                let on = bench.connector;
-                let name = if on {
-                    "Connector: On"
-                } else {
-                    "Connector: Off"
-                };
-                self.pill(row, name, Press::Bench(Act::Connector), on, 13.0);
+                let press = Press::Bench(Act::Connector);
+                self.toggle(row, "Connector", press, bench.connector);
             }
         });
     }
@@ -400,103 +527,127 @@ impl View<'_> {
     /// The picture of the hilt, and over it the frame around the part picked
     /// and the arrows to the parts beside it.
     fn hilt(&self, to: &mut Parent) {
-        let stage = &self.state.stage;
-        to.spawn((
-            Viewport,
+        let inside = Node {
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_basis: Val::Px(0.0),
+            min_height: Val::Px(0.0),
+            overflow: Overflow::clip(),
+            ..default()
+        };
+        to.spawn((Viewport, inside)).with_children(|v| {
+            self.grid(v);
+            self.hilt_picture(v);
+        });
+    }
+
+    /// The grid. It is the first thing in the display area, so that the hilt,
+    /// the gold frame and the arrows lie over it. The picture of the hilt is
+    /// clear around the hilt, and the grid shows there.
+    fn grid(&self, v: &mut Parent) {
+        let Some(image) = self.state.grid.image() else {
+            return;
+        };
+        v.spawn((
+            ImageNode::new(image.clone()).with_mode(NodeImageMode::Stretch),
             Node {
+                position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_height: Val::Px(0.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: theme::radius(theme::RADIUS_MD),
-                overflow: Overflow::clip(),
+                height: Val::Percent(100.0),
                 ..default()
             },
-            BackgroundColor(theme::PANEL_BG),
-            theme::tile_backdrop_gradient(),
-            BorderColor::all(theme::BORDER_SUBTLE),
-        ))
-        .with_children(|v| {
-            if self.state.equipped
-                && let Err(why) = self.state.worn()
-            {
-                v.spawn(Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                })
-                .with_children(|c| self.text(c, why, 18.0, theme::TEXT_PRIMARY));
-                return;
-            }
-            let Some(picture) = &stage.picture else {
-                return;
-            };
-            v.spawn((
-                MaterialNode(picture.clone()),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-            ));
-            let Some([left, top, right, bottom]) = stage.frame() else {
-                return;
-            };
-            let within = |top: f32, bottom: f32| Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(left * 100.0),
-                width: Val::Percent((right - left) * 100.0),
-                top: Val::Percent(top * 100.0),
-                height: Val::Percent((bottom - top) * 100.0),
+        ));
+    }
+
+    fn hilt_picture(&self, v: &mut Parent) {
+        let stage = &self.state.stage;
+        if self.state.equipped
+            && let Err(why) = self.state.worn()
+        {
+            v.spawn(Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: theme::radius(theme::RADIUS_LG),
                 ..default()
-            };
-            v.spawn((within(top, bottom), BorderColor::all(theme::BORDER_GOLD)));
-            // The parts beside it are buttons, each with an arrow at its
-            // outer edge.
-            for (by, from, to, align) in [
-                (-1, 0.02, top - 0.01, AlignItems::FlexStart),
-                (1, bottom + 0.01, 0.98, AlignItems::FlexEnd),
-            ] {
-                v.spawn((
-                    Button,
-                    Press::Bench(Act::TurnPart(by)),
+            })
+            .with_children(|c| self.text(c, why, 18.0, TEXT));
+            return;
+        }
+        let Some(picture) = &stage.picture else {
+            return;
+        };
+        v.spawn((
+            MaterialNode(picture.clone()),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+        ));
+        let Some([left, top, right, bottom]) = stage.frame() else {
+            return;
+        };
+        let within = |top: f32, bottom: f32| Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(left * 100.0),
+            width: Val::Percent((right - left) * 100.0),
+            top: Val::Percent(top * 100.0),
+            height: Val::Percent((bottom - top) * 100.0),
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(2.0)),
+            border_radius: theme::radius(theme::RADIUS_LG),
+            ..default()
+        };
+        // SWTOR has no gold frame that stretches, so this is a plain line.
+        v.spawn((within(top, bottom), BorderColor::all(HEADING)));
+        // The parts beside it are buttons, each with an arrow at its
+        // outer edge.
+        for (by, from, to, align) in [
+            (-1, 0.02, top - 0.01, AlignItems::FlexStart),
+            (1, bottom + 0.01, 0.98, AlignItems::FlexEnd),
+        ] {
+            v.spawn((
+                Button,
+                Press::Bench(Act::TurnPart(by)),
+                RetailControl::default(),
+                Node {
+                    align_items: align,
+                    border: UiRect::ZERO,
+                    ..within(from, to)
+                },
+            ))
+            .with_children(|b| {
+                // The arrow lights up with the whole place under the pointer.
+                const SIDE: f32 = 22.0;
+                let glyph = Part::Glyph(if by < 0 { "arrow_up" } else { "arrow_down" });
+                let scale = self.scale * SIDE / Part::ButtonIcon.natural_size().x;
+                b.spawn((
                     Node {
-                        align_items: align,
-                        border: UiRect::ZERO,
-                        ..within(from, to)
+                        width: self.px(SIDE),
+                        height: self.px(SIDE),
+                        margin: UiRect::all(self.px(5.0)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        flex_shrink: 0.0,
+                        ..default()
                     },
+                    RetailPart::new(Part::ButtonIcon, scale),
+                    RetailControl::default(),
+                    RetailFollows,
+                    BackgroundColor(theme::PILL_BG),
                 ))
-                .with_children(|b| {
-                    // A square's corner, turned to point up or down.
-                    b.spawn((
-                        Node {
-                            width: self.px(11.0),
-                            height: self.px(11.0),
-                            margin: UiRect::all(self.px(3.0)),
-                            border: UiRect {
-                                left: Val::Px(2.0),
-                                top: Val::Px(2.0),
-                                ..default()
-                            },
-                            ..default()
-                        },
-                        BorderColor::all(theme::TEXT_HEADER_GOLD),
-                        UiTransform::from_rotation(Rot2::degrees(if by < 0 {
-                            45.0
-                        } else {
-                            225.0
-                        })),
-                    ));
-                });
-            }
-        });
+                .with_child((
+                    Node {
+                        width: Val::Px(glyph.natural_size().x * scale),
+                        height: Val::Px(glyph.natural_size().y * scale),
+                        ..default()
+                    },
+                    RetailPart::new(glyph, scale),
+                ));
+            });
+        }
     }
 
     /// The equipped lightsaber's own colour, and the button that turns it on.
@@ -512,20 +663,22 @@ impl View<'_> {
         let off_hand = self.state.off_hand();
         to.spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
-            min_height: self.px(78.0),
-            ..self.row(20.0)
+            min_height: self.px(68.0),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
             row.spawn(Node {
                 flex_direction: FlexDirection::Column,
+                // The name stays where it is without a line under it.
+                align_self: AlignSelf::FlexStart,
                 ..default()
             })
             .with_children(|c| {
                 let hand = if off_hand { "Off Hand" } else { "Main Hand" };
-                self.text(c, hand, 14.0, theme::TEXT_COUNT);
-                self.text(c, "Equipped Lightsaber", 30.0, theme::TEXT_HEADER_GOLD);
+                self.text(c, hand, 14.0, TEXT);
+                self.text(c, "Equipped Lightsaber", 30.0, HEADING);
                 let under = colour.map_or_else(String::new, |c| format!("Blade Color: {}", c.name));
-                self.text(c, under, 12.0, theme::TEXT_MUTED);
+                self.aside(c, under, 12.0);
             });
             self.blade_button(row, bench.lit);
         });
@@ -533,7 +686,7 @@ impl View<'_> {
 
     fn blade_button(&self, to: &mut Parent, lit: bool) {
         let name = if lit { "Turn Off" } else { "Turn On" };
-        self.pill(to, name, Press::Bench(Act::Blade), lit, 15.0);
+        self.button(to, name, Press::Bench(Act::Blade), lit, 15.0);
     }
 
     /// What is picked, by name, and for the materials the row to pick from.
@@ -590,43 +743,47 @@ impl View<'_> {
         };
         to.spawn(Node {
             justify_content: JustifyContent::SpaceBetween,
-            min_height: self.px(78.0),
-            ..self.row(20.0)
+            min_height: self.px(68.0),
+            ..self.row(GROUP_GAP)
         })
         .with_children(|row| {
             row.spawn(Node {
                 flex_direction: FlexDirection::Column,
+                // The name stays where it is without a line under it.
+                align_self: AlignSelf::FlexStart,
                 ..default()
             })
             .with_children(|c| {
-                self.text(c, small, 14.0, theme::TEXT_COUNT);
-                self.text(c, large, 30.0, theme::TEXT_HEADER_GOLD);
-                self.text(c, under, 12.0, theme::TEXT_MUTED);
+                self.text(c, small, 14.0, TEXT);
+                self.text(c, large, 30.0, HEADING);
+                self.aside(c, under, 12.0);
             });
-            match bench.tab {
-                Tab::Parts => {}
-                Tab::Materials => {
-                    row.spawn(self.row(8.0)).with_children(|r| {
-                        for (name, accents) in [("Main", false), ("Accents", true)] {
-                            let press = Press::Bench(Act::Accents(accents));
-                            self.pill(r, name, press, bench.accents == accents, 14.0);
-                        }
-                    });
-                    let of = FINISHES.iter().map(swatch);
-                    self.swatches(row, of, bench.finish(catalog), Act::Finish);
-                }
-                Tab::Blade => {
-                    if bench.look != Look::Colour {
-                        row.spawn(self.row(8.0)).with_children(|r| {
-                            for (name, by) in [("Previous", -1), ("Next", 1)] {
-                                let press = Press::Bench(Act::TurnLook(by));
-                                self.pill(r, name, press, false, 15.0);
+            // What changes the pick is together at the right.
+            row.spawn(self.row(GROUP_GAP))
+                .with_children(|row| match bench.tab {
+                    Tab::Parts => {}
+                    Tab::Materials => {
+                        self.group(row, |r| {
+                            for (name, accents) in [("Main", false), ("Accents", true)] {
+                                let press = Press::Bench(Act::Accents(accents));
+                                self.choice(r, name, press, bench.accents == accents);
                             }
                         });
+                        let of = FINISHES.iter().map(swatch);
+                        self.swatches(row, of, bench.finish(catalog), Act::Finish);
                     }
-                    self.blade_button(row, bench.lit);
-                }
-            }
+                    Tab::Blade => {
+                        if bench.look != Look::Colour {
+                            self.group(row, |r| {
+                                for (name, by) in [("Previous", -1), ("Next", 1)] {
+                                    let press = Press::Bench(Act::TurnLook(by));
+                                    self.button(r, name, press, false, 15.0);
+                                }
+                            });
+                        }
+                        self.blade_button(row, bench.lit);
+                    }
+                });
         });
         if bench.tab == Tab::Blade && bench.look == Look::Colour {
             self.colours(to, bench);
@@ -665,70 +822,75 @@ impl View<'_> {
     /// The button of one blade colour, or of the crystal in the saber.
     fn colour(&self, to: &mut Parent, place: Option<usize>, on: bool) {
         let [wide, tall] = COLOUR;
-        let mut made = to.spawn((
-            Button,
+        to.spawn((
+            colour_button(wide * self.scale, on),
             Press::Bench(Act::Colour(place)),
             Node {
                 width: self.px(wide),
                 height: self.px(tall),
+                padding: UiRect::all(self.px(4.0)),
+                ..default()
+            },
+        ))
+        .with_children(|b| {
+            // The colour is cut off inside the rim.
+            b.spawn(Node {
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(if on { 2.0 } else { 1.0 })),
-                border_radius: theme::radius(theme::RADIUS_SM),
+                border_radius: BorderRadius::all(self.px(3.0)),
                 overflow: Overflow::clip(),
                 ..default()
-            },
-            BackgroundColor(theme::PANEL_BG),
-            BorderColor::all(if on {
-                theme::TEXT_HEADER_GOLD
-            } else {
-                theme::BORDER_PANEL
-            }),
-        ));
-        if on {
-            made.insert(theme::gold_glow());
-        }
-        made.with_children(|b| {
-            let colours = &self.state.colours;
-            let known = place.and_then(|i| Some((i, *self.state.catalog.colours.get(i)?)));
-            let Some((i, colour)) = known else {
-                self.text(b, "Own", 13.0, theme::TEXT_PRIMARY);
-                return;
-            };
-            let part = |height: f32| Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(height),
-                ..default()
-            };
-            let blade = colours
-                .strip(i, colour)
-                .map(|[r, g, b]| Color::linear_rgb(r, g, b));
-            let strip = LinearGradient::to_right(
-                blade
-                    .into_iter()
-                    .chain(blade.into_iter().rev())
-                    .map(ColorStop::auto)
-                    .collect(),
-            );
-            match colours.icon(i) {
-                Some(icon) => {
-                    let square = Node {
-                        height: Val::Percent(80.0),
-                        aspect_ratio: Some(1.0),
-                        ..default()
-                    };
-                    b.spawn((ImageNode::new(icon.clone()), square));
-                    b.spawn((part(20.0), BackgroundGradient::from(strip)));
-                }
-                None => {
-                    b.spawn((part(100.0), BackgroundGradient::from(strip)));
-                }
+            })
+            .with_children(|b| self.crystal(b, place));
+            if on {
+                b.spawn(picked_glow(wide * self.scale));
             }
         });
     }
 
-    /// A row of round buttons, each in the colour of its edge and its middle.
+    /// The crystal's icon and its blade, or the word for the saber's own.
+    fn crystal(&self, b: &mut Parent, place: Option<usize>) {
+        let colours = &self.state.colours;
+        let known = place.and_then(|i| Some((i, *self.state.catalog.colours.get(i)?)));
+        let Some((i, colour)) = known else {
+            self.text(b, "Own", 13.0, TEXT);
+            return;
+        };
+        let part = |height: f32| Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(height),
+            ..default()
+        };
+        let blade = colours
+            .strip(i, colour)
+            .map(|[r, g, b]| Color::linear_rgb(r, g, b));
+        let strip = LinearGradient::to_right(
+            blade
+                .into_iter()
+                .chain(blade.into_iter().rev())
+                .map(ColorStop::auto)
+                .collect(),
+        );
+        match colours.icon(i) {
+            Some(icon) => {
+                let square = Node {
+                    height: Val::Percent(80.0),
+                    aspect_ratio: Some(1.0),
+                    ..default()
+                };
+                b.spawn((ImageNode::new(icon.clone()), square));
+                b.spawn((part(20.0), BackgroundGradient::from(strip)));
+            }
+            None => {
+                b.spawn((part(100.0), BackgroundGradient::from(strip)));
+            }
+        }
+    }
+
+    /// A row of square buttons, each in the colour of its edge and its middle.
     fn swatches(
         &self,
         to: &mut Parent,
@@ -736,33 +898,36 @@ impl View<'_> {
         picked: Option<usize>,
         act: impl Fn(usize) -> Act,
     ) {
-        to.spawn(self.row(9.0)).with_children(|row| {
+        to.spawn(self.row(GAP)).with_children(|row| {
             for (i, [edge, middle]) in of.enumerate() {
                 let on = picked == Some(i);
-                let mut made = row.spawn((
-                    Button,
+                row.spawn((
+                    colour_button(42.0 * self.scale, on),
                     Press::Bench(act(i)),
                     Node {
                         width: self.px(42.0),
                         height: self.px(42.0),
-                        border: UiRect::all(Val::Px(if on { 3.0 } else { 1.0 })),
-                        border_radius: BorderRadius::MAX,
+                        padding: UiRect::all(self.px(4.0)),
                         ..default()
                     },
-                    BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
-                        ColorStop::percent(edge, 15.0),
-                        ColorStop::percent(middle, 45.0),
-                        ColorStop::percent(edge, 80.0),
-                    ])),
-                    BorderColor::all(if on {
-                        theme::TEXT_HEADER_GOLD
-                    } else {
-                        theme::BORDER_PANEL
-                    }),
-                ));
-                if on {
-                    made.insert(theme::gold_glow());
-                }
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        Node {
+                            flex_grow: 1.0,
+                            border_radius: BorderRadius::all(self.px(5.0)),
+                            ..default()
+                        },
+                        BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
+                            ColorStop::percent(edge, 15.0),
+                            ColorStop::percent(middle, 45.0),
+                            ColorStop::percent(edge, 80.0),
+                        ])),
+                    ));
+                    if on {
+                        b.spawn(picked_glow(42.0 * self.scale));
+                    }
+                });
             }
         });
     }
@@ -773,16 +938,13 @@ impl View<'_> {
         let s = self.state;
         if s.equipped {
             // Its message is in the place of the picture.
-            return (String::new(), theme::TEXT_COUNT);
+            return (String::new(), TEXT);
         }
         if let Some(e) = &s.stage.problem {
-            return (
-                format!("This hilt cannot be shown: {e}"),
-                theme::TEXT_DANGER,
-            );
+            return (format!("This hilt cannot be shown: {e}"), CANNOT_PAY);
         }
         if let Some(Err(e)) = &s.said {
-            return (e.clone(), theme::TEXT_DANGER);
+            return (e.clone(), CANNOT_PAY);
         }
         let double = self.bench().is_some_and(|b| b.double);
         let off = s.hands.as_ref().is_some_and(|h| h.side() == Side::Off);
@@ -800,17 +962,17 @@ impl View<'_> {
             } else {
                 format!("{done}. You need {needs} equipped to see it")
             };
-            return (words, theme::TEXT_SUCCESS);
+            return (words, CAN_PAY);
         }
         if !fits {
-            return (format!("This needs {needs}"), theme::TEXT_COUNT);
+            return (format!("This needs {needs}"), TEXT);
         }
         let saved = if s.unsaved() {
             "Not saved yet"
         } else {
             "Saved"
         };
-        (saved.to_string(), theme::TEXT_COUNT)
+        (saved.to_string(), TEXT)
     }
 
     fn hints(&self, to: &mut Parent) {
@@ -820,7 +982,7 @@ impl View<'_> {
         let equipped = self.state.equipped;
         self.thirds(
             to,
-            14.0,
+            GROUP_GAP,
             [
                 &|left| match bench.tab {
                     _ if equipped => {
@@ -870,7 +1032,7 @@ impl View<'_> {
                 },
                 &|mid| {
                     let (words, tone) = self.note();
-                    self.text(mid, words, 14.0, tone);
+                    self.text(mid, words, 13.0, tone);
                 },
                 &|right| {
                     if equipped {
@@ -893,7 +1055,13 @@ impl View<'_> {
                         return;
                     }
                     if self.can_restore() {
-                        self.pill(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
+                        self.button(
+                            right,
+                            "Use the Game's Hilt",
+                            Press::Restore,
+                            false,
+                            FOOTER / 2.0,
+                        );
                     }
                     self.hint(
                         right,

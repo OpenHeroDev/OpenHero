@@ -9,6 +9,7 @@
     mesh_view_bindings::view,
     pbr_bindings,
     pbr_types,
+    utils::one_at_a_time,
 }
 
 #ifdef BINDLESS
@@ -20,10 +21,27 @@ const PREMULTIPLIED_ALPHA_CUTOFF = 0.05;
 
 // We can use a simplified version of alpha_discard() here since we only need to handle the alpha_cutoff
 fn prepass_alpha_discard(in: VertexOutput) {
+#ifdef MAY_DISCARD
+#ifdef BINDLESS
+    // OpenHero change: one material at a time (see `one_at_a_time`).
+    let own = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            discard_by_alpha(in, slot);
+            break;
+        }
+    }
+#else   // BINDLESS
+    discard_by_alpha(in, 0u);
+#endif  // BINDLESS
+#endif  // MAY_DISCARD
+}
+
+fn discard_by_alpha(in: VertexOutput, slot: u32) {
 
 #ifdef MAY_DISCARD
 #ifdef BINDLESS
-    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     var output_color: vec4<f32> = pbr_bindings::material_array[material_indices[slot].material].base_color;
     let flags = pbr_bindings::material_array[material_indices[slot].material].flags;
 #else   // BINDLESS
@@ -46,6 +64,32 @@ fn prepass_alpha_discard(in: VertexOutput) {
 
     uv = (uv_transform * vec3(uv, 1.0)).xy;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+#ifdef SHADOW_MAP_PASS
+        // OpenHero change: a card of leaves can stand at any angle to the
+        // light. The sampler would then read up to 16 places for one pixel, in
+        // two mip levels each. A shadow map only needs to know whether the
+        // light gets through. So this reads one place, in the mip level whose
+        // texels are about as large as the pixel.
+        let across = dpdx(uv);
+        let down = dpdy(uv);
+#ifdef BINDLESS
+        let size = vec2<f32>(textureDimensions(bindless_textures_2d[material_indices[slot].base_color_texture]));
+#else   // BINDLESS
+        let size = vec2<f32>(textureDimensions(pbr_bindings::base_color_texture));
+#endif  // BINDLESS
+        let texels = abs(across.x * down.y - across.y * down.x) * size.x * size.y;
+        output_color = output_color * textureSampleLevel(
+#ifdef BINDLESS
+            bindless_textures_2d[material_indices[slot].base_color_texture],
+            bindless_samplers_filtering[material_indices[slot].base_color_sampler],
+#else   // BINDLESS
+            pbr_bindings::base_color_texture,
+            pbr_bindings::base_color_sampler,
+#endif  // BINDLESS
+            uv,
+            round(0.5 * log2(max(texels, 1.0)))
+        );
+#else   // SHADOW_MAP_PASS
         output_color = output_color * textureSampleBias(
 #ifdef BINDLESS
             bindless_textures_2d[material_indices[slot].base_color_texture],
@@ -57,6 +101,7 @@ fn prepass_alpha_discard(in: VertexOutput) {
             uv,
             view.mip_bias
         );
+#endif  // SHADOW_MAP_PASS
     }
 #endif // VERTEX_UVS
 

@@ -29,6 +29,7 @@ pub mod hydra_runner;
 pub mod loading_screen;
 pub mod occluder_walls;
 pub mod pop;
+pub mod prop_pace;
 pub mod uploads;
 
 pub use area_prefetch::*;

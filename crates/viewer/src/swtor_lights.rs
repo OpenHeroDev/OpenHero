@@ -10,7 +10,9 @@
 //! Both `@binding(125)` (`swtor_local_lights`) and `@binding(120)`
 //! (`swtor_lighting_texels`) stay `Rgba32Float` `number_image` textures rather
 //! than `ShaderStorageBuffer`s because Bevy's `AsBindGroup` bindless slab layout
-//! forbids arbitrary per-material storage buffers inside `Bindless<E>`.
+//! forbids arbitrary per-material storage buffers inside `Bindless<E>`. The
+//! graphics card copies the light list into a buffer that each view binds
+//! (`lamp_buffer.rs`), and the shaders read that one where there is one.
 
 use std::collections::HashMap;
 
@@ -18,7 +20,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::SpotLightShadowProjection;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages,
+};
 
 /// Placed `.lit` light type constants matching `swtor_world::lighting::LightType`.
 pub const SWTOR_LIGHT_TYPE_DIRECTIONAL: u32 = 1;
@@ -116,18 +120,26 @@ pub const MAX_LOCAL_LIGHTS: usize = 1024;
 /// - rows `0..9`: 9 `Vec4` fields per light (`x = 0..1023`)
 /// - row `9`:
 ///   - `(0, 9) = (count, grid_origin_x, grid_origin_z, inv_xz_cell_size)`
-///   - `(1, 9) = (grid_origin_y, inv_y_cell_size, inv_y_band_size, 0.0)`
-///   - `(2..258, 9)` = 24-bit vertical Y-band bitmasks per light (`4` lights per texel)
+///   - `(1, 9) = (grid_origin_y, inv_y_cell_size, 0.0, 0.0)`
 /// - rows `10..18`: `16x16x4` 3D spatial light grid (`x = (cy * 16 + cz) * 16 + cx`),
 ///   up to 62 light indices per cell packed two 11-bit indices per `f32` (`a | (b << 11)`).
+/// - rows `18..20`: the box that holds every point a light can reach. Its lowest and its
+///   highest corner stand side by side, so the two rows are one run of 2048 texels.
 pub const LIGHT_GRID_XZ_DIM: usize = 16;
 pub const LIGHT_GRID_Y_DIM: usize = 4;
 pub const LIGHT_GRID_CELLS: usize = LIGHT_GRID_XZ_DIM * LIGHT_GRID_XZ_DIM * LIGHT_GRID_Y_DIM;
-pub const LIGHT_Y_BANDS: usize = 24;
 pub const LIGHT_GRID_FIRST_ROW: usize = 10;
 pub const LIGHT_GRID_ROWS: usize = 8;
 pub const LIGHT_GRID_MAX_PER_CELL: usize = 62;
-const LIGHT_TEXEL_ROWS: usize = LIGHT_GRID_FIRST_ROW + LIGHT_GRID_ROWS;
+pub const LIGHT_BOX_FIRST_ROW: usize = LIGHT_GRID_FIRST_ROW + LIGHT_GRID_ROWS;
+pub const LIGHT_BOX_ROWS: usize = 2;
+const LIGHT_TEXEL_ROWS: usize = LIGHT_BOX_FIRST_ROW + LIGHT_BOX_ROWS;
+
+/// Where the lowest corner of a light's box is in the list. The highest corner
+/// is the next texel.
+const fn light_box_texel(light: usize) -> usize {
+    LIGHT_BOX_FIRST_ROW * MAX_LOCAL_LIGHTS + 2 * light
+}
 
 #[inline]
 fn write_vec4_bytes(bytes: &mut [u8], texel_idx: usize, v: Vec4) {
@@ -260,13 +272,9 @@ fn write_spatial_grid(
 ) {
     let count = lights.len().min(MAX_LOCAL_LIGHTS);
     let cell_total = LIGHT_GRID_CELLS;
-    let band_texels_total = MAX_LOCAL_LIGHTS.div_ceil(4);
     if count == 0 {
         write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS, Vec4::ZERO);
         write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 1, Vec4::ZERO);
-        for tx in 0..band_texels_total {
-            write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 2 + tx, Vec4::ZERO);
-        }
         let grid_start = LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS * 16;
         let grid_end = LIGHT_TEXEL_ROWS * MAX_LOCAL_LIGHTS * 16;
         bytes[grid_start..grid_end].fill(0);
@@ -306,8 +314,6 @@ fn write_spatial_grid(
     let span_y = (max_y - min_y).max(1.0);
     let y_cell_size = (span_y / LIGHT_GRID_Y_DIM as f32).max(2.0);
     let inv_y_cell_size = 1.0 / y_cell_size;
-    let y_band_size = (span_y / LIGHT_Y_BANDS as f32).max(1.0);
-    let inv_y_band_size = 1.0 / y_band_size;
 
     write_vec4_bytes(
         bytes,
@@ -317,36 +323,13 @@ fn write_spatial_grid(
     write_vec4_bytes(
         bytes,
         9 * MAX_LOCAL_LIGHTS + 1,
-        Vec4::new(min_y, inv_y_cell_size, inv_y_band_size, 0.0),
+        Vec4::new(min_y, inv_y_cell_size, 0.0, 0.0),
     );
 
-    // Pack 24-bit Y-band bitmasks (4 lights per texel) into row 9 starting at x = 2.
-    let mut band_texel = [0.0f32; 4];
     for (li, (lo, hi)) in boxes.iter().take(count).enumerate() {
-        let by0 = (((lo.y - min_y) * inv_y_band_size).floor() as i32)
-            .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
-        let by1 = (((hi.y - min_y) * inv_y_band_size).floor() as i32)
-            .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
-        let span_bits = by1 - by0 + 1;
-        let mask: u32 = if span_bits >= LIGHT_Y_BANDS as u32 {
-            (1u32 << LIGHT_Y_BANDS) - 1
-        } else {
-            ((1u32 << span_bits) - 1) << by0
-        };
-        let lane = li & 3;
-        band_texel[lane] = mask as f32;
-        if lane == 3 || li + 1 == count {
-            write_vec4_bytes(
-                bytes,
-                9 * MAX_LOCAL_LIGHTS + 2 + (li >> 2),
-                Vec4::from_array(band_texel),
-            );
-            band_texel = [0.0; 4];
-        }
-    }
-    let used_band_texels = count.div_ceil(4);
-    for tx in used_band_texels..band_texels_total {
-        write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 2 + tx, Vec4::ZERO);
+        let at = light_box_texel(li);
+        write_vec4_bytes(bytes, at, lo.extend(0.0));
+        write_vec4_bytes(bytes, at + 1, hi.extend(0.0));
     }
 
     let mut cell_counts = [0u16; LIGHT_GRID_CELLS];
@@ -506,6 +489,8 @@ impl GpuSwtorLocalLights {
             for y in 0..9 {
                 write_vec4_bytes(bytes, y * MAX_LOCAL_LIGHTS + x, Vec4::ZERO);
             }
+            write_vec4_bytes(bytes, light_box_texel(x), Vec4::ZERO);
+            write_vec4_bytes(bytes, light_box_texel(x) + 1, Vec4::ZERO);
         }
         write_spatial_grid(&lights[..count], bytes, scratch);
     }
@@ -531,7 +516,7 @@ impl GpuSwtorLocalLights {
     /// The full-size light list with no lights in use.
     pub fn empty_image() -> Image {
         let bytes = vec![0u8; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16];
-        Image::new(
+        let mut image = Image::new(
             Extent3d {
                 width: MAX_LOCAL_LIGHTS as u32,
                 height: LIGHT_TEXEL_ROWS as u32,
@@ -541,7 +526,10 @@ impl GpuSwtorLocalLights {
             bytes,
             TextureFormat::Rgba32Float,
             RenderAssetUsages::default(),
-        )
+        );
+        // `lamp_buffer.rs` copies it into a buffer.
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        image
     }
 }
 
@@ -1494,6 +1482,10 @@ mod tests {
             })
         };
         let (head, tall) = (texel(0, 9), texel(1, 9));
+        let in_box = |i: usize, p: Vec3| {
+            let [lo, hi] = [0, 1].map(|k| Vec4::from_array(texel(light_box_texel(i) + k, 0)));
+            p.cmpge(lo.truncate()).all() && p.cmple(hi.truncate()).all()
+        };
         let (mut reached, mut walked, mut points) = (0usize, 0usize, 0usize);
         for _ in 0..40_000 {
             let p = Vec3::new(roll(-70.0, 70.0), roll(-20.0, 35.0), roll(-70.0, 70.0));
@@ -1523,14 +1515,26 @@ mod tests {
                 if shader_lets_in(light, p) {
                     reached += 1;
                     assert!(listed.contains(&i), "light {i} is missing at {p}");
-                    let band = ((p.y - tall[0]) * tall[2]).floor() as u32;
-                    let mask = texel(2 + i / 4, 9)[i % 4] as u32;
-                    assert!(mask & (1 << band) != 0, "light {i} misses height {p}");
+                    assert!(in_box(i, p), "the box of light {i} leaves out {p}");
                 }
             }
         }
         assert!(reached > 2_000, "the points must meet lights: {reached}");
         println!("{walked} listed, {reached} reaching, {points} points");
+    }
+
+    #[test]
+    fn the_shader_finds_the_numbers_where_they_are_written() {
+        let shader = include_str!("swtor_char_lighting.wgsl");
+        for line in [
+            format!("const LIGHT_COLUMNS: u32 = {MAX_LOCAL_LIGHTS}u;"),
+            format!("const LIGHT_GRID: u32 = {LIGHT_GRID_FIRST_ROW}u * LIGHT_COLUMNS;"),
+            format!("const LIGHT_BOXES: u32 = {LIGHT_BOX_FIRST_ROW}u * LIGHT_COLUMNS;"),
+            format!("const LIGHTS_PER_CELL: u32 = {LIGHT_GRID_MAX_PER_CELL}u;"),
+            format!("vec3<i32>({LIGHT_GRID_XZ_DIM}, {LIGHT_GRID_Y_DIM}, {LIGHT_GRID_XZ_DIM})"),
+        ] {
+            assert!(shader.contains(&line), "the shader needs `{line}`");
+        }
     }
 
     #[test]
@@ -1648,7 +1652,7 @@ mod tests {
     }
 
     #[test]
-    fn spatial_grid_separates_vertical_floors_in_3d_cells_and_y_bands() {
+    fn spatial_grid_separates_vertical_floors_in_3d_cells_and_boxes() {
         let lights = vec![
             GpuSwtorLocalLight {
                 pos_range: Vec4::new(0.0, 0.0, 0.0, 4.0),
@@ -1706,11 +1710,11 @@ mod tests {
         assert_eq!(row_low.y as u32 & 2047, 0);
         assert_eq!(row_high.y as u32 & 2047, 1);
 
-        let band_texel = read_vec4(2, 9);
-        let mask_low = band_texel.x as u32;
-        let mask_high = band_texel.y as u32;
-        assert_ne!(mask_low, 0);
-        assert_ne!(mask_high, 0);
-        assert_eq!(mask_low & mask_high, 0);
+        let top_of_low = read_vec4(light_box_texel(0) + 1, 0).y;
+        let foot_of_high = read_vec4(light_box_texel(1), 0).y;
+        assert!(
+            0.0 < top_of_low && top_of_low < foot_of_high && foot_of_high < 40.0,
+            "the boxes must not share a height: {top_of_low} and {foot_of_high}"
+        );
     }
 }

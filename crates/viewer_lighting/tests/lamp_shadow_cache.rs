@@ -13,6 +13,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::pbr::{SpotLightShadowMap, SpotShadowMapCounts};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::renderer::RenderDevice;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use viewer::MainCamera;
 use viewer::swtor_lights::{
@@ -129,21 +130,42 @@ impl Scene {
                 Transform::from_translation(man),
             ))
             .id();
-        let turn = Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::NEG_Y);
-        for index in 0..lamps {
-            let at = Vec3::new(-3.0 + 1.3 * index as f32, 4.0, -0.5 * index as f32);
-            world.spawn((
-                Transform::from_translation(at).with_rotation(turn),
-                Visibility::Hidden,
-                // Too much light would wash the shadows out.
-                lamp(2.0 / lamps as f32),
-            ));
-        }
         app.finish();
         app.cleanup();
         let mut scene = Scene { app, picture, man };
+        // Too much light would wash the shadows out.
+        scene.add_lamps(0..lamps, 2.0 / lamps as f32);
         scene.run(90);
         scene
+    }
+
+    /// Lamps at the places with these numbers.
+    fn add_lamps(&mut self, places: std::ops::Range<usize>, strength: f32) -> Vec<Entity> {
+        let turn = Quat::from_rotation_arc(Vec3::NEG_Z, Vec3::NEG_Y);
+        let world = self.app.world_mut();
+        places
+            .map(|index| {
+                let at = Vec3::new(-3.0 + 1.3 * index as f32, 4.0, -0.5 * index as f32);
+                world
+                    .spawn((
+                        Transform::from_translation(at).with_rotation(turn),
+                        Visibility::Hidden,
+                        lamp(strength),
+                    ))
+                    .id()
+            })
+            .collect()
+    }
+
+    /// How many bytes the texture of the lamps' shadow maps takes.
+    fn shadow_texture_bytes(&self) -> u64 {
+        let device = self.app.world().resource::<RenderDevice>().wgpu_device();
+        let report = device.generate_allocator_report().expect("a report");
+        let textures = report.allocations.iter();
+        textures
+            .filter(|made| made.name == "spot_light_shadow_map_texture")
+            .map(|made| made.size)
+            .sum()
     }
 
     fn run(&mut self, frames: usize) {
@@ -294,4 +316,24 @@ fn lamp_shadow_maps_are_kept_while_nothing_moves() {
 #[ignore = "needs a graphics driver"]
 fn maps_that_share_a_layer_are_kept_as_well() {
     check(7, 4096);
+}
+
+#[test]
+#[ignore = "needs a graphics driver"]
+fn the_shadow_texture_keeps_its_size_while_lamps_come_and_go() {
+    let mut scene = Scene::new(1, 1024, AWAY);
+    let bytes = scene.shadow_texture_bytes();
+    assert!(bytes >= 8 * 4 * 1024 * 1024, "{bytes} bytes");
+    let more = scene.add_lamps(1..6, 0.3);
+    for _ in 0..30 {
+        scene.run(1);
+        assert_eq!(scene.shadow_texture_bytes(), bytes);
+    }
+    assert_eq!(scene.maps(), (0, 6), "all six have a map now");
+    for lamp in more {
+        scene.app.world_mut().despawn(lamp);
+    }
+    // Layers that nobody uses went after 300 frames.
+    scene.run(320);
+    assert_eq!(scene.shadow_texture_bytes(), bytes);
 }

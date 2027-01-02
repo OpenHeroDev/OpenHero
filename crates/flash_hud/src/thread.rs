@@ -56,6 +56,7 @@ enum Command {
     Effect(u32, Option<crate::game::Effect>),
     CastTimer(u32, Option<crate::game::Timer>),
     Mouse(crate::Mouse),
+    MousePlace(f64, f64),
     Key(crate::KeyInput),
     Preset(String),
     Scale(f64),
@@ -107,7 +108,7 @@ const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 /// What the host keeps: a way to send, and the slot the newest frame lands in.
 pub struct HudThread {
     commands: Option<SyncSender<Command>>,
-    pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>>,
+    pending_images: Arc<Mutex<HashMap<String, Arc<crate::game::Image>>>>,
     clipboard: ClipboardBridge,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
@@ -335,7 +336,7 @@ impl HudThread {
             1.0
         };
         let (commands, receiver) = sync_channel(HUD_COMMAND_BOUND);
-        let pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>> =
+        let pending_images: Arc<Mutex<HashMap<String, Arc<crate::game::Image>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let clipboard = ClipboardBridge::with_wayland_worker();
         let latest = Arc::new(Mutex::new(None));
@@ -697,8 +698,11 @@ impl HudThread {
         self.try_send_command(Command::Ability(id, ability));
     }
 
-    /// Update a live `img://rtt_*` bitmap (portraits, minimap, world map).
-    pub fn set_dynamic_image(&self, address: &str, image: crate::game::Image) {
+    /// Update a live `img://rtt_*` bitmap (portraits, minimap, world map). A
+    /// picture that the caller keeps comes as an `Arc`, so that nothing is
+    /// copied.
+    pub fn set_dynamic_image(&self, address: &str, image: impl Into<Arc<crate::game::Image>>) {
+        let image = image.into();
         if let Ok(mut pending) = self.pending_images.lock() {
             pending.insert(address.to_string(), image);
         }
@@ -827,6 +831,13 @@ impl HudThread {
         }
         self.note_input();
         self.try_send_command(Command::Mouse(input));
+    }
+
+    /// Puts the mouse at a place of the movie before the movie gets the
+    /// commands that follow. A [`crate::Mouse::Move`] can reach the movie after
+    /// them, and then a window that opens at the mouse uses the old place.
+    pub fn place_mouse(&self, x: f64, y: f64) {
+        self.try_send_command(Command::MousePlace(x, y));
     }
 
     /// Pass keyboard, character, clipboard, or focus input to the HUD.
@@ -1203,7 +1214,7 @@ fn run(
     next_gpu: Option<SharedGpu>,
     clipboard: ClipboardBridge,
     commands: Receiver<Command>,
-    pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>>,
+    pending_images: Arc<Mutex<HashMap<String, Arc<crate::game::Image>>>>,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
@@ -1414,6 +1425,12 @@ fn run(
                         };
                         cursor_over.store(over, Ordering::Relaxed);
                     }
+                }
+                Ok(Command::MousePlace(x, y)) => {
+                    pending_move = None;
+                    cursor_present = true;
+                    pointer_moved = true;
+                    hud.mouse(crate::Mouse::Move { x, y });
                 }
                 Ok(Command::Key(input)) => {
                     let ends = matches!(
@@ -1678,7 +1695,7 @@ fn run(
             // picture even when the size ends up where it was.
             hud.request_render();
         }
-        let images: HashMap<String, crate::game::Image> = pending_images
+        let images: HashMap<String, Arc<crate::game::Image>> = pending_images
             .lock()
             .map(|mut map| std::mem::take(&mut *map))
             .unwrap_or_default();

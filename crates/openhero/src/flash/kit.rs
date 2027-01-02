@@ -1,8 +1,10 @@
 //! The pieces the Bevy windows inside SWTOR's frames are drawn with: text,
-//! lines and tooltips, placed in design units.
+//! lines and tooltips, placed in design units. The lines and the box of a
+//! tooltip are SWTOR's own art, from [`super::retail_ui`].
 
 use bevy::prelude::*;
 
+use super::retail_ui::{Part, RetailPart};
 use super::ui_theme;
 
 pub(super) type Parent<'a> = ChildSpawnerCommands<'a>;
@@ -130,27 +132,24 @@ impl Paint {
         self.write(to, (x, y, 420.0), Left, text, size, tone, false);
     }
 
-    /// A thin line that fades at both ends, with a ring in its middle.
+    /// A thin line around the middle `x`, with a bracket in its middle.
     pub(super) fn rule(&self, to: &mut Parent, x: f32, y: f32, width: f32) {
-        self.line(to, x - width * 0.5, y, width);
-        to.spawn((
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::MAX,
-                ..self.place(x - 5.0, y - 5.0, 10.0, 10.0)
-            },
-            BackgroundColor(ui_theme::PANEL_BG),
-            BorderColor::all(ui_theme::TEXT_MUTED),
-        ));
+        self.stroke(to, (x - width * 0.5, y, width), Part::Divider);
     }
 
+    /// A thin line that fades at both ends.
     pub(super) fn line(&self, to: &mut Parent, x: f32, y: f32, width: f32) {
+        self.stroke(to, (x, y, width), Part::DividerFade);
+    }
+
+    fn stroke(&self, to: &mut Parent, (x, y, width): (f32, f32, f32), part: Part) {
         let clear = ui_theme::TEXT_MUTED.with_alpha(0.0);
         to.spawn((
             Node {
                 height: Val::Px(1.0),
                 ..self.place(x, y, width, 1.0)
             },
+            RetailPart::new(part, self.scale),
             BackgroundGradient::from(LinearGradient::to_right(vec![
                 ColorStop::percent(clear, 0.0),
                 ColorStop::percent(ui_theme::TEXT_MUTED.with_alpha(0.7), 50.0),
@@ -182,6 +181,7 @@ impl Paint {
             .spawn((
                 mark,
                 node,
+                RetailPart::new(Part::Tooltip, self.scale),
                 BackgroundColor(ui_theme::INPUT_BG),
                 BorderColor::all(ui_theme::BORDER_ACCENT),
                 GlobalZIndex(31),

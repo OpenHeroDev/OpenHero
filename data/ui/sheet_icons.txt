@@ -3,7 +3,7 @@
 # Each line is a name, the movie that holds the art, and the piece. A piece
 # written `WxH@n` is the movie's n-th region of that size, counted from 0.
 # Everything else in these windows (panels, tabs, slots, buttons and rules) is
-# drawn by Bevy with the shared theme.
+# drawn with SWTOR's shared controls.
 
 # The five buttons over the bag.
 bag.move bwaui_panel_inventory 50x50@7

@@ -283,7 +283,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Disk cache path for a converted `.swf`, keyed by converter version (`v1`),
+/// Disk cache path for a converted `.swf`, keyed by converter version (`v3`),
 /// movie stem, raw `.gfx` byte length, 64-bit FNV-1a hash of the raw `.gfx`,
 /// and a fingerprint of any referenced `.dds` atlases.
 fn swf_cache_path(
@@ -301,7 +301,7 @@ fn swf_cache_path(
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     let hash = fnv1a_64(raw_gfx);
-    Some(base.join("openhero").join("swf-v1").join(format!(
+    Some(base.join("openhero").join("swf-v3").join(format!(
         "{stem}_{}_{hash:016x}_{atlas_fingerprint:016x}.swf",
         raw_gfx.len()
     )))
@@ -868,10 +868,10 @@ impl GameData {
     /// Register or update a live host-rendered image for an `img://rtt_*`
     /// address (such as `"img://rtt_1001"`, `"img://rtt_uitarget"`,
     /// `"img://rtt_smallmap"`, or `"img://rtt_worldmap"`).
-    pub fn set_dynamic_image(&self, address: &str, image: Image) {
+    pub fn set_dynamic_image(&self, address: &str, image: impl Into<Arc<Image>>) {
         let normalized = normalize_image_key(address);
         if let Ok(mut dyn_imgs) = self.dynamic_images.lock() {
-            dyn_imgs.insert(normalized, Arc::new(image));
+            dyn_imgs.insert(normalized, image.into());
         }
     }
 
@@ -1653,5 +1653,30 @@ mod collections_tests {
         for handle in handles {
             assert_eq!(handle.join().expect("reader thread"), 42);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_picture_is_not_copied() {
+        let dir = std::env::temp_dir().join("openhero_live_picture_test");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let game = GameData::new(tor_vfs::Install::open(&dir).expect("empty test install"));
+        let picture = |shade: u8| Image {
+            width: 1024,
+            height: 1024,
+            rgba: vec![shade; 1024 * 1024 * 4],
+        };
+        let kept = Arc::new(picture(7));
+        game.set_dynamic_image("img://rtt_worldmap", kept.clone());
+        let shown = game.image("img://rtt_worldmap").expect("a picture is set");
+        assert!(Arc::ptr_eq(&shown, &kept));
+        // A picture that the caller gives away takes its place.
+        game.set_dynamic_image("img://rtt_worldmap", picture(8));
+        let shown = game.image("img://rtt_worldmap").expect("a picture is set");
+        assert_eq!(*shown, picture(8));
     }
 }

@@ -3,8 +3,8 @@ use crate::context::RenderContext;
 use crate::display_object::{BoundsMode, DisplayObject, DisplayObjectWeak, TDisplayObject};
 use crate::external::{HostImage, HostImageDetail};
 use bitflags::bitflags;
-use gc_arena::lock::GcRefLock;
-use gc_arena::{Collect, Gc, Mutation};
+use gc_arena::lock::{GcRefLock, RefLock};
+use gc_arena::{Collect, Gc, GcWeak, Mutation};
 use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::{
     Bitmap, BitmapFormat, BitmapHandle, PixelRegion, PixelSnapping, SyncHandle,
@@ -227,7 +227,23 @@ bitflags! {
 #[collect(no_drop)]
 pub struct BitmapData<'gc>(BitmapRawDataWrapper<'gc>);
 
+/// A picture that leaves memory once nothing else has it. (OpenHero patch.)
+#[derive(Copy, Clone, Collect)]
+#[collect(no_drop)]
+pub struct BitmapDataWeak<'gc>(GcWeak<'gc, RefLock<BitmapRawData<'gc>>>);
+
+impl<'gc> BitmapDataWeak<'gc> {
+    pub fn upgrade(self, mc: &Mutation<'gc>) -> Option<BitmapData<'gc>> {
+        let data = self.0.upgrade(mc)?;
+        Some(BitmapData(BitmapRawDataWrapper::new(data)))
+    }
+}
+
 impl<'gc> BitmapData<'gc> {
+    pub fn downgrade(self) -> BitmapDataWeak<'gc> {
+        BitmapDataWeak(self.0.downgrade())
+    }
+
     pub fn new(
         mc: &Mutation<'gc>,
         width: u32,
@@ -462,8 +478,8 @@ mod wrapper {
     use crate::context::RenderContext;
     use crate::display_object::DisplayObjectWeak;
     use gc_arena::barrier::Write;
-    use gc_arena::lock::GcRefLock;
-    use gc_arena::{Collect, Gc, Mutation};
+    use gc_arena::lock::{GcRefLock, RefLock};
+    use gc_arena::{Collect, Gc, GcWeak, Mutation};
     use ruffle_render::backend::RenderBackend;
     use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
     use ruffle_render::commands::CommandHandler;
@@ -507,6 +523,10 @@ mod wrapper {
     impl<'gc> BitmapRawDataWrapper<'gc> {
         pub fn new(data: GcRefLock<'gc, BitmapRawData<'gc>>) -> Self {
             BitmapRawDataWrapper(data)
+        }
+
+        pub fn downgrade(self) -> GcWeak<'gc, RefLock<BitmapRawData<'gc>>> {
+            Gc::downgrade(self.0)
         }
 
         // Creates a dummy BitmapData with no pixels or handle, marked as disposed.

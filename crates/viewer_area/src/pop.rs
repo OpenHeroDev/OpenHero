@@ -453,8 +453,7 @@ fn build_pop_npc_worker(
             libs.iter().map(|(lib, _)| lib),
             &built_skins,
         );
-        let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
-        let images = viewer::materials::prebuild_images(&maps);
+        let images = viewer::materials::prebuild_images(libs.iter().map(|(lib, _)| lib));
         let gpu_images = viewer::materials::prebuild_gpu_images(libs.iter().map(|(lib, _)| lib));
         (libs, skins, images, gpu_images)
     } else {

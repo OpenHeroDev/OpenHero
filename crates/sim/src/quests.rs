@@ -16,6 +16,10 @@
 //! own (`finished <quest>`), so what asks whether it was ever done still
 //! hears yes.
 //!
+//! A quest the character gave up or failed keeps a line of its own too
+//! (`abandoned <quest>`) until it is taken again, so whoever gave it knows to
+//! give it once more.
+//!
 //! The log also keeps what the character's choices left behind: every quest
 //! variable a conversation set (`var <quest> <variable> <value>`, in hex
 //! then decimal), the light and dark side points (`alignment <light>
@@ -123,6 +127,8 @@ pub struct Log {
     /// Quests finished at least once whose progress no longer says so: taken
     /// again since ([`Log::retake`]), and perhaps abandoned after that.
     finished_before: BTreeSet<u64>,
+    /// Quests given up or failed, and not taken again since.
+    abandoned: BTreeSet<u64>,
     /// Quest -> task key -> how many of the task's objects are done.
     tasks: BTreeMap<u64, BTreeMap<u32, i64>>,
     /// Quest -> variable -> value, for every variable a choice set.
@@ -156,6 +162,7 @@ impl Log {
     /// finished does nothing; [`Log::retake`] starts a finished one again.
     pub fn take(&mut self, quest: u64) {
         self.quests.entry(quest).or_insert(Progress::At(1));
+        self.abandoned.remove(&quest);
     }
 
     /// Take a finished quest again at its first step, with no task done and
@@ -194,6 +201,12 @@ impl Log {
         self.finished_before.iter().copied()
     }
 
+    /// The quests the character gave up or failed and has not taken again, in
+    /// id order.
+    pub fn abandoned(&self) -> impl Iterator<Item = u64> + '_ {
+        self.abandoned.iter().copied()
+    }
+
     /// Move a held quest to `step`. False if the quest isn't held or is done.
     pub fn set_step(&mut self, quest: u64, step: i64) -> bool {
         match self.quests.get_mut(&quest) {
@@ -214,9 +227,20 @@ impl Log {
         self.tasks.remove(&quest);
         self.timers.remove(&quest);
         self.finished_before.remove(&quest);
+        self.abandoned.remove(&quest);
     }
 
+    /// Gives a quest up. The log remembers a held one until it is taken again
+    /// ([`Log::abandoned`]).
     pub fn abandon(&mut self, quest: u64) {
+        if self.step(quest).is_some() {
+            self.abandoned.insert(quest);
+        }
+        self.take_out(quest);
+    }
+
+    /// Takes a quest out of the log with all that belongs to it.
+    fn take_out(&mut self, quest: u64) {
         self.quests.remove(&quest);
         self.tasks.remove(&quest);
         // Its variables go with it: taken again (or reset), it starts
@@ -243,7 +267,7 @@ impl Log {
         if self.step(quest).is_some() {
             self.session.removed.insert(quest);
         }
-        self.abandon(quest);
+        self.take_out(quest);
     }
 
     /// The quests that failed since the last call.
@@ -428,8 +452,10 @@ impl Log {
     pub fn forget(&mut self, quest: u64) -> bool {
         let known = self.quests.contains_key(&quest)
             || self.finished_before.contains(&quest)
+            || self.abandoned.contains(&quest)
             || self.variables.contains_key(&quest);
-        self.abandon(quest);
+        self.take_out(quest);
+        self.abandoned.remove(&quest);
         self.finished_before.remove(&quest);
         self.finishes.remove(&quest);
         self.bonus_parents.remove(&quest);
@@ -484,7 +510,10 @@ impl Log {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.quests.is_empty() && self.finished_before.is_empty() && self.companions.is_empty()
+        self.quests.is_empty()
+            && self.finished_before.is_empty()
+            && self.abandoned.is_empty()
+            && self.companions.is_empty()
     }
 
     pub fn companions(&self) -> &crate::companions::CompanionRoster {
@@ -565,6 +594,9 @@ impl Log {
         for quest in &self.finished_before {
             out += &format!("finished {quest:016x}\n");
         }
+        for quest in &self.abandoned {
+            out += &format!("abandoned {quest:016x}\n");
+        }
         for (quest, vars) in &self.variables {
             for (variable, value) in vars {
                 out += &format!("var {quest:016x} {variable:016x} {value}\n");
@@ -623,6 +655,16 @@ impl Log {
                     match hex(parts.next()) {
                         Some(q) => {
                             log.finished_before.insert(q);
+                        }
+                        None => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
+                Some("abandoned") => {
+                    parts.next();
+                    match hex(parts.next()) {
+                        Some(q) => {
+                            log.abandoned.insert(q);
                         }
                         None => bad.push(line.to_string()),
                     }
@@ -828,6 +870,35 @@ mod tests {
         log.set_variable(Q, 0xdde9_0a0f_0005, 1);
         log.abandon(Q);
         assert_eq!(log.variable(Q, 0xdde9_0a0f_0005), None);
+    }
+
+    #[test]
+    fn a_quest_given_up_or_failed_is_remembered_until_it_is_taken_again() {
+        let mut log = Log::default();
+        let abandoned = |log: &Log| log.abandoned().collect::<Vec<_>>();
+        log.abandon(Q);
+        assert!(log.is_empty(), "it was never held");
+        log.take(Q);
+        log.take(7);
+        log.take(8);
+        log.abandon(Q);
+        log.fail(7);
+        log.remove(8);
+        assert_eq!(abandoned(&log), [7, Q], "nobody gave up 8");
+        assert!(!log.is_empty());
+
+        let (back, bad) = Log::from_text(&log.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, log);
+        assert_eq!(Log::from_text("abandoned nonsense").1.len(), 1);
+
+        log.take(Q);
+        assert_eq!(abandoned(&log), [7]);
+        log.finish(7);
+        assert_eq!(abandoned(&log), [0; 0]);
+        log.abandon(Q);
+        assert!(log.forget(Q), "there was a quest to forget");
+        assert_eq!(abandoned(&log), [0; 0]);
     }
 
     #[test]

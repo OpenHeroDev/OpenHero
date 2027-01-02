@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 
-use crate::piece_ready::{HeldPieces, PieceProbe, PieceSet};
+use crate::piece_ready::{HeldPieces, PieceProbe, PieceSet, PiecesAhead};
 
 /// How long the old look stays at most.
 pub const SWAP_LIMIT: Duration = Duration::from_secs(3);
@@ -408,14 +408,16 @@ fn settle(world: &mut World, new_frame: bool) {
     world.resource_mut::<LookSwaps>().waiting.append(&mut kept);
 }
 
-/// Lists the pieces of the bodies that wait.
+/// Lists the pieces of the bodies that wait, and the [`PiecesAhead`].
 fn gather(
     swaps: Res<LookSwaps>,
+    ahead: Option<Res<PiecesAhead>>,
     mut held: ResMut<HeldPieces>,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
-    if swaps.waiting.is_empty() && held.bodies.is_empty() {
+    let ahead = ahead.as_deref().and_then(|ahead| ahead.0.as_ref());
+    if swaps.waiting.is_empty() && ahead.is_none() && held.bodies.is_empty() {
         return;
     }
     let held = &mut *held;
@@ -429,6 +431,11 @@ fn gather(
                 .filter(|entity| meshes.contains(*entity))
                 .map(|entity| (swap.new, entity)),
         );
+    }
+    if let Some((name, pieces)) = ahead {
+        held.bodies.push((*name, None));
+        let meshes = pieces.iter().filter(|entity| meshes.contains(**entity));
+        held.wanted.extend(meshes.map(|entity| (*name, *entity)));
     }
 }
 
@@ -659,6 +666,32 @@ mod tests {
         world.flush();
         assert!(world.get_entity(old).is_err());
         assert!(world.get_entity(new).is_err());
+    }
+
+    #[test]
+    fn what_comes_into_view_soon_is_asked_about_like_a_body() {
+        let mut world = world();
+        world.init_resource::<HeldPieces>();
+        world.init_resource::<PiecesAhead>();
+        let mut gather_now = IntoSystem::into_system(gather);
+        gather_now.initialize(&mut world);
+        let mut asked = |world: &mut World| {
+            gather_now.run((), world).unwrap();
+            let held = world.resource::<HeldPieces>();
+            (held.bodies.clone(), held.wanted.clone())
+        };
+        let camera = world.spawn_empty().id();
+        let crate_ = world.spawn(Mesh3d::default()).id();
+        let sound = world.spawn_empty().id();
+        assert_eq!(asked(&mut world), (vec![], vec![]));
+
+        world.insert_resource(PiecesAhead(Some((camera, vec![crate_, sound]))));
+        assert_eq!(
+            asked(&mut world),
+            (vec![(camera, None)], vec![(camera, crate_)])
+        );
+        world.insert_resource(PiecesAhead(None));
+        assert_eq!(asked(&mut world), (vec![], vec![]));
     }
 
     #[test]

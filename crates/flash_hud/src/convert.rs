@@ -2,14 +2,19 @@
 //!
 //! A CFX file is a zlib-compressed SWF with three of Scaleform's own tags.
 //! Tag 1009 asks for an outside picture by file name, such as
-//! `bwa_uitexture_41.dds`, with the size the movie expects. Tag 1008 cuts a
-//! rectangle from that picture and gives the cut a character id, which bitmap
-//! fills then use. Tag 1000 names the movie for the exporter.
+//! `bwa_uitexture_41.dds`, with the size the movie expects. It comes in two
+//! kinds. A sheet holds many small pictures, and its id is only for tag 1008,
+//! which cuts a rectangle from the sheet and gives the cut a character id. A
+//! single picture is a character itself, and its id is a character id. The two
+//! kinds of id are counted separately, so a sheet and a single picture can have
+//! the same one. Bitmap fills use characters. Tag 1000 names the movie for the
+//! exporter.
 //!
-//! The conversion swaps each 1008 cut for a DefineBitsLossless2 (tag 36) that
-//! holds the cut pixels, and drops 1009, 1000 and the background colour (tag
-//! 9), because the HUD is drawn over the game. Every other tag is copied
-//! unchanged, so the movie's shapes, sprites, fonts and scripts stay as built.
+//! The conversion swaps each 1008 cut and each single picture for a
+//! DefineBitsLossless2 (tag 36) that holds the pixels, and drops the sheets. It
+//! also drops 1000 and the background colour (tag 9), because the HUD is drawn
+//! over the game. Every other tag is copied unchanged, so the movie's shapes,
+//! sprites, fonts and scripts stay as built.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,8 +35,11 @@ const MAX_INFLATED: usize = 64 << 20;
 pub struct Report {
     /// Cuts written as bitmaps.
     pub cuts: usize,
+    /// Single pictures written as bitmaps.
+    pub whole: usize,
     /// Pictures a movie asked for that the lookup did not supply. Their cuts
-    /// are drawn as a magenta checker so they stand out.
+    /// are drawn as a magenta checker so they stand out. A missing single
+    /// picture is not drawn.
     pub missing: Vec<String>,
 }
 
@@ -71,8 +79,31 @@ pub fn convert(
             // and background colour (9) so Ruffle does not emit parse warnings.
             1000 | 1002..=1007 | 1010 | 9 => {}
             1009 => {
-                if let Some((id, name, width, height)) = external_image(data) {
+                let Some((id, name, width, height)) = external_image(data) else {
+                    continue;
+                };
+                if u16_at(data, 2) == Some(SHEET) {
                     images.insert(id, (name, width, height));
+                } else if width > 0 && height > 0 {
+                    let source = opened
+                        .entry(name.clone())
+                        .or_insert_with(|| picture(&name))
+                        .clone();
+                    if let Some(source) = source {
+                        let whole = Cut {
+                            character: id,
+                            image: id,
+                            x0: 0,
+                            y0: 0,
+                            x1: width,
+                            y1: height,
+                        };
+                        let pixels = crop(Some(source.as_ref()), &whole, width, height);
+                        out.extend(lossless2(id, &pixels)?);
+                        report.whole += 1;
+                    } else if !report.missing.contains(&name) {
+                        report.missing.push(name.clone());
+                    }
                 }
             }
             1008 => {
@@ -126,6 +157,10 @@ fn next_tag(body: &[u8], at: usize) -> Result<Tag<'_>, String> {
         .ok_or_else(|| format!("tag {code} runs past the end of the movie"))?;
     Ok((code, &body[start..end], &body[at..end], end))
 }
+
+/// The kind of a 1009 picture that is a sheet for 1008 to cut from. The single
+/// pictures in SWTOR's movies have 0 here.
+const SHEET: u16 = 9;
 
 /// Tag 1009: the picture id, its file name and the size the movie expects.
 /// The tag holds the id, a format, the size, then two counted names: the
@@ -358,6 +393,7 @@ mod tests {
             report,
             Report {
                 cuts: 1,
+                whole: 0,
                 missing: vec![]
             }
         );
@@ -374,6 +410,59 @@ mod tests {
         assert_eq!(argb[0], 56);
         assert_eq!(argb[1], (32 * a / 255) as u8);
         assert_eq!(argb.len(), 8);
+    }
+
+    /// A movie with a sheet and a single picture, both 2x1 and both number 7,
+    /// and a cut from the sheet.
+    fn movie_with_a_shared_number() -> Vec<u8> {
+        let mut body = vec![0x28, 0, 0, 0, 0, 24, 1, 0];
+        for (kind, name) in [(9, b"a.dds"), (0, b"b.dds")] {
+            let mut image = vec![7, 0, kind, 0, 14, 0, 2, 0, 1, 0, 0, 5];
+            image.extend_from_slice(name);
+            body.extend(tag(1009, &image));
+        }
+        body.extend(tag(1008, &[3, 0, 7, 0, 0, 0, 0, 0, 2, 0, 1, 0]));
+        body.extend(tag(1, &[]));
+        body.extend(tag(0, &[]));
+        let mut out = b"GFX\x0a".to_vec();
+        out.extend_from_slice(&((body.len() + 8) as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn a_sheet_and_a_single_picture_can_share_a_number() {
+        let one_colour = |red: u8| {
+            Arc::new(Picture {
+                width: 2,
+                height: 1,
+                rgba: [red, 0, 0, 255].repeat(2),
+            })
+        };
+        let (swf, report) = convert(&movie_with_a_shared_number(), |name| {
+            Some(one_colour(if name == "a.dds" { 10 } else { 20 }))
+        })
+        .unwrap();
+        assert_eq!((report.cuts, report.whole), (1, 1));
+        let bitmaps: Vec<(Option<u16>, u8)> = walk(&swf)
+            .iter()
+            .filter(|(code, _)| *code == 36)
+            .map(|(_, data)| {
+                let argb = miniz_oxide::inflate::decompress_to_vec_zlib(&data[7..]).unwrap();
+                (u16_at(data, 0), argb[1])
+            })
+            .collect();
+        // The single picture is character 7, and the cut is from the sheet.
+        assert_eq!(bitmaps, vec![(Some(7), 20), (Some(3), 10)]);
+    }
+
+    #[test]
+    fn a_missing_single_picture_is_only_reported() {
+        let (swf, report) = convert(&movie_with_a_shared_number(), |_| None).unwrap();
+        assert_eq!(report.missing, vec!["b.dds", "a.dds"]);
+        assert_eq!((report.cuts, report.whole), (1, 0));
+        let bitmaps = walk(&swf).iter().filter(|(code, _)| *code == 36).count();
+        assert_eq!(bitmaps, 1);
     }
 
     #[test]

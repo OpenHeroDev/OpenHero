@@ -8,7 +8,7 @@
 //! profile_fingerprint)`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use fmt_swtor::gom::fields::FieldCursor;
 use fmt_swtor::gom::known::{
@@ -146,7 +146,49 @@ pub struct ItemCatalog {
     buckets: BTreeMap<(u8, u8, ItemCategory), Vec<u32>>,
 }
 
+/// The catalog that is in memory, and the files it was read from.
+struct Held {
+    files: String,
+    catalog: Weak<ItemCatalog>,
+}
+
+impl Held {
+    /// The catalog of `files`. `read` makes it when nobody holds it any more.
+    fn get(
+        &mut self,
+        files: String,
+        read: impl FnOnce() -> Result<ItemCatalog, String>,
+    ) -> Result<Arc<ItemCatalog>, String> {
+        if self.files == files
+            && let Some(catalog) = self.catalog.upgrade()
+        {
+            return Ok(catalog);
+        }
+        let catalog = Arc::new(read()?);
+        self.catalog = Arc::downgrade(&catalog);
+        self.files = files;
+        Ok(catalog)
+    }
+}
+
 impl ItemCatalog {
+    /// The catalog of `install`, as [`Self::load_or_build_default`] gives it.
+    /// Everyone who asks gets the same one, and it stays in memory for as long
+    /// as somebody holds it. Reading it takes long enough to hold a frame up,
+    /// so a worker should be the first to ask. Whoever asks in the meantime
+    /// waits for it.
+    pub fn shared(install: &Install) -> Result<Arc<Self>, String> {
+        static HELD: Mutex<Held> = Mutex::new(Held {
+            files: String::new(),
+            catalog: Weak::new(),
+        });
+        HELD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(install.manifest(), || {
+                Self::load_or_build_default(install, "default")
+            })
+    }
+
     /// Loads the compiled catalog from `store` for `(install_fingerprint,
     /// profile_fingerprint)`, or builds it in a single `FieldCursor` pass and
     /// persists it to `store`.
@@ -1069,6 +1111,36 @@ mod tests {
         assert_eq!(cat.world_drop_count(), 1);
         assert_eq!(cat.bucket(1, 3, ItemCategory::Armor), &[5]);
         assert!(cat.entries_with_prefix("itm.fp.esseles.").count() == 1);
+    }
+
+    #[test]
+    fn everybody_gets_the_same_catalog_while_somebody_holds_it() {
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok(ItemCatalog::default())
+        };
+        let mut held = Held {
+            files: String::new(),
+            catalog: Weak::new(),
+        };
+        let first = held.get("one game".into(), read).unwrap();
+        let second = held.get("one game".into(), read).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(reads.get(), 1);
+        let other = held.get("another game".into(), read).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert_eq!(reads.get(), 2);
+
+        // Nobody holds it any more, so it is read again.
+        drop(other);
+        held.get("another game".into(), read).unwrap();
+        assert_eq!(reads.get(), 3);
+        // A game that cannot be read is tried again.
+        for _ in 0..2 {
+            let broken = held.get("a third".into(), || Err("no files".into()));
+            assert_eq!(broken.unwrap_err(), "no files");
+        }
     }
 
     #[test]

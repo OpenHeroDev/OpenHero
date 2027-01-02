@@ -43,7 +43,6 @@ const SCREEN: &str = "Screen";
 const FLAGGED: &[(&str, &str)] = &[
     (ids::MISSION_LOG, "LogWindow"),
     (ids::MAP, "WorldMap"),
-    (ids::GALAXY_MAP, "GalaxyMapWindow"),
     (ids::SHIP, "ShipSheet"),
     (ids::CREW_SKILLS, CREW),
     (ids::LAYOUT_EDITOR, "EditLayoutWindow"),
@@ -77,8 +76,6 @@ enum Does {
     RightOnly(&'static str),
     /// It cannot be picked up, and X does nothing.
     Plain,
-    /// It stays in reach while it is disabled, but A does nothing.
-    StaysDisabled,
     /// Without a text there is nothing in it.
     SkipEmpty,
     /// The same for a row of character select. A button on it needs no text.
@@ -151,10 +148,6 @@ const RULES: &[Rule] = &[
     rule("TaxiWindow", "playerIcon", Does::Ignore),
     rule("ElevatorBoardWindow", "elevatorButton", Does::First),
     rule("ElevatorBoardWindow", "elevatorButton", Does::Click("Go")),
-    rule("GalaxyMapWindow", "mc_regionsMC", Does::Click("Zoom in")),
-    rule("GalaxyMapWindow", "mc_btnLoc", Does::Click("Show")),
-    rule("GalaxyMapWindow", "mc_btnTravel", Does::Click("Travel")),
-    rule("GalaxyMapWindow", "mc_btnTravel", Does::StaysDisabled),
     // Collections. A card shows its Inspect button only under the pointer,
     // and a right click on the card does the same.
     rule(COLLECTIONS, "mc_colCardItem", Does::First),
@@ -236,14 +229,6 @@ const TAKES_KEYS: &[(&str, &str)] = &[(COLLECTIONS, "mc_btnClearFilters")];
 
 /// Notches of the wheel that LT and RT turn in any other window.
 const PAGE_NOTCHES: usize = 4;
-/// How long the galaxy map has to stand still before its parts count, and
-/// the longest wait for that, in seconds.
-const MAP_REST: f32 = 0.25;
-const MAP_REST_LIMIT: f32 = 3.0;
-/// Notches a second that the right stick zooms the galaxy map by.
-const ZOOM_SPEED: f32 = 4.0;
-/// The most steps the galaxy map can be zoomed in.
-const ZOOM_STEPS: usize = 3;
 /// How long the HUD thread may take to answer before it is asked again. It
 /// forgets a request when it loads another movie.
 const ASK_AGAIN: f32 = 1.0;
@@ -398,10 +383,6 @@ fn cancel_button(parts: &FlashParts) -> Option<&FlashPart> {
     })
 }
 
-fn is_planet(part: &FlashPart) -> bool {
-    part.path.contains("mc_btnLoc")
-}
-
 /// The bar a tab belongs to. A button may keep its handlers on a child.
 fn tab_bar(part: &FlashPart) -> Option<&str> {
     let (mut parent, name) = part.path.rsplit_once('.')?;
@@ -449,19 +430,8 @@ fn open_tab(parts: &FlashParts, last: usize) -> usize {
     }
 }
 
-/// Whether the galaxy is shown enlarged. Its regions take clicks only while
-/// it is not. In a planet's view neither is there.
-fn is_zoomed(parts: &FlashParts) -> bool {
-    let shows = |piece: &str| parts.parts.iter().any(|p| p.path.contains(piece));
-    movie_name(parts) == "GalaxyMapWindow"
-        && parts.parts.iter().any(is_planet)
-        && !shows("mc_regionsMC")
-        && !shows("mc_btnTravel")
-}
-
-/// What a part is called. A codex entry is the same one after it was read,
-/// a planet is known by its name and not by its place in the list, and a
-/// button in a row belongs to what the row shows.
+/// What a part is called. A codex entry is the same one after it was read, and
+/// a button in a row belongs to what the row shows.
 fn name_of(parts: &FlashParts, part: &FlashPart) -> String {
     if movie_name(parts) == SCREEN
         && let Some(name) = select_name(parts, part)
@@ -477,9 +447,6 @@ fn name_of(parts: &FlashParts, part: &FlashPart) -> String {
         if let Some(row) = all.find(|p| p.path == spot || p.path == row) {
             return format!("{}/{button}", row.id);
         }
-    }
-    if is_planet(part) && !part.text.is_empty() {
-        return format!("planet/{}", part.text);
     }
     part.id.replace(" (new)", "")
 }
@@ -519,7 +486,6 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
         PartKind::TextField => target.click("Write").text(),
         _ => target,
     };
-    let mut usable = part.enabled;
     let rules = RULES
         .iter()
         .filter(|r| r.window == movie && part.path.contains(r.part));
@@ -541,14 +507,10 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
                 target.actions.second = None;
                 target.actions.drag = false;
             }
-            Does::StaysDisabled => usable = true,
         }
     }
-    if !usable {
-        return None;
-    }
     if !part.enabled {
-        target.actions = Default::default();
+        return None;
     }
     if let Some(i) = part.list {
         target = target.in_list(&list_name(i));
@@ -742,11 +704,6 @@ struct MovieMenus {
     generation: u64,
     /// A list has dropped down over the window.
     drop_open: bool,
-    /// The galaxy map moves: for how long nothing has changed, and for how
-    /// long it has moved.
-    moving: Option<(f32, f32)>,
-    zoomed: bool,
-    zoom_turn: f32,
     /// The tab the gamepad opened last in each window.
     tabs: HashMap<WindowId, usize>,
     scrolling: Option<Scrolling>,
@@ -775,33 +732,14 @@ impl MovieMenus {
             None => thread.stop_parts(),
         }
         if self.asked != want {
-            (self.moving, self.scrolling, self.back) = (None, None, None);
+            (self.scrolling, self.back) = (None, None);
         }
         (self.asked, self.asked_for, self.generation) = (want, 0.0, 0);
     }
 
-    /// Whether this answer should be read now. The galaxy map has to stand
-    /// still first, because its parts are elsewhere by the time of a press.
-    fn is_due(&mut self, generation: u64, is_map: bool, seconds: f32) -> bool {
-        let new = generation != self.generation;
-        self.generation = generation;
-        if !is_map {
-            return new;
-        }
-        if new {
-            let moved = self.moving.map_or(0.0, |(_, moved)| moved);
-            self.moving = Some((0.0, moved));
-        }
-        let Some((rest, moved)) = &mut self.moving else {
-            return false;
-        };
-        *rest += seconds;
-        *moved += seconds;
-        let due = *rest >= MAP_REST || *moved >= MAP_REST_LIMIT;
-        if due {
-            self.moving = None;
-        }
-        due
+    /// Whether this answer has not been read yet.
+    fn is_new(&mut self, generation: u64) -> bool {
+        std::mem::replace(&mut self.generation, generation) != generation
     }
 }
 
@@ -863,11 +801,10 @@ fn report(
     let answers = state.asked.is_some() && parts.target == state.asked;
 
     if answers && carrying {
-        if state.is_due(parts.generation, false, seconds) {
+        if state.is_new(parts.generation) {
             targets.report(QUICKBAR, quickbar_targets(&parts));
         }
     } else if answers && let Some(owner) = state.owner.clone() {
-        let is_map = owner == *ids::GALAXY_MAP;
         let is_select = owner == *ids::CHARACTER_SELECT;
         let listed = crate::charselect::listed_count();
         if is_select {
@@ -882,8 +819,7 @@ fn report(
                 (state.selected, state.generation) = (selected, 0);
             }
         }
-        let was_moving = state.moving.is_some();
-        if state.is_due(parts.generation, is_map, seconds) {
+        if state.is_new(parts.generation) {
             let lacks = if is_select {
                 lacks_rows(&parts, listed)
             } else {
@@ -893,13 +829,10 @@ fn report(
                 // The same answer is looked at again in the next frame.
                 state.generation = 0;
             }
-            state.zoomed = is_zoomed(&parts);
             state.drop_open = parts.parts.iter().any(in_drop_list);
             if state.generation != 0 {
                 show(&mut targets, &parts, &owner, state);
             }
-        } else if state.moving.is_some() && !was_moving {
-            freeze(&mut targets, &owner, state.zoomed);
         }
     } else if !carrying {
         state.drop_open = false;
@@ -921,12 +854,6 @@ fn report(
 /// Hands the parts of a window to the focus.
 fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: &MovieMenus) {
     let mut own = convert(parts, owner.as_str(), false);
-    if state.zoomed {
-        // B zooms out before it closes the map.
-        for part in &mut own {
-            part.target.marks.own_cancel = true;
-        }
-    }
     let is_select = *owner == *ids::CHARACTER_SELECT;
     if is_select {
         mark_select(&mut own, state.selected);
@@ -951,8 +878,8 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
             } else {
                 has_tabs.then(|| Name::from(format!("tab/{}", open_tab(parts, last))))
             },
-            // It zooms the map, and it turns the character.
-            own_stick: *owner == *ids::GALAXY_MAP || is_select,
+            // It turns the character.
+            own_stick: is_select,
             has_tabs,
             has_pages: turns_pages || !parts.lists.is_empty(),
             second: second_of(owner),
@@ -969,48 +896,11 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
     }
 }
 
-/// Keeps the parts of a moving map where they are, without what the buttons
-/// do. A press now would meet whatever has moved there.
-fn freeze(targets: &mut MenuTargets, owner: &WindowId, zoomed: bool) {
-    let still: Vec<Reported> = targets
-        .live()
-        .iter()
-        .filter(|t| t.key.window == *owner)
-        .map(|t| {
-            let mut target = MenuTarget::new(owner, t.key.id.clone()).no_click();
-            target.list = t.list.clone();
-            target.marks = t.marks.clone();
-            target.marks.own_cancel |= zoomed;
-            Reported {
-                target: target.aim(t.aim.x, t.aim.y),
-                rect: t.rect,
-                clip: t.clip,
-            }
-        })
-        .collect();
-    targets.report(owner, still);
-}
-
 /// The middle of the list a target is in, or of the target itself.
 fn wheel_place(targets: &MenuTargets, key: Option<&TargetKey>) -> Option<(f64, f64)> {
     let target = targets.find(key?)?;
     let at = target.clip.unwrap_or(target.rect).center();
     Some((f64::from(at.x), f64::from(at.y)))
-}
-
-/// Turns the wheel over the middle of the galaxy map. Its parts count again
-/// once it stands still.
-fn turn_map(
-    o: &mut Overlay,
-    targets: &mut MenuTargets,
-    parts: &FlashParts,
-    lines: f64,
-    state: &mut MovieMenus,
-) {
-    wheel_at(o, parts.to_physical(parts.rect.center()), lines);
-    state.zoomed |= lines > 0.0;
-    state.moving = Some((0.0, 0.0));
-    freeze(targets, &WindowId::from(ids::GALAXY_MAP), state.zoomed);
 }
 
 /// Does what the gamepad asked of a window of the movie. It runs after the
@@ -1082,7 +972,7 @@ fn act(
                     state.tabs.insert(id.clone(), next);
                 }
             }
-            MenuAct::Page(by) if *id != *DROP_LIST && *id != *ids::GALAXY_MAP => {
+            MenuAct::Page(by) if *id != *DROP_LIST => {
                 let buttons = PAGE_BUTTONS.iter().find(|(w, _)| *w == movie_name(&parts));
                 if let Some((_, names)) = buttons.filter(|_| has_parts) {
                     let name = names[usize::from(by > 0)];
@@ -1095,11 +985,6 @@ fn act(
                     for _ in 0..PAGE_NOTCHES {
                         wheel_at(o, at, -f64::from(by));
                     }
-                }
-            }
-            MenuAct::TargetCancel if has_parts && *id == *ids::GALAXY_MAP => {
-                for _ in 0..ZOOM_STEPS {
-                    turn_map(o, &mut targets, &parts, -1.0, state);
                 }
             }
             _ => {}
@@ -1166,15 +1051,6 @@ fn act(
         }
     }
     keep_scrolling(o, &targets, parts.generation, seconds, state);
-
-    let on_map = window.as_ref().is_some_and(|w| *w == *ids::GALAXY_MAP);
-    if on_map
-        && current
-        && pointer.free().is_none()
-        && let Some(lines) = zoom_step(pointer.stick().y, seconds, state)
-    {
-        turn_map(o, &mut targets, &parts, lines, state);
-    }
 
     let on_select = window
         .as_ref()
@@ -1321,26 +1197,6 @@ fn keep_scrolling(
     scrolling.last = Some((top, notches));
     scrolling.tries -= 1;
     (scrolling.generation, scrolling.waited) = (generation, 0.0);
-}
-
-/// Whether the right stick zooms the galaxy map by a step now, and which way.
-fn zoom_step(tilt: f32, seconds: f32, state: &mut MovieMenus) -> Option<f64> {
-    if tilt == 0.0 {
-        state.zoom_turn = 0.0;
-        return None;
-    }
-    // The first step comes at once.
-    if state.zoom_turn == 0.0 || state.zoom_turn.signum() != tilt.signum() {
-        state.zoom_turn = tilt.signum();
-    } else {
-        state.zoom_turn += tilt * ZOOM_SPEED * seconds;
-    }
-    if state.zoom_turn.abs() < 1.0 {
-        return None;
-    }
-    // Not to nothing, which would start over with a step at once.
-    state.zoom_turn = tilt.signum() * f32::EPSILON;
-    Some(f64::from(tilt.signum()))
 }
 
 /// Connects the movie's windows to the menu focus.
@@ -1811,15 +1667,6 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_travel_button_keeps_the_focus_and_offers_nothing() {
-        let mut travel = button("_level0.w.mc_locHUD.mc_btnTravel.m_hotspot");
-        travel.enabled = false;
-        let parts = window("GalaxyMapWindow", vec![travel]);
-        let targets = convert(&parts, ids::GALAXY_MAP, false);
-        assert_eq!(targets[0].target.actions, Default::default());
-    }
-
-    #[test]
     fn every_rule_names_a_window_the_movie_can_open() {
         let others = [
             "Dialog",
@@ -1856,52 +1703,22 @@ mod tests {
 
     #[test]
     fn two_parts_never_share_a_name() {
-        let planet = |n: u32| {
-            let path = format!("_level0.w.mc_btnLoc{n}.m_hotspot");
-            part(&path, PartKind::Button, "Fleet", at(0.0, 0.0, 9.0, 9.0))
+        let fleet = |n: u32| {
+            let mut part = button(&format!("_level0.w.fleet{n}"));
+            part.id = "Fleet".into();
+            part
         };
-        let parts = window("GalaxyMapWindow", vec![planet(1), planet(2)]);
-        let targets = convert(&parts, ids::GALAXY_MAP, false);
-        assert_eq!(ids_of(&targets), ["planet/Fleet", "planet/Fleet~"]);
+        let parts = window("TaxiWindow", vec![fleet(1), fleet(2)]);
+        let targets = convert(&parts, ids::TAXI, false);
+        assert_eq!(ids_of(&targets), ["Fleet", "Fleet~"]);
     }
 
     #[test]
-    fn b_zooms_out_only_where_the_galaxy_is_enlarged() {
-        let planet = button("_level0.w.mc_btnLoc1.m_hotspot");
-        let region = button("_level0.w.mc_regionsMC.mc_regionHuttSpace.m_hotspot");
-        let travel = button("_level0.w.mc_btnTravel.m_hotspot");
-        let map = |parts| is_zoomed(&window("GalaxyMapWindow", parts));
-        assert!(map(vec![planet.clone()]));
-        assert!(!map(vec![planet.clone(), region]));
-        assert!(!map(vec![planet, travel.clone()]));
-        assert!(!map(vec![travel]));
-        assert!(!map(vec![]));
-    }
-
-    #[test]
-    fn a_moving_map_waits_and_other_windows_do_not() {
+    fn an_answer_is_read_once() {
         let mut state = MovieMenus::default();
-        assert!(state.is_due(1, false, 0.1));
-        assert!(!state.is_due(1, false, 0.1));
-        for generation in 2..6 {
-            assert!(!state.is_due(generation, true, 0.1));
-        }
-        assert!(!state.is_due(5, true, 0.1));
-        assert!(state.is_due(5, true, 0.1));
-        assert!(!state.is_due(5, true, 0.1));
-        // Something that never stands still is read all the same.
-        let waited = (6..100).position(|generation| state.is_due(generation, true, 0.1));
-        assert!(waited.is_some_and(|n| n < 35));
-    }
-
-    #[test]
-    fn the_stick_zooms_the_map_in_steps() {
-        let mut state = MovieMenus::default();
-        assert_eq!(zoom_step(1.0, 0.1, &mut state), Some(1.0));
-        assert_eq!(zoom_step(1.0, 0.1, &mut state), None);
-        assert_eq!(zoom_step(1.0, 0.2, &mut state), Some(1.0));
-        assert_eq!(zoom_step(-0.5, 0.1, &mut state), Some(-1.0));
-        assert_eq!(zoom_step(0.0, 0.1, &mut state), None);
+        assert!(state.is_new(1));
+        assert!(!state.is_new(1));
+        assert!(state.is_new(2));
     }
 
     #[test]

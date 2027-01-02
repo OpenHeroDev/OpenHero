@@ -42,6 +42,7 @@ mod buffer_pool;
 pub mod clap;
 pub mod descriptors;
 mod filters;
+mod frame_parts;
 mod layouts;
 mod mesh;
 mod shaders;

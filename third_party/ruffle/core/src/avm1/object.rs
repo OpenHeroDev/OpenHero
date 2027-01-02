@@ -120,6 +120,10 @@ pub enum NativeObject<'gc> {
     Sound(Sound<'gc>),
     StyleSheet(StyleSheetObject<'gc>),
     TextSnapshot(TextSnapshotObject<'gc>),
+
+    /// The object of a part that left the stage and is gone, see
+    /// `Avm1::forget_removed_parts`. (OpenHero patch.)
+    RemovedPart,
 }
 
 const _: () = assert!(size_of::<NativeObject<'_>>() <= size_of::<[usize; 2]>());
@@ -165,6 +169,15 @@ impl<'gc> NativeObject<'gc> {
             Self::Video(dobj) => Some(DisplayObject::Video(dobj)),
             _ => None,
         }
+    }
+
+    /// Whether this was a part of the stage and no longer is.
+    /// (OpenHero patch.)
+    pub fn left_the_stage(self) -> bool {
+        matches!(self, Self::RemovedPart)
+            || self
+                .as_display_object()
+                .is_some_and(|part| part.avm1_removed())
     }
 }
 
@@ -301,10 +314,7 @@ impl<'gc> Object<'gc> {
         match self.native_no_super() {
             NativeObject::Super(zuper) => return zuper.call_method(name, args, activation, reason),
             native => {
-                if native
-                    .as_display_object()
-                    .is_some_and(|dobj| dobj.avm1_removed())
-                {
+                if native.left_the_stage() {
                     return Ok(Value::Undefined);
                 }
             }
